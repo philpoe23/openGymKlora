@@ -29,7 +29,9 @@ export function normalize(raw) {
   const seen = r.seen && typeof r.seen === 'object' ? r.seen : {};
   return {
     notes: list(r.notes), assignments: list(r.assignments), messages: list(r.messages),
-    seen: { trainer: +seen.trainer || 0, client: +seen.client || 0 }
+    seen: { trainer: +seen.trainer || 0, client: +seen.client || 0 },
+    // The onboarding forms (intake.js): `{answers, at}` once the client has sent them.
+    intake: r.intake && typeof r.intake === 'object' && r.intake.answers && typeof r.intake.answers === 'object' ? r.intake : null
   };
 }
 

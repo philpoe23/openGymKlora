@@ -121,3 +121,33 @@ test('deleting a client removes their coaching file', async t => {
   assert.equal((await call(PT, 'POST', '/api/admin/user/delete', { id: CLIENT })).status, 200);
   assert.equal(fs.existsSync(path.join(dataDir, `training-${CLIENT}.json`)), false);
 });
+
+test('the client sends the onboarding forms; the trainer reads them with the APSS read-out', async t => {
+  const { call } = await startServer(t);
+  assert.deepEqual((await call(CLIENT, 'GET', '/api/client/intake')).body, { intake: null });
+  const answers = {
+    about: { name: 'Sam', dob: '1970-01-01', sex: 'male' },
+    emergency: { name: 'Jo', phone: '0400' },
+    stage1: [false, false, true, false, false, false],
+    activity: { vigorous: { sessions: 2, minutes: 40 } },
+    consent: { agreed: true, adult: true, accurate: true, signature: 'Sam' }
+  };
+  let r = await call(CLIENT, 'POST', '/api/client/intake', { answers: { ...answers, consent: {} } });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'intake-incomplete');
+
+  r = await call(CLIENT, 'POST', '/api/client/intake', { answers });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.assessment.seekGuidance, true);
+  assert.equal(r.body.assessment.minutes, 80);
+  assert.equal((await call(CLIENT, 'GET', '/api/client/intake')).body.intake.answers.about.name, 'Sam');
+
+  r = await call(PT, 'GET', '/api/trainer/clients');
+  assert.equal(r.body.clients[0].intake.seekGuidance, true);
+  r = await call(PT, 'GET', `/api/trainer/client?id=${CLIENT}`);
+  assert.deepEqual(r.body.intake.assessment.stage1Yes, [3]);
+  assert.deepEqual(r.body.intake.assessment.risks.map(x => x.key), ['age']);
+
+  r = await call(CLIENT, 'GET', '/api/client/training');
+  assert.equal(r.body.intake, undefined, 'the coaching view does not carry it');
+});

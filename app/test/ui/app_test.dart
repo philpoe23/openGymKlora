@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:klora_app/main.dart';
+import 'package:klora_app/ui/onboarding/intake_screen.dart';
 import 'package:klora_app/ui/screens/login.dart';
 import 'package:klora_app/ui/shell.dart';
 
@@ -25,7 +26,7 @@ void main() {
 
   testWidgets('signed in, the app opens on the shell; signing out goes back', (tester) async {
     phone(tester);
-    final store = await makeStore(UiServer(), signedIn: true);
+    final store = await makeStore(UiServer()..intake = {'answers': {}, 'at': 1}, signedIn: true);
     addTearDown(store.dispose);
     await tester.pumpWidget(KloraApp(store: store));
     await tester.pumpAndSettle();
@@ -34,6 +35,17 @@ void main() {
     await tester.runAsync(() => store.signOut(force: true));
     await tester.pumpAndSettle();
     expect(find.byType(LoginScreen), findsOneWidget);
+    store.stopPolling();
+  });
+
+  testWidgets('signed in without the onboarding forms sent, the app opens on them', (tester) async {
+    phone(tester);
+    final store = await makeStore(UiServer(), signedIn: true);
+    addTearDown(store.dispose);
+    await tester.pumpWidget(KloraApp(store: store));
+    await tester.pumpAndSettle();
+    expect(find.byType(IntakeScreen), findsOneWidget);
+    expect(find.byType(Shell), findsNothing);
     store.stopPolling();
   });
 }

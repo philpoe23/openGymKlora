@@ -9,6 +9,7 @@ import '../../engine/sync_merge.dart';
 import '../../engine/units.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../onboarding/intake_gate.dart';
 import '../widgets/common.dart';
 
 /// Shown under About. Keep in step with pubspec.yaml's `version`.
@@ -140,6 +141,16 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                   Divider(height: 1, color: s.slab3),
+                  _Row(
+                    key: const ValueKey('settings-intake'),
+                    icon: Icons.assignment_rounded,
+                    rack: 2,
+                    title: 'Health & goals',
+                    subtitle: 'Your consultation and health check',
+                    trailing: Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+                    onTap: () => openIntakeEditor(context),
+                  ),
+                  Divider(height: 1, color: s.slab3),
                   _Row(icon: Icons.logout_rounded, rack: 0, title: 'Sign out', danger: true, onTap: () => _signOut(context, store)),
                 ],
               ),
@@ -216,7 +227,7 @@ class SettingsScreen extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.icon, required this.rack, required this.title, this.subtitle, this.trailing, this.onTap, this.danger = false});
+  const _Row({super.key, required this.icon, required this.rack, required this.title, this.subtitle, this.trailing, this.onTap, this.danger = false});
   final IconData icon;
   final int rack;
   final String title;

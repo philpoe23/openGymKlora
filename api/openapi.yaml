@@ -2718,6 +2718,56 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/client/intake:
+    get:
+      tags: [data]
+      operationId: clientIntakeGet
+      summary: 'Client: the onboarding forms they sent'
+      description: >-
+        The Client Consultation Form and Adult Pre-Exercise Screening (APSS) answers, as
+        `{answers, at}`, or null when the client has not sent them yet (intake.js).
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  intake: { type: object, nullable: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [data]
+      operationId: clientIntakeSend
+      summary: 'Client: send (or update) the onboarding forms'
+      description: >-
+        Unknown fields are dropped and each kept one is read as its kind (intake.js sanitize).
+        Answers the APSS read-out (`assessment`: stage 1 "yes" answers, weighted minutes, risk factors).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answers]
+              properties:
+                answers: { type: object }
+      responses:
+        '200':
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  intake: { type: object }
+                  assessment: { type: object }
+        '400':
+          description: Something essential is missing (`intake-incomplete`); the message says what.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/client/assignment/accept:
     post:
       tags: [data]

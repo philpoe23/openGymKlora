@@ -37,6 +37,13 @@ class UiServer {
   final List<http.Request> requests = [];
   final List<String> sent = [];
 
+  /// The onboarding forms the server holds (`{answers, at}`), and what GET answers with when
+  /// [intakeStatus] is not 200 (404: a server from before the forms).
+  JMap? intake;
+  int intakeStatus = 200;
+  final List<JMap> intakeSent = [];
+  bool admin = false;
+
   http.Response _json(int status, Object body) => http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
 
   late final MockClient client = MockClient((req) async {
@@ -52,7 +59,7 @@ class UiServer {
         });
       case 'GET /api/me':
         return _json(200, {
-          'user': {'id': 'u1', 'name': 'Ana', 'admin': false},
+          'user': {'id': 'u1', 'name': 'Ana', 'admin': admin},
         });
       case 'GET /api/data':
         return _json(200, {'state': null, 'rev': 0});
@@ -68,6 +75,18 @@ class UiServer {
         final m = {'id': 'm${sent.length + 100}', 'from': 'client', 'text': text, 'at': DateTime.now().millisecondsSinceEpoch};
         (training['messages'] as List).add(m);
         return _json(200, {'message': m});
+      case 'GET /api/client/intake':
+        if (intakeStatus != 200) return _json(intakeStatus, {'error': 'not found'});
+        return _json(200, {'intake': intake});
+      case 'POST /api/client/intake':
+        final answers = asMap(asMap(jsonDecode(req.body))['answers']);
+        intakeSent.add(answers);
+        intake = {'answers': answers, 'at': 1};
+        final yes = (answers['stage1'] as List).contains(true);
+        return _json(200, {
+          'intake': intake,
+          'assessment': {'seekGuidance': yes, 'minutes': 40, 'activity': 'build', 'stage1Yes': <int>[], 'risks': <dynamic>[]},
+        });
       case 'POST /api/client/assignment/accept':
         return _json(200, {'assignment': {}});
     }

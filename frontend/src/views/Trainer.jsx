@@ -11,6 +11,7 @@ import { trainerApi, programApi, sortRoster, rosterTotals, standing, daysSince, 
 import { confirmSheet } from '../sheets.jsx'
 import { openSendProgram } from './Programs.jsx'
 import Icon from '../components/Icon.jsx'
+import Intake from './TrainerIntake.jsx'
 import { Button, Segmented } from '../components/ui.jsx'
 
 // Klora Fitness: the trainer's side. Admin-only (the route checks, and so does every
@@ -376,6 +377,7 @@ export function TrainerClient() {
       { value: 'progress', label: 'Progress' },
       { value: 'checkins', label: unread && tab !== 'checkins' ? `Check-ins (${unread})` : 'Check-ins' },
       { value: 'program', label: 'Program' },
+      { value: 'intake', label: rec?.intake?.assessment?.seekGuidance ? 'Forms ⚠' : 'Forms' },
       { value: 'notes', label: 'Notes' }
     ]} />
     {!rec ? <div className="muted small">Loading…</div>
@@ -384,6 +386,7 @@ export function TrainerClient() {
           quick={['Great session!', 'How did that feel?', 'Let’s go heavier next time', 'Rest up today']}
           onSend={text => trainerApi.message(id, text).then(reload).catch(e => toast(e.message))} /></div>
       : tab === 'program' ? <Program id={id} name={name} rec={rec} reload={reload} />
+      : tab === 'intake' ? <Intake intake={rec.intake} name={name} />
       : <Notes id={id} rec={rec} reload={reload} />}
   </div>
 }

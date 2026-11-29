@@ -35,6 +35,7 @@ import { effectiveRoutineId } from './queue.js';
 import { stampPut } from './sync-stamps.js';
 import { atomicWrite as durableWrite } from './durable.js';
 import * as training from './training.js';
+import * as intake from './intake.js';
 import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
 
 const PORT = +(process.env.PORT || 3000);
@@ -2558,7 +2559,7 @@ const routes = {
         week: training.recentCount(workouts, 7, now), month: training.recentCount(workouts, 28, now),
         days: training.recentDays(workouts, 28, now),
         lastSync: lastSyncOf(u, S), live: livePresence(u.id),
-        ...training.rosterSummary(TRAINING.read(u.id))
+        ...(rec => ({ ...training.rosterSummary(rec), intake: intake.intakeSummary(rec.intake) }))(TRAINING.read(u.id))
       };
     });
     json(res, 200, { clients, invite_only: INVITE_ONLY, now });
@@ -2573,7 +2574,10 @@ const routes = {
     const rec = TRAINING.read(u.id);
     rec.seen.trainer = Date.now();
     TRAINING.save(u.id, rec);
-    json(res, 200, { id: u.id, name: u.name, notes: [...rec.notes].reverse(), assignments: [...rec.assignments].reverse().map(({ bundle, ...a }) => a), messages: rec.messages });
+    json(res, 200, {
+      id: u.id, name: u.name, notes: [...rec.notes].reverse(), assignments: [...rec.assignments].reverse().map(({ bundle, ...a }) => a), messages: rec.messages,
+      intake: rec.intake ? { ...rec.intake, assessment: intake.assess(intake.sanitize(rec.intake.answers), rec.intake.at) } : null
+    });
   },
 
   'POST /api/trainer/client/note': async (req, res) => {
@@ -2702,6 +2706,30 @@ const routes = {
     if (!a) return json(res, 404, { error: 'no such assignment' });
     TRAINING.save(user.id, rec);
     json(res, 200, { assignment: a });
+  },
+
+  /* ---------- client: the onboarding forms (intake.js) ---------- */
+  'GET /api/client/intake': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const rec = TRAINING.read(user.id);
+    json(res, 200, { intake: rec.intake });
+  },
+
+  // Sent once on joining, and again whenever the client updates their answers.
+  'POST /api/client/intake': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req);
+    const answers = intake.sanitize(body.answers);
+    const why = intake.missing(answers);
+    if (why) return json(res, 400, { error: why, code: 'intake-incomplete' });
+    const rec = TRAINING.read(user.id);
+    const first = !rec.intake;
+    rec.intake = { answers, at: Date.now() };
+    TRAINING.save(user.id, rec);
+    audit(req, first ? 'client.intake' : 'client.intake.update', { user });
+    json(res, 200, { intake: rec.intake, assessment: intake.assess(answers, rec.intake.at) });
   },
 
   /* ---------- activity log ---------- */
