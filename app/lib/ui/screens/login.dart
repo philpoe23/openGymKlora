@@ -1,10 +1,12 @@
-// Sign-in: the trainer's server address, then a name and password or a pairing code made on a
-// device that is already signed in (web Settings → Account → "Pair the mobile app",
-// POST /api/pair/create; the code lasts 5 minutes).
+// Sign-in: a name and password, or a pairing code made on a device that is already signed in
+// (web Settings → Account → "Pair the mobile app", POST /api/pair/create; the code lasts 5
+// minutes). The server is built in (lib/config.dart); another one can be typed behind "Use a
+// different server".
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../config.dart';
 import '../../data/api.dart';
 import '../../data/store.dart';
 import '../../theme/theme.dart';
@@ -44,7 +46,11 @@ String signInError(Object e, SignInMode mode) {
 }
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.defaultServer = kDefaultServer});
+
+  /// The server this build signs in to ([kDefaultServer]). While set, the address field stays
+  /// hidden behind "Use a different server"; empty shows the field from the start.
+  final String defaultServer;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -60,12 +66,19 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _busy = false;
   String? _error;
 
+  /// Whether the address field is showing: no built-in server, the person asked for another one,
+  /// or this phone last signed in somewhere else.
+  late bool _custom;
+
   @override
   void initState() {
     super.initState();
     final store = context.read<AppStore>();
     final remembered = store.server;
-    _server = TextEditingController(text: remembered == null ? '' : _display(remembered));
+    final builtIn = Api.normalizeBase(widget.defaultServer);
+    _custom = builtIn == null || (remembered != null && remembered != builtIn);
+    final start = remembered ?? builtIn;
+    _server = TextEditingController(text: start == null ? '' : _display(start));
     final n = store.user?['name'];
     if (n is String) _name.text = n;
   }
@@ -85,7 +98,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _submit() async {
     if (_busy) return;
     FocusScope.of(context).unfocus();
-    final server = _server.text.trim();
+    final server = _custom ? _server.text.trim() : widget.defaultServer;
     String? local;
     if (server.isEmpty) {
       local = 'Enter your trainer’s server address.';
@@ -160,18 +173,20 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _Label('Server address'),
-                        TextField(
-                          key: const ValueKey('login-server'),
-                          controller: _server,
-                          keyboardType: TextInputType.url,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          textInputAction: TextInputAction.next,
-                          autofillHints: const [AutofillHints.url],
-                          decoration: const InputDecoration(hintText: 'gym.example.com', prefixIcon: Icon(Icons.dns_rounded)),
-                        ),
-                        const SizedBox(height: 18),
+                        if (_custom) ...[
+                          _Label('Server address'),
+                          TextField(
+                            key: const ValueKey('login-server'),
+                            controller: _server,
+                            keyboardType: TextInputType.url,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            textInputAction: TextInputAction.next,
+                            autofillHints: const [AutofillHints.url],
+                            decoration: const InputDecoration(hintText: 'gym.example.com', prefixIcon: Icon(Icons.dns_rounded)),
+                          ),
+                          const SizedBox(height: 18),
+                        ],
                         KSegmented<SignInMode>(
                           options: const [
                             (SignInMode.password, 'Password', Icons.key_rounded),
@@ -256,10 +271,29 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  'No account yet? Your trainer sets it up and sends you the server address.',
+                  _custom
+                      ? 'No account yet? Your trainer sets it up and sends you the server address.'
+                      : 'No account yet? Your trainer sets one up for you.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontFamily: K.font, fontSize: 13, height: 1.45, color: s.inkSoft),
                 ),
+                if (Api.normalizeBase(widget.defaultServer) != null) ...[
+                  const SizedBox(height: 4),
+                  Center(
+                    child: TextButton(
+                      key: const ValueKey('login-server-toggle'),
+                      onPressed: () => setState(() {
+                        _custom = !_custom;
+                        _error = null;
+                        if (!_custom) _server.text = _display(Api.normalizeBase(widget.defaultServer)!);
+                      }),
+                      child: Text(
+                        _custom ? 'Use Klora’s server' : 'Use a different server',
+                        style: const TextStyle(fontFamily: K.font, fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
