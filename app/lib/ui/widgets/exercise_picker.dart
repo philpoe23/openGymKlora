@@ -11,6 +11,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import 'common.dart';
 import 'exercise_db.dart';
+import 'exercise_media.dart';
 
 /// Opens the picker; resolves to the chosen exercise (a catalogue or custom-exercise map), or
 /// null when dismissed. [current] is the exercise being replaced (its id), [custom] the person's
@@ -226,6 +227,19 @@ class _Row extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(10, 11, 8, 11),
           child: Row(
             children: [
+              if (hasExerciseDemo(ex)) ...[
+                SizedBox(
+                  width: 56,
+                  child: ExerciseDemo(
+                    key: ValueKey('pick-howto-${at(ex, 'id')}'),
+                    ex: ex,
+                    height: 56,
+                    playable: false,
+                    onTap: () => showExerciseDetail(context, ex),
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

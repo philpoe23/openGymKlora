@@ -1,5 +1,6 @@
 // The exercise library for the UI: loaded once from the bundled JSON assets (the engine's
-// [loadExerciseDb] builds the index), and display names for plan and workout entries.
+// [loadExerciseDb] builds the index), display names for plan and workout entries, and the
+// "how to" steps.
 
 import 'dart:async';
 import 'dart:convert';
@@ -55,4 +56,43 @@ String exName(dynamic entryOrId) {
   if (ex != null) return exerciseNameText(ex);
   final n = entryOrId is Map ? entryOrId['n'] : null;
   return truthy(n) ? capWords(n) : 'Exercise';
+}
+
+/* ------------------------------------------------------------------ how-to steps */
+
+/// exercise id → the English "how to" steps (assets/exercise-instructions.json, 1.8 MB), read on
+/// the first exercise opened rather than at boot.
+Map<String, dynamic>? _steps;
+Future<Map<String, dynamic>>? _stepsLoading;
+
+/// Test hook: the steps table, instead of the bundled asset.
+@visibleForTesting
+set debugExerciseSteps(Map<String, dynamic>? table) {
+  _steps = table;
+  _stepsLoading = null;
+}
+
+Future<Map<String, dynamic>> _stepsTable() async {
+  if (_steps != null) return _steps!;
+  return _stepsLoading ??= () async {
+    try {
+      final t = asMap(jsonDecode(await rootBundle.loadString('assets/exercise-instructions.json')));
+      return _steps = t;
+    } catch (_) {
+      _stepsLoading = null;
+      return <String, dynamic>{};
+    }
+  }();
+}
+
+/// The steps of how to do [ex]: the library's for a built-in exercise, a custom exercise's own
+/// (`st`), or none.
+Future<List<String>> exerciseSteps(dynamic ex) async {
+  final own = at(ex, 'st');
+  if (own is List && own.isNotEmpty) return [for (final s in own) if (truthy(s)) jsString(s)];
+  if (isCustomEx(ex)) return const [];
+  final id = at(ex, 'id');
+  if (id == null) return const [];
+  final list = (await _stepsTable())[jsString(id)];
+  return list is List ? [for (final s in list) if (truthy(s)) jsString(s)] : const [];
 }

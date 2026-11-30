@@ -13,12 +13,14 @@ import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
 import '../../engine/history.dart';
+import '../../engine/exercises.dart' show exById;
 import '../../engine/js.dart';
 import '../../engine/superset_meta.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../widgets/common.dart';
 import '../widgets/exercise_db.dart';
+import '../widgets/exercise_media.dart';
 import '../widgets/exercise_picker.dart';
 import '../workout/exercise_card.dart';
 import '../workout/rest_bar.dart';
@@ -133,6 +135,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       context,
       title: exName(entry),
       items: [
+        KMenuItem(
+          'How to do it',
+          Icons.play_circle_outline_rounded,
+          () => showExerciseDetail(context, exById(at(entry, 'id')) ?? {'id': at(entry, 'id'), 'n': exName(entry)}),
+          sub: 'The demo and the steps',
+          key: const ValueKey('menu-howto'),
+        ),
         KMenuItem(
           'Swap exercise',
           Icons.swap_horiz_rounded,

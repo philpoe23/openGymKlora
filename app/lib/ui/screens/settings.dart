@@ -11,6 +11,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../onboarding/intake_gate.dart';
 import '../widgets/common.dart';
+import '../widgets/exercise_media.dart';
 
 /// Shown under About. Keep in step with pubspec.yaml's `version`.
 const appVersion = '1.0.0';
@@ -104,6 +105,22 @@ class SettingsScreen extends StatelessWidget {
                       onChanged: (v) => store.update((st) => st['keepAwake'] = v),
                     ),
                     onTap: () => store.update((st) => st['keepAwake'] = !keepAwake),
+                  ),
+                  Divider(height: 1, indent: 66, color: s.slab3),
+                  _Row(
+                    icon: Icons.play_circle_outline_rounded,
+                    rack: 2,
+                    title: 'Exercise demos',
+                    subtitle: 'The how-to clip on each exercise',
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                    child: KSegmented<String>(
+                      key: const ValueKey('settings-demos'),
+                      options: const [('full', 'Large', null), ('mini', 'Small', null), ('off', 'Off', null)],
+                      value: demoSizeOf(store.S),
+                      onChanged: (v) => store.update((st) => st['gifSize'] = v),
+                    ),
                   ),
                 ],
               ),

@@ -59,6 +59,9 @@ Press **Deploy**. The first build takes a few minutes (it builds the web app). W
 
 - `https://klora.emeraldapps.com.au` opens the web app.
 - `https://klora.emeraldapps.com.au/api/health` answers `{"ok":true,...}`.
+- `https://klora.emeraldapps.com.au/exercise-media/still/0025.webp` shows a bench press. The
+  phone app streams its exercise demos (the clip and still of every exercise) from here, so
+  they only work when the app's server is the `web` domain.
 
 ## 6. First accounts
 

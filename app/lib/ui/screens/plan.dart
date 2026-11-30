@@ -20,6 +20,7 @@ import '../../theme/tokens.dart';
 import '../shell.dart';
 import '../widgets/common.dart';
 import '../widgets/exercise_db.dart';
+import '../widgets/exercise_media.dart';
 import '../widgets/exercise_picker.dart';
 import '../widgets/start_action.dart';
 
@@ -602,7 +603,11 @@ class _ExerciseRow extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: Column(
+            child: GestureDetector(
+              key: ValueKey('plan-howto-$n'),
+              behavior: HitTestBehavior.opaque,
+              onTap: ex == null ? null : () => showExerciseDetail(context, ex),
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
@@ -631,7 +636,16 @@ class _ExerciseRow extends StatelessWidget {
                 ),
               ],
             ),
+            ),
           ),
+          if (hasExerciseDemo(ex))
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: SizedBox(
+                width: 54,
+                child: ExerciseDemo(ex: ex, height: 54, playable: false, onTap: () => showExerciseDetail(context, ex)),
+              ),
+            ),
           IconButton(
             key: swapKey,
             tooltip: 'Swap exercise',

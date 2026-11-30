@@ -44,6 +44,8 @@ dependencies:
   # Already pulled in by flutter_local_notifications; named here because zonedSchedule takes its
   # TZDateTime (the rest-over notification is scheduled at an absolute UTC instant).
   timezone: ^0.11.0
+  # The exercise demos: the library's looping MP4 clips, streamed from the Klora server.
+  video_player: ^2.11.1
 
 dev_dependencies:
   flutter_test:
@@ -72,6 +74,7 @@ flutter:
     - assets/exercise-muscle-map.json
     - assets/exercise-aliases.json
     - assets/catalogue-v13-ids.json
+    - assets/exercise-instructions.json
     - assets/klora-logo.png
 
   fonts:

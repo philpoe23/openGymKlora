@@ -22,6 +22,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../widgets/common.dart';
 import '../widgets/exercise_db.dart';
+import '../widgets/exercise_media.dart';
 import 'session_ops.dart';
 import 'sheets.dart';
 
@@ -166,6 +167,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
       lastLine = 'Last time ($ago): $labels';
     }
     final note = at(cfg, 'note');
+    final demo = demoSizeOf(S);
 
     final nameStyle = TextStyle(
       fontFamily: K.font,
@@ -198,6 +200,15 @@ class _ExerciseCardState extends State<ExerciseCard> {
           ],
         ),
         if (chips.isNotEmpty) ...[const SizedBox(height: 10), Wrap(spacing: 6, runSpacing: 6, children: chips)],
+        if (demo != 'off' && hasExerciseDemo(ex)) ...[
+          const SizedBox(height: 12),
+          ExerciseDemo(
+            key: ValueKey('card-demo-${widget.idx}'),
+            ex: ex,
+            height: demo == 'mini' || widget.compact ? 120 : 210,
+            onTap: () => showExerciseDetail(context, ex),
+          ),
+        ],
         if (truthy(note) && !widget.compact) ...[
           const SizedBox(height: 10),
           _InfoLine(icon: Icons.sticky_note_2_outlined, text: jsString(note), color: s.ink),
