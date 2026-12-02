@@ -7,4 +7,4 @@
 ///   flutter run --dart-define=KLORA_SERVER=http://10.0.2.2:8080   (a local server, emulator)
 ///
 /// An empty value brings back the address field on the sign-in screen.
-const String kDefaultServer = String.fromEnvironment('KLORA_SERVER', defaultValue: 'https://gym.klora.com.au');
+const String kDefaultServer = String.fromEnvironment('KLORA_SERVER', defaultValue: 'https://klora.emeraldapps.com.au');

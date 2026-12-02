@@ -4,12 +4,12 @@ Klora runs as two containers from this repo's `docker-compose.yml`: `api` (accou
 and `web` (the web app, which also forwards `/api` to `api`). Coolify builds both from the GitHub
 repo and puts HTTPS in front of `web`. The phone app talks to the same address.
 
-The address the app is built for is **`https://gym.klora.com.au`**
+The address the app is built for is **`https://klora.emeraldapps.com.au`**
 (`app/lib/config.dart`). If you use a different one, see "Using another address" below.
 
 ## 1. DNS
 
-At your DNS provider, add an **A record** on `klora.com.au`: name `gym` → the IP address of the Coolify server.
+At your DNS provider, add an **A record** on `emeraldapps.com.au`: name `klora` → the IP address of the Coolify server.
 (If the domain is on Cloudflare, set it to "DNS only", the grey cloud, at least until the first
 certificate is issued.)
 
@@ -26,7 +26,7 @@ certificate is issued.)
 On the **web** service, set **Domains** to:
 
 ```
-https://gym.klora.com.au
+https://klora.emeraldapps.com.au
 ```
 
 Leave **api** without a domain; it is only reached through `web`.
@@ -37,8 +37,8 @@ In the resource's **Environment Variables**, add:
 
 | Name | Value |
 |---|---|
-| `RP_ID` | `gym.klora.com.au` |
-| `ORIGIN` | `https://gym.klora.com.au` |
+| `RP_ID` | `klora.emeraldapps.com.au` |
+| `ORIGIN` | `https://klora.emeraldapps.com.au` |
 | `RP_NAME` | `Klora Fitness` |
 | `PASSWORD_LOGIN` | `1` |
 | `FIRST_USER_ADMIN` | `1` (the first account created becomes the admin: make yours right after the first deploy) |
@@ -57,9 +57,9 @@ reaches `web` over its own network, so nobody ever types this port. To find a fr
 
 Press **Deploy**. The first build takes a few minutes (it builds the web app). When it finishes:
 
-- `https://gym.klora.com.au` opens the web app.
-- `https://gym.klora.com.au/api/health` answers `{"ok":true,...}`.
-- `https://gym.klora.com.au/exercise-media/still/0025.webp` shows a bench press. The
+- `https://klora.emeraldapps.com.au` opens the web app.
+- `https://klora.emeraldapps.com.au/api/health` answers `{"ok":true,...}`.
+- `https://klora.emeraldapps.com.au/exercise-media/still/0025.webp` shows a bench press. The
   phone app streams its exercise demos (the clip and still of every exercise) from here, so
   they only work when the app's server is the `web` domain.
 
