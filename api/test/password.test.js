@@ -42,6 +42,10 @@ test('no stored hash, or a malformed one, never verifies — and still does the 
 
 test('policy: length first, then the passwords every script tries first', () => {
   assert.equal(passwordProblem('short', 'Ana'), 'too-short');
+  assert.equal(passwordProblem('kettle7', 'Ana'), 'too-short', '7 characters is under the floor');
+  assert.equal(passwordProblem('kettle78', 'Ana'), null, '8 characters is the floor');
+  assert.equal(passwordProblem('12345678', 'Ana'), 'too-common', 'a common 8-character password');
+  assert.equal(passwordProblem('qwerty123', 'Ana'), 'too-common', 'a common 9-character password');
   assert.equal(passwordProblem(12345678901, 'Ana'), 'too-short', 'not a string');
   assert.equal(passwordProblem('x'.repeat(257) + 'yz', 'Ana'), 'too-long');
   assert.equal(passwordProblem('correct horse battery staple '.repeat(9).slice(0, 256), 'Ana'), null, '256 characters are fine');
