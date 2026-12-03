@@ -202,11 +202,16 @@ class _ExerciseCardState extends State<ExerciseCard> {
         if (chips.isNotEmpty) ...[const SizedBox(height: 10), Wrap(spacing: 6, runSpacing: 6, children: chips)],
         if (demo != 'off' && hasExerciseDemo(ex)) ...[
           const SizedBox(height: 12),
-          ExerciseDemo(
-            key: ValueKey('card-demo-${widget.idx}'),
-            ex: ex,
-            height: demo == 'mini' || widget.compact ? 120 : 210,
-            onTap: () => showExerciseDetail(context, ex),
+          // Full size follows the card's width (the clips are close to square), so the demo fills a
+          // phone's card instead of sitting small in a wide strip; capped so a tablet or desktop
+          // window still leaves the sets in view.
+          LayoutBuilder(
+            builder: (context, box) => ExerciseDemo(
+              key: ValueKey('card-demo-${widget.idx}'),
+              ex: ex,
+              height: demo == 'mini' || widget.compact ? 140 : (box.maxWidth * 0.8).clamp(240.0, 420.0),
+              onTap: () => showExerciseDetail(context, ex),
+            ),
           ),
         ],
         if (truthy(note) && !widget.compact) ...[
