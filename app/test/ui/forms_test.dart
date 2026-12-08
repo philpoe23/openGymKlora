@@ -292,7 +292,69 @@ void main() {
     });
   });
 
+  group('agree and long headings', () {
+    final text = [
+      'This agreement is for taking part in personal strength, fitness and conditioning training sessions.',
+      'I understand that exercise carries some risk, and I will tell my trainer about any pain or change in my health.',
+      'I take part of my own free will.',
+    ].join('\n\n');
+    JMap agreement() => {
+      'id': 'ag',
+      'title': 'Participation agreement',
+      'description': '',
+      'repeat': false,
+      'last': null,
+      'fields': [
+        {'id': 'h', 'type': 'heading', 'label': 'The agreement', 'help': text},
+        {'id': 'short', 'type': 'heading', 'label': 'Short', 'help': 'A small hint.'},
+        {'id': 'adult', 'type': 'agree', 'label': 'I am 18 years or older.', 'required': true},
+        {'id': 'photos', 'type': 'agree', 'label': 'Progress photos may be taken.'},
+      ],
+    };
+
+    testWidgets('a long heading help reads as paragraphs of body text', (tester) async {
+      await openForm(tester, formServer([agreement()]), 'ag');
+      final s = find.byKey(const ValueKey('form-h-para-0'));
+      expect(s, findsOneWidget);
+      expect(find.byKey(const ValueKey('form-h-para-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('form-h-para-2')), findsOneWidget);
+      expect(find.text('I take part of my own free will.'), findsOneWidget);
+      final body = tester.widget<Text>(s).style!;
+      final hint = tester.widget<Text>(find.text('A small hint.')).style!;
+      expect(body.fontSize, greaterThan(hint.fontSize!));
+      expect(body.color, isNot(hint.color), reason: 'ink, not the grey of a hint');
+      expect(find.byKey(const ValueKey('form-short-para-0')), findsNothing, reason: 'a short help stays a hint');
+    });
+
+    testWidgets('a required tick must be ticked; ticked is true, unticked is left out', (tester) async {
+      final server = formServer([agreement()]);
+      await openForm(tester, server, 'ag');
+      expect(find.text('I am 18 years or older. *'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('form-send')));
+      await tester.pumpAndSettle();
+      expect(server.formPosts, isEmpty);
+      expect(find.byKey(const ValueKey('form-problem-adult')), findsOneWidget);
+      expect(find.text('This needs a tick to go on'), findsOneWidget);
+      expect(find.byKey(const ValueKey('form-problem-photos')), findsNothing);
+
+      await tapIn(tester, find.byKey(const ValueKey('form-input-adult')));
+      expect(find.byKey(const ValueKey('form-problem-adult')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('form-send')));
+      await settle(tester);
+      expect(server.formPosts.single['answers'], {'adult': true});
+      await tester.pumpAndSettle(const Duration(seconds: 4));
+    });
+
+    test('paragraphsOf', () {
+      expect(paragraphsOf('One.\n\nTwo.\r\n\r\nThree.\n  \nFour.\nstill four.'), ['One.', 'Two.', 'Three.', 'Four.\nstill four.']);
+      expect(paragraphsOf('\n\n'), isEmpty);
+    });
+  });
+
   test('formFieldProblem', () {
+    expect(formFieldProblem({'type': 'agree', 'required': true}, null), 'This needs a tick to go on');
+    expect(formFieldProblem({'type': 'agree', 'required': true}, true), isNull);
+    expect(formFieldProblem({'type': 'agree'}, null), isNull);
     expect(formFieldProblem({'type': 'short', 'required': true}, null), 'This one needs an answer');
     expect(formFieldProblem({'type': 'short', 'required': true}, '  '), 'This one needs an answer');
     expect(formFieldProblem({'type': 'multi', 'required': true}, <String>[]), 'This one needs an answer');

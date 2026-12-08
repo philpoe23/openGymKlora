@@ -228,21 +228,29 @@ class Api {
   Future<JMap> deleteGoal(String id) => _send('POST', '/api/client/goal/delete', body: {'goalId': id});
 
   /// GET /api/client/forms → the trainer's published forms (api/forms.js `clientForms`): `{id,
-  /// title, description, fields, repeat, updated, last: null | {id, at, answers}}`, in her order.
-  /// Entries that are not a form with an id are dropped. A server from before the forms answers 404.
-  Future<List<JMap>> forms() async {
+  /// title, description, fields, repeat, updated, onboarding, builtin, last: null | {id, at,
+  /// answers}}`, the onboarding ones first in the order they are filled in, then the rest; and
+  /// `onboarded`, whether the client has sent every onboarding form once (false when the server
+  /// does not say). Entries that are not a form with an id are dropped. A server from before the
+  /// forms answers 404.
+  Future<({List<JMap> forms, bool onboarded})> forms() async {
     final r = await _send('GET', '/api/client/forms');
     final list = r['forms'];
-    if (list is! List) return const [];
-    return [
-      for (final f in list)
-        if (f is Map && f['id'] is String) asMap(f),
-    ];
+    return (
+      forms: list is! List
+          ? const <JMap>[]
+          : [
+              for (final f in list)
+                if (f is Map && f['id'] is String) asMap(f),
+            ],
+      onboarded: r['onboarded'] == true,
+    );
   }
 
-  /// POST /api/client/form/submit `{formId, answers}` → `{response}`. Refusals: 400 naming a
-  /// required field left empty or a number out of range (the server's `error` is the
-  /// [ApiError.message]), 404 when the form was unpublished or deleted.
+  /// POST /api/client/form/submit `{formId, answers}` → `{response, onboarded, screening}`:
+  /// `screening` is `{seekGuidance, minutes}` when the answers include screening questions, else
+  /// null. Refusals: 400 naming a required field left empty or a number out of range (the server's
+  /// `error` is the [ApiError.message]), 404 when the form was unpublished or deleted.
   Future<JMap> submitForm(String formId, JMap answers) =>
       _send('POST', '/api/client/form/submit', body: {'formId': formId, 'answers': answers});
 
@@ -286,16 +294,6 @@ class Api {
   Future<void> cancelBooking(String id) async {
     await _send('POST', '/api/client/bookings/cancel', body: {'id': id});
   }
-
-  /* ------------------------------------------------------------------ onboarding forms */
-
-  /// GET /api/client/intake → `{intake: {answers, at} | null}`. A server from before the forms
-  /// answers 404.
-  Future<JMap> getIntake() => _send('GET', '/api/client/intake');
-
-  /// POST /api/client/intake `{answers}` → `{intake, assessment}`. Something essential missing is
-  /// a 400 `intake-incomplete` whose message says what.
-  Future<JMap> sendIntake(JMap answers) => _send('POST', '/api/client/intake', body: {'answers': answers});
 
   /* ------------------------------------------------------------------ the trainer's videos */
 

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:klora_app/main.dart';
-import 'package:klora_app/ui/onboarding/intake_screen.dart';
+import 'package:klora_app/ui/onboarding/onboarding_flow.dart';
 import 'package:klora_app/ui/screens/login.dart';
 import 'package:klora_app/ui/shell.dart';
 
@@ -26,7 +26,7 @@ void main() {
 
   testWidgets('signed in, the app opens on the shell; signing out goes back', (tester) async {
     phone(tester);
-    final store = await makeStore(UiServer()..intake = {'answers': {}, 'at': 1}, signedIn: true);
+    final store = await makeStore(UiServer(), signedIn: true);
     addTearDown(store.dispose);
     await tester.pumpWidget(KloraApp(store: store));
     await tester.pumpAndSettle();
@@ -40,11 +40,15 @@ void main() {
 
   testWidgets('signed in without the onboarding forms sent, the app opens on them', (tester) async {
     phone(tester);
-    final store = await makeStore(UiServer(), signedIn: true);
+    final server = UiServer()
+      ..forms = [
+        {'id': 'c', 'title': 'Client consultation', 'onboarding': true, 'builtin': 'consultation', 'fields': <dynamic>[], 'last': null},
+      ];
+    final store = await makeStore(server, signedIn: true);
     addTearDown(store.dispose);
     await tester.pumpWidget(KloraApp(store: store));
     await tester.pumpAndSettle();
-    expect(find.byType(IntakeScreen), findsOneWidget);
+    expect(find.byType(OnboardingFlow), findsOneWidget);
     expect(find.byType(Shell), findsNothing);
     store.stopPolling();
   });

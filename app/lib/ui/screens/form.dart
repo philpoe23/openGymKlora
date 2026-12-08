@@ -1,12 +1,15 @@
 // Klora: one of the trainer's own forms, filled in (api/forms.js). She builds them on the web — a
 // title, a few words, and fields of a handful of kinds — and the client answers them here, opened
-// from Home's forms card (widgets/forms.dart). The pieces are the consultation form's
-// (onboarding/intake_screen.dart): text fields, Yes / No, ticks, chips and the date field.
+// from Home's forms card (widgets/forms.dart), Settings → "Health & goals", or as a step of the
+// onboarding flow (onboarding/onboarding_flow.dart). The pieces are widgets/form_fields.dart's:
+// text fields, Yes / No, ticks, chips and the date field.
 //
 // A form answered once (a consultation) opens with the answer they sent, and sending again
 // replaces it ("Update answers"); a repeating one (a check-in) starts empty every time ("Send").
 // Required questions are checked here before anything is sent; the server checks again and its
-// 400 names the question at fault.
+// 400 names the question at fault. An `agree` field is a statement to tick (the participation
+// agreement's "I am 18 years or older."); a heading's help can be long (the agreement itself), and
+// then reads as paragraphs of body text.
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,11 +20,19 @@ import '../../data/store.dart';
 import '../../engine/js.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import '../onboarding/intake_screen.dart' show ErrorLine, PickerField, TickRow, YesNoField;
 import '../widgets/common.dart';
+import '../widgets/form_fields.dart';
 
 /// The field kinds of api/forms.js. A field of any other kind (a newer server's) is not shown.
-const kFormFieldTypes = ['short', 'long', 'number', 'date', 'choice', 'multi', 'yesno', 'scale', 'heading'];
+const kFormFieldTypes = ['short', 'long', 'number', 'date', 'choice', 'multi', 'yesno', 'scale', 'agree', 'heading'];
+
+/// A heading's help longer than this is body text (the participation agreement), not a hint.
+const kLongHelp = 200;
+
+/// [text] split into its paragraphs (blank lines between them), each trimmed; none empty.
+List<String> paragraphsOf(String text) => [
+  for (final p in text.split(RegExp(r'\r?\n[ \t]*\r?\n'))) if (p.trim().isNotEmpty) p.trim(),
+];
 
 /// The fields of a form the app can show, in order.
 List<JMap> formFields(JMap form) => [
@@ -42,6 +53,7 @@ String _fmtNum(num n) => n == n.roundToDouble() ? n.toInt().toString() : n.toStr
 /// for no answer; a number field's text that is not a number arrives as that text.
 String? formFieldProblem(JMap field, dynamic value) {
   if (field['type'] == 'heading') return null;
+  if (field['type'] == 'agree') return value != true && field['required'] == true ? 'This needs a tick to go on' : null;
   if (value == null || (value is String && value.trim().isEmpty) || (value is List && value.isEmpty)) {
     return field['required'] == true ? 'This one needs an answer' : null;
   }
@@ -76,10 +88,23 @@ String _iso(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
 class FormScreen extends StatefulWidget {
-  const FormScreen({super.key, required this.form});
+  const FormScreen({super.key, required this.form, this.step, this.onSent, this.onBack, this.sendLabel});
 
   /// One entry of GET /api/client/forms.
   final JMap form;
+
+  /// A step of the onboarding flow: (this one, of how many), shown above the title.
+  final (int, int)? step;
+
+  /// Sent: given, it is called instead of going back with a "Sent to …" note (the onboarding flow
+  /// moves on to its next step).
+  final ValueChanged<FormSent>? onSent;
+
+  /// The back button; null pops the route.
+  final VoidCallback? onBack;
+
+  /// The send button's label in place of "Send" / "Update answers".
+  final String? sendLabel;
 
   @override
   State<FormScreen> createState() => _FormScreenState();
@@ -123,6 +148,8 @@ class _FormScreenState extends State<FormScreen> {
           if (v is List) _a[id] = [for (final o in v) if (o is String) o];
         case 'scale':
           if (v is num) _a[id] = v.round();
+        case 'agree':
+          if (v == true) _a[id] = true;
         default:
           if (v != null) _a[id] = v;
       }
@@ -213,8 +240,13 @@ class _FormScreenState extends State<FormScreen> {
       _error = null;
     });
     try {
-      await store.submitForm(widget.form['id'] as String, answers);
+      final sent = await store.submitForm(widget.form['id'] as String, answers);
       if (!mounted) return;
+      final onSent = widget.onSent;
+      if (onSent != null) {
+        onSent(sent);
+        return;
+      }
       final who = store.trainerName ?? 'your trainer';
       final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop(true);
@@ -259,10 +291,15 @@ class _FormScreenState extends State<FormScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (widget.step case (final i, final n)) _stepBar(i, n),
                           KHeader(
                             jsString(widget.form['title']),
-                            padding: const EdgeInsets.fromLTRB(0, 12, 0, 6),
-                            leading: KIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
+                            padding: EdgeInsets.fromLTRB(0, widget.step == null ? 12 : 4, 0, 6),
+                            leading: KIconButton(
+                              icon: Icons.arrow_back_rounded,
+                              tooltip: 'Back',
+                              onPressed: widget.onBack ?? () => Navigator.of(context).maybePop(),
+                            ),
                           ),
                           if (description.isNotEmpty)
                             Padding(
@@ -294,7 +331,7 @@ class _FormScreenState extends State<FormScreen> {
                         ),
                         KPrimaryButton(
                           key: const ValueKey('form-send'),
-                          label: _updating ? 'Update answers' : 'Send',
+                          label: widget.sendLabel ?? (_updating ? 'Update answers' : 'Send'),
                           icon: _updating ? Icons.check_rounded : Icons.send_rounded,
                           loading: _busy,
                           onPressed: _send,
@@ -311,6 +348,31 @@ class _FormScreenState extends State<FormScreen> {
     );
   }
 
+  /// "Step 2 of 3" and the bar under it, as the onboarding flow's steps show.
+  Widget _stepBar(int i, int n) {
+    final s = surfacesOf(context);
+    return Padding(
+      key: const ValueKey('form-step'),
+      padding: const EdgeInsets.fromLTRB(4, 12, 4, 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Step $i of $n', style: TextStyle(fontFamily: K.font, fontSize: 13.5, fontWeight: FontWeight.w600, color: s.inkSoft)),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(K.radiusPill),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: n == 0 ? 0 : (i - 1) / n),
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              builder: (_, v, _) => LinearProgressIndicator(value: v, minHeight: 6, backgroundColor: s.slab3.withValues(alpha: 0.6), color: s.accent),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   TextStyle _qStyle() => TextStyle(fontFamily: K.font, fontSize: 15, height: 1.4, fontWeight: FontWeight.w500, color: surfacesOf(context).ink);
   TextStyle _hintStyle() => TextStyle(fontFamily: K.font, fontSize: 12.5, height: 1.4, color: surfacesOf(context).inkSoft);
 
@@ -321,15 +383,34 @@ class _FormScreenState extends State<FormScreen> {
     final help = jsString(f['help']).trim();
     if (f['type'] == 'heading') {
       final t = Theme.of(context).textTheme;
+      final title = label.isEmpty ? null : Text(label, style: t.titleMedium?.copyWith(color: s.ink, fontWeight: FontWeight.w600));
+      if (help.length > kLongHelp) {
+        // Body text to read (the participation agreement): paragraphs in the ink colour, on a card.
+        final body = TextStyle(fontFamily: K.font, fontSize: 15, height: 1.55, color: s.ink);
+        return KCard(
+          key: ValueKey('form-field-$id'),
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (title != null) ...[title, const SizedBox(height: 10)],
+              for (final (i, p) in paragraphsOf(help).indexed) ...[
+                if (i > 0) const SizedBox(height: 12),
+                Text(p, key: ValueKey('form-$id-para-$i'), style: body),
+              ],
+            ],
+          ),
+        );
+      }
       return Padding(
         key: ValueKey('form-field-$id'),
         padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (label.isNotEmpty) Text(label, style: t.titleMedium?.copyWith(color: s.ink, fontWeight: FontWeight.w600)),
+            ?title,
             if (help.isNotEmpty) ...[
-              if (label.isNotEmpty) const SizedBox(height: 4),
+              if (title != null) const SizedBox(height: 4),
               Text(help, style: TextStyle(fontFamily: K.font, fontSize: 14, height: 1.45, color: s.inkSoft)),
             ],
           ],
@@ -339,6 +420,37 @@ class _FormScreenState extends State<FormScreen> {
     final required = f['required'] == true;
     final problem = _bad[id];
     final err = Theme.of(context).colorScheme.error;
+    if (f['type'] == 'agree') {
+      // The label is the statement, ticked to agree.
+      return KeyedSubtree(
+        key: _keys.putIfAbsent(id, GlobalKey.new),
+        child: KCard(
+          key: ValueKey('form-field-$id'),
+          padding: const EdgeInsets.fromLTRB(12, 8, 16, 8),
+          border: problem == null ? null : BorderSide(color: err, width: 1.5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                label: required ? '$label, required' : null,
+                child: TickRow(
+                  key: ValueKey('form-input-$id'),
+                  value: _a[id] == true,
+                  text: required ? '$label *' : label,
+                  onChanged: (on) => _set(id, on ? true : null),
+                ),
+              ),
+              if (help.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(40, 0, 0, 6), child: Text(help, style: _hintStyle())),
+              if (problem != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(40, 2, 0, 6),
+                  child: Text(problem, key: ValueKey('form-problem-$id'), style: TextStyle(fontFamily: K.font, fontSize: 13, color: err, fontWeight: FontWeight.w500)),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
     return KeyedSubtree(
       key: _keys.putIfAbsent(id, GlobalKey.new),
       child: KCard(

@@ -467,7 +467,8 @@ void main() {
       expect(store.forms!.map((f) => f['id']), ['f1', 'f2']);
 
       final r = await store.submitForm('f1', {'goal': 'Run 5k', 'sleep': 7});
-      expect(r['id'], 'fr1');
+      expect(r.response['id'], 'fr1');
+      expect(r.screening, isNull, reason: 'no screening questions');
       expect(server.formPosts.single, {
         'formId': 'f1',
         'answers': {'goal': 'Run 5k', 'sleep': 7},
@@ -479,6 +480,39 @@ void main() {
 
       expect(await store.signOut(force: true), isTrue);
       expect(store.forms, isNull);
+      expect(store.onboarded, isNull);
+    });
+
+    test('onboarded: read with the list, kept from a submit; the screening read-out comes back', () async {
+      server.forms = [
+        {
+          'id': 'scr',
+          'title': 'Pre-exercise screening',
+          'onboarding': true,
+          'builtin': 'screening',
+          'last': null,
+          'fields': [
+            {'id': 'q1', 'type': 'yesno', 'label': 'Heart condition?', 'required': true, 'flag': 'clearance'},
+            {'id': 'light', 'type': 'number', 'label': 'Light minutes', 'role': 'minLight'},
+            {'id': 'vig', 'type': 'number', 'label': 'Vigorous minutes', 'role': 'minVigorous'},
+          ],
+        },
+        ...forms(),
+      ];
+      final store = make();
+      await store.boot();
+      expect(store.onboarded, isNull, reason: 'not read yet');
+      expect(await store.refreshForms(), isTrue);
+      expect(store.onboarded, isFalse);
+
+      final r = await store.submitForm('scr', {'q1': true, 'light': 30, 'vig': 20});
+      expect(r.onboarded, isTrue);
+      expect(r.screening, {'seekGuidance': true, 'minutes': 70});
+      expect(store.onboarded, isTrue);
+
+      server.offline = true;
+      expect(await store.refreshForms(), isFalse, reason: 'not read');
+      expect(store.onboarded, isTrue, reason: 'kept');
     });
 
     test('refusals: a 400 is thrown with the server’s message; a form taken down drops off the list', () async {

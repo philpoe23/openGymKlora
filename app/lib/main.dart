@@ -7,7 +7,7 @@ import 'app_wiring.dart';
 import 'data/store.dart';
 import 'theme/theme.dart';
 import 'theme/tokens.dart';
-import 'ui/onboarding/intake_gate.dart';
+import 'ui/onboarding/onboarding_gate.dart';
 import 'ui/screens/login.dart';
 import 'ui/shell.dart';
 import 'ui/workout/workout_device.dart';
@@ -124,7 +124,7 @@ class _KloraAppState extends State<KloraApp> with WidgetsBindingObserver {
                   builder: (context, signedIn, _) => AnimatedSwitcher(
                     duration: const Duration(milliseconds: 280),
                     child: signedIn
-                        ? KeyedSubtree(key: const ValueKey('shell'), child: widget.shell ?? IntakeGate(child: Shell(addPlan: addPlanFor(_store))))
+                        ? KeyedSubtree(key: const ValueKey('shell'), child: widget.shell ?? OnboardingGate(child: Shell(addPlan: addPlanFor(_store))))
                         : const LoginScreen(key: ValueKey('login')),
                   ),
                 ),

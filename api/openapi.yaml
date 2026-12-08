@@ -2390,7 +2390,7 @@ paths:
       tags: [admin]
       operationId: trainerClient
       summary: 'Trainer: one client's notes, assignments and check-ins'
-      description: Opening it marks the client's check-ins as read by the trainer.
+      description: 'Opening it marks the client's check-ins as read by the trainer. Also carries their form answers (`forms`), whether they finished onboarding (`onboarded`), and `screening`: the APSS read-out from their answers (`{ seekGuidance, clearance, risks, age, bmi, minutes, activity, at }`, or null when no answer holds a screening question).'
       parameters:
         - { name: id, in: query, required: true, schema: { type: string } }
       responses:
@@ -3183,7 +3183,7 @@ paths:
       tags: [admin]
       operationId: trainerFormSave
       summary: 'Trainer: create or update a form'
-      description: 'Upserts by `form.id`. A form has a title, a description, `fields` (each `{ id, type, label, help?, required?, options?, min?, max? }`, type one of short, long, number, date, choice, multi, yesno, scale, heading), `published` (clients see only published forms) and `repeat` (answered again and again, or once and updated).'
+      description: 'Upserts by `form.id`. A form has a title, a description, `fields` (each `{ id, type, label, help?, required?, options?, min?, max? }`, type one of short, long, number, date, choice, multi, yesno, scale, heading, agree; a yes/no may carry `flag` (clearance or risk) and `flagText`, a number, date or choice a `role`, for the screening read-out), `published` (clients see only published forms), `repeat` (answered again and again, or once and updated) and `onboarding` (part of sign-up: filled in before the app opens). The library starts with three onboarding forms (consultation, screening, agreement), put in once.'
       requestBody:
         required: true
         content:
@@ -3260,10 +3260,10 @@ paths:
       tags: [data]
       operationId: clientForms
       summary: 'Client: the forms to fill in'
-      description: 'The trainers published forms, each with `last`: their latest answer to it, or null.'
+      description: 'The trainers published forms, the onboarding ones first in the order they are filled in, each with `last`: their latest answer to it, or null. `onboarded` is whether they have finished sign-up.'
       responses:
         '200':
-          description: `{ forms }`.
+          description: `{ forms, onboarded }`.
           content:
             application/json:
               schema: { type: object }
@@ -3286,7 +3286,7 @@ paths:
                 answers: { type: object }
       responses:
         '200':
-          description: `{ response }`.
+          description: '`{ response, onboarded, screening }`: `screening` is `{ seekGuidance, minutes }` once their answers hold screening questions, else null.'
           content:
             application/json:
               schema: { type: object }

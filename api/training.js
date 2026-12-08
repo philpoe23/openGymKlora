@@ -35,7 +35,9 @@ export function normalize(raw) {
     forms: list(r.forms).filter(f => typeof f.formId === 'string' && Array.isArray(f.fields)),
     seen: { trainer: +seen.trainer || 0, client: +seen.client || 0 },
     // The onboarding forms (intake.js): `{answers, at}` once the client has sent them.
-    intake: r.intake && typeof r.intake === 'object' && r.intake.answers && typeof r.intake.answers === 'object' ? r.intake : null
+    intake: r.intake && typeof r.intake === 'object' && r.intake.answers && typeof r.intake.answers === 'object' ? r.intake : null,
+    // When they finished onboarding: every onboarding form sent once (forms.js onboardingDone).
+    onboarded: Number.isFinite(+r.onboarded) && +r.onboarded > 0 ? +r.onboarded : 0
   };
 }
 

@@ -1,8 +1,10 @@
 import Icon from '../components/Icon.jsx'
 
-// Klora Fitness: one client's onboarding forms, as the trainer reads them. The client fills in
-// the Client Consultation Form and the Adult Pre-Exercise Screening (APSS) on the phone app; the
-// server keeps the answers and works out the APSS read-out (api/intake.js assess), shown first.
+// Klora Fitness: one client's onboarding, as the trainer reads it. The onboarding forms are her
+// own forms now (api/forms.js, form-templates.js), so their answers show with the rest of the
+// client's forms; what is here is the screening read-out worked out from them (api/screening.js,
+// `ScreeningReadout`), and, for a client who joined before that, the old fixed forms as they sent
+// them (api/intake.js, `Intake`).
 
 const STAGE1 = [
   'Heart condition or stroke',
@@ -35,11 +37,44 @@ function YesNo({ q, v, children }) {
 
 const meds = m => m?.yes ? 'On medication' + (m.details ? ': ' + m.details : '') : m?.yes === false ? 'No medication' : ''
 
-export default function Intake({ intake, name }) {
-  if (!intake) return <div className="tr-empty">
-    <h3>No onboarding forms yet</h3>
-    <p style={{ margin: '0 auto' }}>{name || 'They'} fill in the consultation and health check when they first sign in to the app. Their answers land here.</p>
+const fmtSent = at => new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+
+/** The APSS read-out from a client's answers to the screening questions in the trainer's forms. */
+export function ScreeningReadout({ s }) {
+  return <div className="card">
+    <div className="row between"><h2 style={{ margin: 0 }}>Screening read-out</h2>
+      {s.at ? <span className="small muted">From answers sent {fmtSent(s.at)}</span> : null}</div>
+    {s.seekGuidance
+      ? <div className="tr-intake-flag rk-peach"><Icon name="warning" /><div><b>Medical clearance first.</b> They answered yes to: {s.clearance.join('; ')}.</div></div>
+      : <div className="tr-intake-flag rk-mint"><Icon name="checkCircle" /><div><b>Stage 1 clear.</b> No to every question that needs medical clearance.</div></div>}
+    {(has(s.minutes) || has(s.age) || has(s.bmi)) && <p className="tr-sentence">
+      {has(s.minutes) ? <><b>{s.minutes}</b> weighted minutes a week: {s.activity === 'continue' ? 'continue at current levels.' : 'light to moderate, building slowly.'}</> : null}
+      {has(s.age) ? <> Age <b>{s.age}</b>.</> : null}{has(s.bmi) ? <> BMI <b>{s.bmi}</b>.</> : null}</p>}
+    {s.risks?.length ? <>
+      <h3 style={{ margin: '12px 0 6px' }}>Stage 2 risk factors</h3>
+      <div className="tr-intake-risks">{s.risks.map(r => <span key={r.key} className="kl-badge rk rk-butter">{r.text}</span>)}</div>
+    </> : <p className="small muted" style={{ marginBottom: 0 }}>No stage 2 risk factors from what they filled in.</p>}
   </div>
+}
+
+/** A client's onboarding: the read-out, and the old fixed forms if they sent those. */
+export function Onboarding({ rec, name }) {
+  const none = !rec.screening && !rec.intake && !rec.forms?.length
+  if (none) return <div className="tr-empty">
+    <h3>No forms sent yet</h3>
+    <p style={{ margin: '0 auto' }}>{name || 'They'} fill in your sign-up forms (the consultation, the health check and the agreement) when they first sign in to the app. Their answers land here.</p>
+  </div>
+  return <>
+    {rec.screening && <ScreeningReadout s={rec.screening} />}
+    {rec.intake && <>
+      {rec.screening && <h4 className="sec">Their first onboarding forms</h4>}
+      <Intake intake={rec.intake} name={name} />
+    </>}
+  </>
+}
+
+export default function Intake({ intake, name }) {
+  if (!intake) return null
   const a = intake.answers || {}, s = intake.assessment || {}
   const ab = a.about || {}, em = a.emergency || {}, h = a.health || {}, g = a.goals || {}, t = a.training || {}, act = a.activity || {}
   const dose = k => { const d = act[k] || {}; return has(d.sessions) || has(d.minutes) ? `${d.sessions ?? '–'} sessions, ${d.minutes ?? '–'} min` : '' }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { answerText, exportColumns, responsesCsv, responsesPrintHTML, exportName, newField } from './forms.js'
+import { answerText, exportColumns, responsesCsv, responsesPrintHTML, exportName, newField, newForm } from './forms.js'
 
 const form = { title: 'Check-in', description: '', fields: [
   { id: 'h', type: 'heading', label: 'Week' },
@@ -49,5 +49,13 @@ describe('the printable page', () => {
   it('names the file after the form', () => {
     expect(exportName('Weekly check-in!', 'csv', '2026-12-08')).toBe('weekly-check-in-2026-12-08.csv')
     expect(newField('choice').options).toHaveLength(2)
+  })
+})
+
+describe('a sign-up form', () => {
+  it('reads a ticked statement as agreed, and starts as an ordinary form', () => {
+    expect(answerText({ type: 'agree' }, true)).toBe('Agreed')
+    expect(answerText({ type: 'agree' }, undefined)).toBe('')
+    expect(newForm().onboarding).toBe(false)
   })
 })

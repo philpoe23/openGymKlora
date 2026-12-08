@@ -23,8 +23,27 @@ export const FIELD_KINDS = [
   { type: 'number', label: 'Number', icon: 'calculator' },
   { type: 'scale', label: 'Scale', icon: 'slider' },
   { type: 'date', label: 'Date', icon: 'calendar' },
+  { type: 'agree', label: 'Tick to agree', icon: 'shield' },
   { type: 'heading', label: 'Section heading', icon: 'layout' },
 ]
+/** What the screening read-out (api/screening.js) can take a question as: a yes/no as needing
+ *  medical clearance first or as a risk factor, a number, date or choice as one of its measures. */
+export const SCREEN_FLAGS = [
+  { value: 'clearance', label: 'A yes means medical clearance first' },
+  { value: 'risk', label: 'A yes is a risk factor' },
+]
+export const SCREEN_ROLES = {
+  number: [
+    ['weight', 'Weight (kg)'], ['height', 'Height (cm)'], ['waist', 'Waist (cm)'],
+    ['minLight', 'Light exercise, minutes a week'], ['minModerate', 'Moderate exercise, minutes a week'], ['minVigorous', 'Vigorous exercise, minutes a week'],
+    ['systolic', 'Blood pressure, top number (mmHg)'], ['diastolic', 'Blood pressure, bottom number (mmHg)'],
+    ['cholTotal', 'Total cholesterol (mmol/L)'], ['hdl', 'HDL (mmol/L)'], ['ldl', 'LDL (mmol/L)'], ['triglycerides', 'Triglycerides (mmol/L)'],
+    ['glucose', 'Fasting blood glucose (mmol/L)'],
+  ],
+  date: [['dob', 'Date of birth']],
+  choice: [['sex', 'Sex (an answer starting F or M)']],
+}
+
 export const kindOf = type => FIELD_KINDS.find(k => k.type === type) || FIELD_KINDS[0]
 
 const fid = () => 'f' + Math.random().toString(36).slice(2, 9)
@@ -37,7 +56,7 @@ export function newField(type) {
   return f
 }
 
-export const newForm = () => ({ id: '', title: '', description: '', fields: [newField('short')], published: false, repeat: false })
+export const newForm = () => ({ id: '', title: '', description: '', fields: [newField('short')], published: false, repeat: false, onboarding: false })
 
 /** A copy of a question under a fresh id. */
 export const copyField = f => ({ ...structuredClone(f), id: fid() })
@@ -53,6 +72,7 @@ export const sentAt = at => { const d = new Date(at); return `${d.getFullYear()}
 export function answerText(field, v) {
   if (v == null || v === '') return ''
   if (field.type === 'yesno') return v === true ? 'Yes' : v === false ? 'No' : ''
+  if (field.type === 'agree') return v === true ? 'Agreed' : ''
   if (field.type === 'multi') return [].concat(v).join('; ')
   if (field.type === 'scale') return `${v} / ${field.max ?? 10}`
   if (field.type === 'date' && DAY.test(v)) return v
@@ -110,7 +130,7 @@ export function responsesPrintHTML(form, responses, { brand = 'Klora Fitness' } 
   h2{font-size:17px;margin:0}
   .when{color:#7a6470;font-size:12px}
   h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:#7a6470;margin:16px 0 4px}
-  .help{margin:0 0 6px;color:#5a4a52}
+  .help{margin:0 0 6px;color:#5a4a52;white-space:pre-line}
   .qa{display:grid;grid-template-columns:40% 1fr;gap:12px;padding:7px 0;border-bottom:1px solid #eadde3;break-inside:avoid}
   .q{color:#5a4a52}
   .a{white-space:pre-wrap;font-weight:600}

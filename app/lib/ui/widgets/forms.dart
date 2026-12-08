@@ -60,7 +60,7 @@ class MyFormsCard extends StatelessWidget {
             const SizedBox(height: 12),
             for (final (i, f) in rows.indexed) ...[
               if (i > 0) const SizedBox(height: 12),
-              _FormRow(form: f),
+              FormRow(form: f),
             ],
           ],
         ),
@@ -75,8 +75,9 @@ class MyFormsCard extends StatelessWidget {
   return (K.rackMint, K.rackMintInk, Icons.task_alt_rounded);
 }
 
-class _FormRow extends StatelessWidget {
-  const _FormRow({required this.form});
+/// A form's row: its look, title and status line; a tap opens it.
+class FormRow extends StatelessWidget {
+  const FormRow({super.key, required this.form});
   final JMap form;
 
   @override

@@ -178,17 +178,51 @@ test('forms: the trainer builds and publishes one, the client answers it, she re
   let r = await call(PT, 'POST', '/api/trainer/form/save', { form: { title: 'Check-in', fields: [{ id: 'sleep', type: 'scale', label: 'Sleep', required: true }] } });
   assert.equal(r.status, 200);
   const form = r.body.form;
-  // A draft is not offered to clients, nor can it be answered.
-  assert.deepEqual((await call(CLIENT, 'GET', '/api/client/forms')).body.forms, []);
+  // A draft is not offered to clients, nor can it be answered. (The three onboarding forms every
+  // instance starts with are.)
+  const ids = async () => (await call(CLIENT, 'GET', '/api/client/forms')).body.forms.map(f => f.id);
+  assert.equal((await ids()).includes(form.id), false);
   assert.equal((await call(CLIENT, 'POST', '/api/client/form/submit', { formId: form.id, answers: { sleep: 5 } })).status, 404);
   await call(PT, 'POST', '/api/trainer/form/save', { form: { ...form, published: true } });
-  assert.equal((await call(CLIENT, 'GET', '/api/client/forms')).body.forms.length, 1);
+  assert.equal((await ids()).at(-1), form.id);
   assert.equal((await call(CLIENT, 'POST', '/api/client/form/submit', { formId: form.id, answers: {} })).status, 400);
   assert.equal((await call(CLIENT, 'POST', '/api/client/form/submit', { formId: form.id, answers: { sleep: 8 } })).status, 200);
   r = await call(PT, 'GET', '/api/trainer/form/responses?id=' + form.id);
   assert.deepEqual(r.body.responses.map(x => [x.client.id, x.answers.sleep]), [[CLIENT, 8]]);
-  assert.equal((await call(PT, 'GET', '/api/trainer/forms')).body.forms[0].responses, 1);
+  assert.equal((await call(PT, 'GET', '/api/trainer/forms')).body.forms.find(f => f.id === form.id).responses, 1);
   assert.equal((await call(PT, 'GET', '/api/trainer/client?id=' + CLIENT)).body.forms.length, 1);
   assert.equal((await call(CLIENT, 'POST', '/api/trainer/form/save', { form: { title: 'x' } })).status, 403);
   assert.equal((await call(PT, 'POST', '/api/trainer/form/delete', { id: form.id })).status, 200);
+});
+
+test('onboarding: the starting forms, in order; sent, the client is onboarded and the trainer has the read-out', async t => {
+  const { call } = await startServer(t);
+  let r = await call(CLIENT, 'GET', '/api/client/forms');
+  assert.equal(r.body.onboarded, false);
+  const [consult, screening, agreement] = r.body.forms;
+  assert.deepEqual(r.body.forms.map(f => [f.builtin, f.onboarding]), [['consultation', true], ['screening', true], ['agreement', true]]);
+  // The agreement's ticks must be ticked.
+  r = await call(CLIENT, 'POST', '/api/client/form/submit', { formId: agreement.id, answers: { agreed: true, adult: false, accurate: true, signature: 'Sam Lee' } });
+  assert.equal(r.status, 400);
+  r = await call(CLIENT, 'POST', '/api/client/form/submit', { formId: consult.id, answers: { name: 'Sam Lee', dob: '1970-01-02', sex: 'Male', emName: 'Jo', emPhone: '0400' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.onboarded, false);
+  const no = Object.fromEntries(['s1', 's2', 's3', 's4', 's5', 's6'].map(k => [k, false]));
+  r = await call(CLIENT, 'POST', '/api/client/form/submit', { formId: screening.id, answers: { ...no, s3: true, minLight: 60, minVigorous: 30, weight: 100, height: 175, smoking: true } });
+  assert.deepEqual(r.body.screening, { seekGuidance: true, minutes: 120 });
+  r = await call(CLIENT, 'POST', '/api/client/form/submit', { formId: agreement.id, answers: { agreed: true, adult: true, accurate: true, signature: 'Sam Lee' } });
+  assert.equal(r.body.onboarded, true);
+  // A form made onboarding afterwards does not put them back through sign-up.
+  await call(PT, 'POST', '/api/trainer/form/save', { form: { title: 'Nutrition', published: true, onboarding: true, fields: [{ id: 'q', type: 'long', label: 'A normal day?' }] } });
+  assert.equal((await call(CLIENT, 'GET', '/api/client/forms')).body.onboarded, true);
+  r = await call(PT, 'GET', '/api/trainer/client?id=' + CLIENT);
+  assert.equal(r.body.onboarded, true);
+  assert.equal(r.body.screening.seekGuidance, true);
+  assert.deepEqual(r.body.screening.clearance, ['Faint, dizzy or loses balance during exercise']);
+  assert.deepEqual(r.body.screening.risks.map(x => x.key).sort(), ['age', 'bmi', 'smoking']);
+  const row = (await call(PT, 'GET', '/api/trainer/clients')).body.clients.find(c => c.id === CLIENT);
+  assert.deepEqual([row.intake.seekGuidance, row.intake.risks], [true, 3]);
+  // Deleted, a starting form stays deleted.
+  assert.equal((await call(PT, 'POST', '/api/trainer/form/delete', { id: agreement.id })).status, 200);
+  assert.equal((await call(PT, 'GET', '/api/trainer/forms')).body.forms.some(f => f.builtin === 'agreement'), false);
 });

@@ -66,3 +66,39 @@ test('a client sees only published forms, with their last answer; saving keeps c
   assert.ok(F.deleteForm(lib, a.id));
   assert.equal(F.deleteForm(lib, a.id), false);
 });
+
+test('the starting forms go in once, in the order they are filled in, and stay deleted', () => {
+  const lib = F.normalizeForms(null);
+  assert.equal(F.seedBuiltins(lib, 10000), true);
+  assert.deepEqual(F.onboardingForms(lib).map(f => f.builtin), ['consultation', 'screening', 'agreement']);
+  assert.ok(lib.forms.every(f => f.published && f.onboarding));
+  F.deleteForm(lib, lib.forms[0].id);
+  assert.equal(F.seedBuiltins(F.normalizeForms(JSON.parse(JSON.stringify(lib)))), false);
+  // Edited, a starting form keeps what it is.
+  const s = F.onboardingForms(lib)[1];
+  assert.equal(F.saveForm(lib, { ...s, title: 'Health check' }).builtin, s.builtin);
+});
+
+test('an agree field, a flag and a role are kept to their kinds', () => {
+  const f = F.cleanForm({ title: 'x', fields: [
+    { id: 'a', type: 'agree', label: 'I am 18 or older', required: true },
+    { id: 'y', type: 'yesno', label: 'Smoke?', flag: 'risk', flagText: 'Smokes' },
+    { id: 'z', type: 'yesno', label: 'Hmm', flag: 'nonsense' },
+    { id: 'w', type: 'number', label: 'Weight', role: 'weight' },
+    { id: 'v', type: 'short', label: 'Weight', role: 'weight' },
+  ] });
+  assert.deepEqual(f.fields.map(x => [x.flag, x.flagText, x.role]), [[undefined, undefined, undefined], ['risk', 'Smokes', undefined], [undefined, undefined, undefined], [undefined, undefined, 'weight'], [undefined, undefined, undefined]]);
+  assert.throws(() => F.cleanAnswers(f, { a: false }), /needs an answer/);
+  assert.deepEqual(F.cleanAnswers(f, { a: true, y: true }), { a: true, y: true });
+});
+
+test('onboarded: every onboarding form sent, or the old fixed forms, or none to send', () => {
+  const lib = F.normalizeForms(null);
+  F.seedBuiltins(lib);
+  const rec = normalize({});
+  assert.equal(F.isOnboarded(lib, rec), false);
+  for (const f of F.onboardingForms(lib)) rec.forms.push({ formId: f.id, fields: [], answers: {}, at: 1 });
+  assert.equal(F.isOnboarded(lib, rec), true);
+  assert.equal(F.isOnboarded(lib, normalize({ intake: { answers: {}, at: 1 } })), true);
+  assert.equal(F.isOnboarded({ forms: [] }, normalize({})), true);
+});

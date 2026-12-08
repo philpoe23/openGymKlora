@@ -86,12 +86,12 @@ class SessionStore {
   Future<void> clearToken() => kv.write(kToken, null);
   Future<void> saveUser(JMap? user) => kv.write(kUser, user == null ? null : jsonEncode(user));
 
-  /// Signed out: the token and user go, the server address stays for the next sign-in. The
-  /// onboarding draft goes too: health answers are not left on a phone nobody is signed in to.
+  /// Signed out: the token and user go, the server address stays for the next sign-in. An older
+  /// app's onboarding draft goes too: health answers are not left on a phone nobody is signed in to.
   Future<void> clear() async {
     await kv.write(kToken, null);
     await kv.write(kUser, null);
-    await kv.write(kIntake, null);
+    await kv.write(_kLegacyIntake, null);
     await kv.write(kVideos, null);
     await kv.write(kHowto, null);
   }
@@ -137,22 +137,6 @@ class SessionStore {
 
   Future<void> saveHowto(Map<String, List<String>> howto) => kv.write(kHowto, jsonEncode(howto));
 
-  static const kIntake = 'klora_intake';
-
-  /// This device's onboarding record for [uid]: whether the forms were sent, and the unsent draft.
-  Future<({bool done, JMap? draft})> loadIntake(String uid) async {
-    final raw = await kv.read(kIntake);
-    if (raw == null) return (done: false, draft: null);
-    try {
-      final m = jsonDecode(raw);
-      if (m is Map && m['uid'] == uid) {
-        final d = m['draft'];
-        return (done: m['done'] == true, draft: d is Map ? asMap(d) : null);
-      }
-    } catch (_) {/* a broken entry is no record */}
-    return (done: false, draft: null);
-  }
-
-  Future<void> saveIntake(String uid, {required bool done, JMap? draft}) =>
-      kv.write(kIntake, jsonEncode({'uid': uid, 'done': done, 'draft': ?draft}));
+  /// Where an older app kept its onboarding draft (health answers): only ever cleared now.
+  static const _kLegacyIntake = 'klora_intake';
 }

@@ -9,21 +9,31 @@
  *   number  a number (min/max)        date    YYYY-MM-DD
  *   choice  one of `options`          multi   any of `options`
  *   yesno   true / false              scale   a whole number min..max (1..10 by default)
- *   heading a section title (with `help` as its text); holds no answer
+ *   heading a section title (with `help` as its text, paragraphs split by a blank line); no answer
+ *   agree   a statement to tick ("I am 18 or older"): true when ticked; required = must be ticked
  *
- * The onboarding forms (intake.js) are separate and stay as they are: the APSS screening reads
- * its answers by name to work out the read-out.
+ * A yes/no can be marked `flag: 'clearance' | 'risk'` (with `flagText`), and a number, date or
+ * choice given a `role`, for the screening read-out (screening.js).
+ *
+ * A form marked `onboarding` is part of sign-up: a new client fills in every published one, in
+ * order (oldest first), before the app opens; once they have, they are `onboarded` and a form
+ * made onboarding later is just one more form to fill in. The three onboarding forms every
+ * instance starts with (form-templates.js) are put in once (`seedBuiltins`) and are then the
+ * trainer's to edit like any other. The old fixed onboarding (intake.js) still counts: a client
+ * who sent it is onboarded.
  *
  * Everything here but `createFormStore` is pure.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { ROLES, FLAGS, screen } from './screening.js';
+import { BUILTIN_FORMS } from './form-templates.js';
 
-export const FIELD_TYPES = ['short', 'long', 'number', 'date', 'choice', 'multi', 'yesno', 'scale', 'heading'];
+export const FIELD_TYPES = ['short', 'long', 'number', 'date', 'choice', 'multi', 'yesno', 'scale', 'heading', 'agree'];
 export const FORM_LIMITS = {
   forms: 100, fields: 100, options: 60, titleChars: 120, descriptionChars: 1000,
-  labelChars: 200, helpChars: 500, optionChars: 120, answerChars: 5000, responses: 300
+  labelChars: 300, helpChars: 4000, flagChars: 80, optionChars: 120, answerChars: 5000, responses: 300
 };
 
 const newId = () => crypto.randomBytes(6).toString('base64url');
@@ -47,6 +57,12 @@ export function cleanField(raw, taken = new Set()) {
   if (help) out.help = help;
   if (f.type === 'heading') return out.label || help ? out : null;
   if (f.required === true) out.required = true;
+  if (f.type === 'yesno' && FLAGS.includes(f.flag)) {
+    out.flag = f.flag;
+    const ft = clip(f.flagText, FORM_LIMITS.flagChars);
+    if (ft) out.flagText = ft;
+  }
+  if (ROLES[f.type]?.includes(f.role)) out.role = f.role;
   if (f.type === 'choice' || f.type === 'multi') {
     const seen = new Set();
     out.options = (Array.isArray(f.options) ? f.options : [])
@@ -81,6 +97,9 @@ export function cleanForm(raw, had = null, now = Date.now()) {
     published: f.published === true,
     // Once (a consultation: one answer, which they can update) or again and again (a check-in).
     repeat: f.repeat === true,
+    // Part of sign-up: filled in before the app opens.
+    onboarding: f.onboarding === true,
+    ...(had?.builtin ? { builtin: had.builtin } : {}),
     created: had?.created || now,
     updated: now
   };
@@ -88,7 +107,32 @@ export function cleanForm(raw, had = null, now = Date.now()) {
 
 export function normalizeForms(raw) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  return { forms: list(r.forms).filter(f => typeof f.id === 'string' && Array.isArray(f.fields)) };
+  return { forms: list(r.forms).filter(f => typeof f.id === 'string' && Array.isArray(f.fields)), seeded: r.seeded === true };
+}
+
+/** Puts the onboarding forms every instance starts with into the library, once: deleted later,
+ *  they stay deleted. True when it changed the library. */
+export function seedBuiltins(lib, now = Date.now()) {
+  if (lib.seeded) return false;
+  lib.seeded = true;
+  const have = new Set(lib.forms.map(f => f.builtin).filter(Boolean));
+  // Oldest first is the order they are filled in, so each is a moment older than the next.
+  const add = BUILTIN_FORMS.filter(t => !have.has(t.builtin)).map((t, i) => ({
+    ...cleanForm({ ...t, published: true, onboarding: true }, null, now - (BUILTIN_FORMS.length - i)),
+    builtin: t.builtin
+  }));
+  lib.forms = [...lib.forms, ...add.reverse()];
+  return true;
+}
+
+/** The published onboarding forms, in the order they are filled in. */
+export const onboardingForms = lib => lib.forms.filter(f => f.published && f.onboarding).sort((a, b) => a.created - b.created);
+
+/** Whether a client has finished onboarding: marked so, sent the old fixed forms, or answered
+ *  every onboarding form there is (none at all counts). */
+export function isOnboarded(lib, rec) {
+  if (rec.onboarded || rec.intake) return true;
+  return onboardingForms(lib).every(f => rec.forms.some(r => r.formId === f.id));
 }
 
 /** Create or replace one form by id; a new one goes to the top. */
@@ -122,6 +166,7 @@ function cleanAnswer(field, v) {
     case 'multi': { const pick = (Array.isArray(v) ? v : []).filter(o => field.options.includes(o)); return pick.length ? [...new Set(pick)] : undefined; }
     case 'yesno': return v === true || v === false ? v : undefined;
     case 'scale': { const n = Math.round(num(v)); return Number.isFinite(n) && n >= field.min && n <= field.max ? n : undefined; }
+    case 'agree': return v === true ? true : undefined;
     default: return undefined;
   }
 }
@@ -149,14 +194,24 @@ export function addResponse(rec, form, answers, now = Date.now()) {
   return response;
 }
 
-/** What a client sees: the published forms, each with when they last answered it. */
+/** What a client sees: the published forms, the onboarding ones first in the order they are
+ *  filled in, each with when they last answered it. */
 export function clientForms(lib, rec) {
-  return lib.forms.filter(f => f.published).map(f => {
+  const first = onboardingForms(lib);
+  return [...first, ...lib.forms.filter(f => f.published && !f.onboarding)].map(f => {
     const mine = rec.forms.filter(r => r.formId === f.id);
     const last = mine[mine.length - 1] || null;
     return { id: f.id, title: f.title, description: f.description, fields: f.fields, repeat: f.repeat, updated: f.updated,
+      onboarding: !!f.onboarding, ...(f.builtin ? { builtin: f.builtin } : {}),
       last: last ? { id: last.id, at: last.at, answers: last.answers } : null };
   });
+}
+
+/** What the client is told after sending a form that holds screening questions: whether to see a
+ *  doctor first, and their weighted minutes; null when their answers hold none. */
+export function clientScreening(rec, now = Date.now()) {
+  const s = screen(rec.forms, now);
+  return s ? { seekGuidance: s.seekGuidance, minutes: s.minutes } : null;
 }
 
 /** A library row for the trainer: the form and how many answers it has had. */
@@ -169,6 +224,12 @@ export function createFormStore(dataDir, write) {
       try { return normalizeForms(JSON.parse(fs.readFileSync(file, 'utf8'))); }
       catch { return normalizeForms(null); }
     },
-    save(lib) { write(file, JSON.stringify(lib)); }
+    save(lib) { write(file, JSON.stringify(lib)); },
+    /** The library, with the starting forms put in the first time. */
+    load() {
+      const lib = this.read();
+      if (seedBuiltins(lib)) this.save(lib);
+      return lib;
+    }
   };
 }

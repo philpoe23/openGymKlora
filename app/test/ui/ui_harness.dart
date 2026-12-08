@@ -16,6 +16,8 @@ import 'package:klora_app/engine/js.dart';
 import 'package:klora_app/theme/theme.dart';
 import 'package:provider/provider.dart';
 
+import '../data/fake_server.dart' show screeningOf;
+
 /// A [StateCache] that keeps nothing (no file IO inside the widget tests' fake async zone).
 class MemCache extends StateCache {
   CachedState? last;
@@ -38,11 +40,6 @@ class UiServer {
   final List<http.Request> requests = [];
   final List<String> sent = [];
 
-  /// The onboarding forms the server holds (`{answers, at}`), and what GET answers with when
-  /// [intakeStatus] is not 200 (404: a server from before the forms).
-  JMap? intake;
-  int intakeStatus = 200;
-  final List<JMap> intakeSent = [];
   bool admin = false;
 
   /// GET /api/exercise-videos (null: a server without the route, 404).
@@ -94,9 +91,19 @@ class UiServer {
   /// 404). Every POST /api/client/form/submit body goes into [formPosts]; it checks the required
   /// fields (a 400 naming the first left empty), 404s a form not listed, and keeps the answer as the
   /// form's `last`. [formRefusal] answers the next submit with a 400 and that message (once).
+  /// Both answer `onboarded` ([onboardedNow]); a submit also answers `screening` ([screeningOf]).
   List<JMap>? forms;
   final List<JMap> formPosts = [];
   String? formRefusal;
+
+  /// Set: the client counts as onboarded whatever the forms say (onboarded before a form was made
+  /// an onboarding one). It also sticks once every onboarding form has been sent.
+  bool onboarded = false;
+
+  /// GET /api/client/forms fails before an answer (no network).
+  bool formsOffline = false;
+
+  bool get onboardedNow => onboarded = onboarded || (forms ?? const []).where((f) => f['onboarding'] == true).every((f) => f['last'] is Map);
 
   http.Response _json(int status, Object body) => http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
 
@@ -145,18 +152,6 @@ class UiServer {
         final m = {'id': 'm${sent.length + 100}', 'from': 'client', 'text': text, 'at': DateTime.now().millisecondsSinceEpoch};
         (training['messages'] as List).add(m);
         return _json(200, {'message': m});
-      case 'GET /api/client/intake':
-        if (intakeStatus != 200) return _json(intakeStatus, {'error': 'not found'});
-        return _json(200, {'intake': intake});
-      case 'POST /api/client/intake':
-        final answers = asMap(asMap(jsonDecode(req.body))['answers']);
-        intakeSent.add(answers);
-        intake = {'answers': answers, 'at': 1};
-        final yes = (answers['stage1'] as List).contains(true);
-        return _json(200, {
-          'intake': intake,
-          'assessment': {'seekGuidance': yes, 'minutes': 40, 'activity': 'build', 'stage1Yes': <int>[], 'risks': <dynamic>[]},
-        });
       case 'GET /api/client/bookings':
         if (!bookingsRoute) return _json(404, {'error': 'not found'});
         return _json(200, {'open': openSlots, 'mine': mySlots, 'limit': bookingLimit});
@@ -210,8 +205,9 @@ class UiServer {
         goals.removeAt(i);
         return _json(200, {'ok': true});
       case 'GET /api/client/forms':
+        if (formsOffline) throw http.ClientException('offline');
         if (forms == null) return _json(404, {'error': 'not found'});
-        return _json(200, {'forms': forms});
+        return _json(200, {'forms': forms, 'onboarded': onboardedNow});
       case 'POST /api/client/form/submit':
         final b = asMap(jsonDecode(req.body));
         formPosts.add(b);
@@ -231,7 +227,7 @@ class UiServer {
         }
         final response = {'id': 'fr${formPosts.length}', 'formId': form['id'], 'title': form['title'], 'answers': answers, 'at': 1000 + formPosts.length};
         form['last'] = {'id': response['id'], 'at': response['at'], 'answers': answers};
-        return _json(200, {'response': response});
+        return _json(200, {'response': response, 'onboarded': onboardedNow, 'screening': screeningOf(form, answers)});
       case 'POST /api/client/assignment/accept':
         final id = asMap(jsonDecode(req.body))['assignmentId'];
         accepts.add('$id');

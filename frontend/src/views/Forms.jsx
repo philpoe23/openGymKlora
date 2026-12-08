@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useUI } from '../store/useUI.js'
 import { todayISO } from '../lib/format.js'
 import {
-  formsApi, FIELD_KINDS, kindOf, newField, newForm, copyField,
+  formsApi, FIELD_KINDS, kindOf, newField, newForm, copyField, SCREEN_FLAGS, SCREEN_ROLES,
   answerText, exportColumns, responsesCsv, responsesPrintHTML, exportName, sentAt, downloadText, printDocument,
 } from '../lib/forms.js'
 import { confirmSheet, menuSheet } from '../sheets.jsx'
@@ -40,16 +40,30 @@ export default function Forms() {
       <p>A weekly check-in, a nutrition log, a consultation: write the questions, publish it, and your clients fill it in on the app. Answers come back here, ready to export.</p>
       <Button variant="primary" icon="plus" onClick={() => nav('/trainer/forms/new')}>Build a form</Button>
     </div>}
-    {!!list?.length && <div className="fm-list">
-      {list.map(f => <button key={f.id} className="pg-card fm-card" onClick={() => nav('/trainer/forms/' + encodeURIComponent(f.id))}>
-        <span className={'fm-state ' + (f.published ? 'on' : 'draft')}>{f.published ? 'Published' : 'Draft'}</span>
+    {!!list?.length && <FormGroups list={list} card={f => <button key={f.id} className="pg-card fm-card" onClick={() => nav('/trainer/forms/' + encodeURIComponent(f.id))}>
+        <span className="fm-tags">
+          <span className={'fm-state ' + (f.published ? 'on' : 'draft')}>{f.published ? 'Published' : 'Draft'}</span>
+          {f.onboarding && <span className="fm-state signup"><Icon name="flag" />Sign-up</span>}
+        </span>
         <span className="pg-card-t">{f.title}</span>
         <span className="pg-card-s">{plural(f.fields.filter(x => x.type !== 'heading').length, 'question', 'questions')} · {f.repeat ? 'answered again and again' : 'answered once'}</span>
         {f.description && <span className="pg-card-n">{f.description}</span>}
         <span className="fm-count"><Icon name="clipboard" />{f.responses ? plural(f.responses, 'answer', 'answers') : 'No answers yet'}</span>
-      </button>)}
-    </div>}
+      </button>} />}
   </div>
+}
+
+// The sign-up forms first, in the order a new client fills them in (oldest first, as the server
+// takes them: api/forms.js onboardingForms), then the rest.
+function FormGroups({ list, card }) {
+  const signup = list.filter(f => f.onboarding).sort((a, b) => a.created - b.created)
+  const rest = list.filter(f => !f.onboarding)
+  if (!signup.length) return <div className="fm-list">{rest.map(card)}</div>
+  return <>
+    <h4 className="sec">Sign-up · new clients fill these in, in this order, before they start</h4>
+    <div className="fm-list">{signup.map(card)}</div>
+    {!!rest.length && <><h4 className="sec">Other forms</h4><div className="fm-list">{rest.map(card)}</div></>}
+  </>
 }
 
 /* ---------------------------------------------------------------- editor -- */
@@ -146,6 +160,15 @@ export function FormEdit() {
       </div>
       <Switch checked={form.published} onChange={publish} aria-label="Published" />
     </div>
+    <div className={'fm-pub signup' + (form.onboarding ? ' on' : '')}>
+      <div className="fm-pub-m">
+        <b>Part of sign-up</b>
+        <span>{form.onboarding
+          ? 'New clients fill it in before they start, after the sign-up forms made before it. Clients already signed up see it in their forms.'
+          : 'An ordinary form, there to fill in whenever. Turn this on to have new clients fill it in before they start.'}</span>
+      </div>
+      <Switch checked={!!form.onboarding} onChange={v => change(f => { f.onboarding = v })} aria-label="Part of sign-up" />
+    </div>
     <div className="fm-row">
       <span>Clients answer it</span>
       <Segmented className="seg-inline" value={form.repeat ? 'repeat' : 'once'} onChange={v => change(f => { f.repeat = v === 'repeat' })}
@@ -156,7 +179,9 @@ export function FormEdit() {
       options={[{ value: 'questions', label: plural(form.fields.filter(x => x.type !== 'heading').length, 'question', 'questions') }, { value: 'answers', label: count ? plural(count, 'answer', 'answers') : 'Answers' }]} />
 
     {tab === 'questions' ? <>
+      {form.builtin === 'screening' && <p className="fm-note"><Icon name="info" />Questions marked for the screening read-out feed the summary on each client’s page: whether they need medical clearance first, and their risk factors. Rewrite them freely; the marks keep the read-out working.</p>}
       <ol className="fm-fields">{form.fields.map((field, i) => <FieldCard key={field.id} field={field} n={i} count={form.fields.length}
+        screening={!!form.onboarding || form.fields.some(x => x.flag || x.role)}
         edit={editField(i)}
         onMove={dir => change(f => { const [x] = f.fields.splice(i, 1); f.fields.splice(i + dir, 0, x) })}
         onCopy={() => change(f => { f.fields.splice(i + 1, 0, copyField(field)) })}
@@ -168,7 +193,17 @@ export function FormEdit() {
   </div>
 }
 
-function FieldCard({ field, n, count, edit, onMove, onCopy, onRemove }) {
+function FieldCard({ field, n, count, edit, onMove, onCopy, onRemove, screening }) {
+  // The question box is as tall as its text, and grows as it is typed.
+  const grow = useRef(null)
+  useLayoutEffect(() => {
+    const el = grow.current
+    if (!el) return
+    const fit = () => { el.style.height = 'auto'; el.style.height = el.scrollHeight + 2 + 'px' }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [field.label])
   const kind = kindOf(field.type)
   const heading = field.type === 'heading'
   const changeKind = () => menuSheet({
@@ -176,7 +211,7 @@ function FieldCard({ field, n, count, edit, onMove, onCopy, onRemove }) {
     items: FIELD_KINDS.map(k => ({ icon: k.icon, label: k.label, onClick: () => edit(f => {
       const fresh = newField(k.type)
       f.type = k.type
-      for (const key of ['options', 'min', 'max', 'required']) delete f[key]
+      for (const key of ['options', 'min', 'max', 'required', 'flag', 'flagText', 'role']) delete f[key]
       Object.assign(f, ...['options', 'min', 'max'].filter(key => fresh[key] != null).map(key => ({ [key]: fresh[key] })))
     }) })),
   })
@@ -189,11 +224,20 @@ function FieldCard({ field, n, count, edit, onMove, onCopy, onRemove }) {
       <button className="iconbtn sm" onClick={onCopy} aria-label="Duplicate question"><Icon name="copy" /></button>
       <button className="iconbtn sm" onClick={onRemove} aria-label="Delete question"><Icon name="trash" /></button>
     </div>
-    <input className={'input fm-label' + (heading ? ' heading' : '')} value={field.label} maxLength={200}
-      placeholder={heading ? 'Section title' : 'The question'} aria-label={heading ? 'Section title' : 'Question ' + (n + 1)}
-      onChange={e => { const v = e.target.value; edit(f => { f.label = v }) }} />
-    <input className="input fm-help" value={field.help || ''} maxLength={500} placeholder={heading ? 'A line under the title (optional)' : 'A hint under the question (optional)'}
-      aria-label="Hint" onChange={e => { const v = e.target.value; edit(f => { f.help = v }) }} />
+    {/* A question wraps rather than scrolls out of sight: some (the screening's) are long. */}
+    <textarea className={'input fm-label' + (heading ? ' heading' : '')} value={field.label} maxLength={300}
+      rows={1} ref={grow}
+      placeholder={heading ? 'Section title' : field.type === 'agree' ? 'What they agree to, e.g. I am 18 years or older' : 'The question'}
+      aria-label={heading ? 'Section title' : 'Question ' + (n + 1)}
+      onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }}
+      onChange={e => { const v = e.target.value.replace(/\s*\n\s*/g, ' '); edit(f => { f.label = v }) }} />
+    {heading
+      // A section's text can be long (an agreement): a box that grows with it, a blank line a new paragraph.
+      ? <textarea className="input fm-help" value={field.help || ''} maxLength={4000} rows={Math.min(12, Math.max(1, Math.ceil((field.help || '').length / 90) + (field.help || '').split('\n').length - 1))}
+        placeholder="Text under the title (optional). A blank line starts a new paragraph." aria-label="Text under the title"
+        onChange={e => { const v = e.target.value; edit(f => { f.help = v }) }} />
+      : <input className="input fm-help" value={field.help || ''} maxLength={500} placeholder="A hint under the question (optional)"
+        aria-label="Hint" onChange={e => { const v = e.target.value; edit(f => { f.help = v }) }} />}
 
     {(field.type === 'choice' || field.type === 'multi') && <div className="fm-opts">
       {field.options.map((o, k) => <div key={k} className="fm-opt">
@@ -210,8 +254,35 @@ function FieldCard({ field, n, count, edit, onMove, onCopy, onRemove }) {
       <label><span>{field.type === 'scale' ? 'To' : 'Highest'}</span>
         <input className="input" inputMode="decimal" value={field.max ?? ''} placeholder="Any" onChange={e => { const v = e.target.value; edit(f => { f.max = v === '' ? undefined : +v }) }} /></label>
     </div>}
-    {!heading && <label className="fm-req"><Switch checked={!!field.required} onChange={v => edit(f => { f.required = v })} aria-label="Required" /><span>Required</span></label>}
+    {screening && <ScreenMark field={field} edit={edit} />}
+    {!heading && <label className="fm-req"><Switch checked={!!field.required} onChange={v => edit(f => { f.required = v })} aria-label="Required" />
+      <span>{field.type === 'agree' ? 'Must be ticked' : 'Required'}</span></label>}
   </li>
+}
+
+/** What the screening read-out takes a question as, for a form that has one. */
+function ScreenMark({ field, edit }) {
+  if (field.type === 'yesno') return <div className="fm-screen">
+    <label><Icon name="shield" /><span>Screening</span>
+      <select className="input" value={field.flag || ''} aria-label="Screening read-out"
+        onChange={e => { const v = e.target.value; edit(f => { if (v) f.flag = v; else { delete f.flag; delete f.flagText } }) }}>
+        <option value="">Not part of the read-out</option>
+        {SCREEN_FLAGS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select></label>
+    {field.flag && <label><span className="fm-screen-l">Read-out says</span>
+      <input className="input" value={field.flagText || ''} maxLength={80} aria-label="Read-out wording"
+        placeholder="e.g. Smokes (else the question itself)" onChange={e => { const v = e.target.value; edit(f => { f.flagText = v }) }} /></label>}
+  </div>
+  const roles = SCREEN_ROLES[field.type]
+  if (!roles) return null
+  return <div className="fm-screen">
+    <label><Icon name="shield" /><span>Screening</span>
+      <select className="input" value={field.role || ''} aria-label="Screening read-out"
+        onChange={e => { const v = e.target.value; edit(f => { if (v) f.role = v; else delete f.role }) }}>
+        <option value="">Not part of the read-out</option>
+        {roles.map(([v, l]) => <option key={v} value={v}>Read as: {l}</option>)}
+      </select></label>
+  </div>
 }
 
 /* --------------------------------------------------------------- answers -- */

@@ -68,6 +68,10 @@ bool _nonEmpty(dynamic v) => v is List && v.isNotEmpty;
 bool hasData(JMap s) =>
     _nonEmpty(s['workouts']) || _nonEmpty(s['routines']) || _nonEmpty(s['bodyweight']) || _nonEmpty(s['customEx']) || _nonEmpty(s['measurements']);
 
+/// A form sent ([AppStore.submitForm]): the stored response, the server's `onboarded` (null when it
+/// does not say) and its `screening` read-out (`{seekGuidance, minutes}`, or null).
+typedef FormSent = ({JMap response, bool? onboarded, JMap? screening});
+
 class AppStore extends ChangeNotifier {
   AppStore({
     ApiFactory? api,
@@ -279,6 +283,7 @@ class AppStore extends ChangeNotifier {
     _goalsTrainer = null;
     _trainerName = null;
     _forms = null;
+    _onboarded = null;
     _save();
     _notify();
     await pull();
@@ -427,38 +432,48 @@ class AppStore extends ChangeNotifier {
   // list is read on the same occasions as the goals (Home's coach card, the Coach tab), and again
   // on the realtime `forms` (the list changed) and `form` (an answer was sent) events.
   List<JMap>? _forms;
+  bool? _onboarded;
   String? _trainerName;
 
   /// The trainer's published forms, each with the client's last answer (`last`); null until read,
-  /// empty on a server from before the forms (GET /api/client/forms is a 404 there).
+  /// empty on a server from before the forms (GET /api/client/forms is a 404 there). The
+  /// onboarding ones (`onboarding: true`) come first, in the order they are filled in.
   List<JMap>? get forms => _forms;
+
+  /// Whether the client has sent every onboarding form once (the server's `onboarded`); null until
+  /// the forms are read. Once true, onboarding forms are just forms: a new one does not gate them.
+  bool? get onboarded => _onboarded;
 
   /// The trainer's name from the last GET /api/client/training, or null (no trainer, or not read).
   String? get trainerName => _trainerName;
 
   /// Reads the forms again (GET /api/client/forms). Never throws: a 404 (an older server) is no
-  /// forms; any other failure keeps what is held.
-  Future<void> refreshForms() async {
+  /// forms; any other failure keeps what is held. True when the list was read (a 404 included).
+  Future<bool> refreshForms() async {
     final api = _api;
-    if (!_signedIn || api == null) return;
-    List<JMap> list;
+    if (!_signedIn || api == null) return false;
+    ({List<JMap> forms, bool onboarded}) got;
     try {
-      list = await api.forms();
+      got = await api.forms();
     } on ApiError catch (e) {
-      if (e.status != 404) return;
-      list = const [];
+      if (e.status != 404) return false;
+      got = (forms: const [], onboarded: false);
     } catch (_) {
-      return;
+      return false;
     }
-    if (!_signedIn || !identical(api, _api)) return;
-    _forms = List.unmodifiable(list);
+    if (!_signedIn || !identical(api, _api)) return false;
+    _forms = List.unmodifiable(got.forms);
+    _onboarded = got.onboarded;
     _notify();
+    return true;
   }
 
   /// Sends the answers to form [formId] (POST /api/client/form/submit) and returns the stored
-  /// response. Throws the server's refusal as an [ApiError]: a 400 names the field at fault; a 404
-  /// (the form was unpublished or deleted) also reads the list again, so it drops off.
-  Future<JMap> submitForm(String formId, JMap answers) async {
+  /// response, with the server's `onboarded` (kept, see [onboarded]) and `screening` read-out
+  /// (`{seekGuidance, minutes}`, or null when the form has no screening questions). Throws the
+  /// server's refusal as an [ApiError]: a 400 names the field at fault; a 404 (the form was
+  /// unpublished or deleted) also reads the list again, so it drops off.
+  Future<FormSent> submitForm(String formId, JMap answers) async {
     final api = _api;
     if (!_signedIn || api == null) throw const ApiError(401, 'auth', 'You’re not signed in.');
     final JMap r;
@@ -469,6 +484,9 @@ class AppStore extends ChangeNotifier {
       rethrow;
     }
     final response = r['response'] is Map ? asMap(r['response']) : <String, dynamic>{};
+    final onboarded = r['onboarded'] is bool ? r['onboarded'] as bool : null;
+    final screening = r['screening'] is Map ? asMap(r['screening']) : null;
+    if (onboarded != null && identical(api, _api)) _onboarded = onboarded;
     if (identical(api, _api) && _forms != null) {
       _forms = List.unmodifiable([
         for (final f in _forms!)
@@ -480,7 +498,7 @@ class AppStore extends ChangeNotifier {
       _notify();
     }
     await refreshForms();
-    return response;
+    return (response: response, onboarded: onboarded, screening: screening);
   }
 
   /// Signs out, like the web: never with changes the server has not seen unless [force]; then the
@@ -510,6 +528,7 @@ class AppStore extends ChangeNotifier {
     _goalsTrainer = null;
     _trainerName = null;
     _forms = null;
+    _onboarded = null;
     _unapplicable.clear();
     _s = freshState();
     _rev = null;
@@ -521,28 +540,6 @@ class AppStore extends ChangeNotifier {
     lastError = null;
     _notify();
     return true;
-  }
-
-  /* ------------------------------------------------------------------ onboarding forms */
-
-  String? get _uid => user?['id'] is String ? user!['id'] as String : null;
-
-  /// Whether this device has seen the forms sent, and the unsent draft, for the signed-in user.
-  Future<({bool done, JMap? draft})> loadIntake() async {
-    final uid = _uid;
-    if (uid == null) return (done: false, draft: null);
-    return _session.loadIntake(uid);
-  }
-
-  Future<void> saveIntakeDraft(JMap draft) async {
-    final uid = _uid;
-    if (uid != null) await _session.saveIntake(uid, done: false, draft: draft);
-  }
-
-  /// The forms are on the server: the draft goes, and this device stops asking.
-  Future<void> markIntakeDone() async {
-    final uid = _uid;
-    if (uid != null) await _session.saveIntake(uid, done: true);
   }
 
   Api _makeApi(String base, String? token) {

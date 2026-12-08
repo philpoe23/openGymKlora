@@ -173,19 +173,24 @@ void main() {
             'junk',
             {'title': 'no id'},
           ],
+          'onboarded': true,
         });
       }
       return json(200, {
         'response': {'id': 'r1', 'formId': 'f1', 'at': 5, 'answers': {'q1': 7}},
+        'onboarded': true,
+        'screening': {'seekGuidance': false, 'minutes': 90},
       });
     }));
-    final forms = await api.forms();
-    expect(forms.map((f) => f['id']), ['f1']);
+    final got = await api.forms();
+    expect(got.forms.map((f) => f['id']), ['f1']);
+    expect(got.onboarded, isTrue);
     expect('${seen[0].method} ${seen[0].url.path}', 'GET /api/client/forms');
     expect(seen[0].headers['Authorization'], 'Bearer t');
 
     final r = await api.submitForm('f1', {'q1': 7, 'q2': ['a', 'b'], 'q3': true});
     expect(r['response']['id'], 'r1');
+    expect(r['screening'], {'seekGuidance': false, 'minutes': 90});
     expect('${seen[1].method} ${seen[1].url.path}', 'POST /api/client/form/submit');
     expect(jsonDecode(seen[1].body), {
       'formId': 'f1',
@@ -199,7 +204,9 @@ void main() {
       if (status == 200) return json(200, {'ok': true});
       return json(status, {'error': status == 400 ? '“How did you sleep?” needs an answer' : 'not found'});
     }));
-    expect(await api.forms(), isEmpty);
+    final none = await api.forms();
+    expect(none.forms, isEmpty);
+    expect(none.onboarded, isFalse, reason: 'a server that does not say');
     status = 404;
     await expectLater(api.forms(), throwsA(isA<ApiError>().having((e) => e.status, 'status', 404)));
     status = 400;

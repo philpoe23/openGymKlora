@@ -9,9 +9,9 @@ import '../../engine/sync_merge.dart';
 import '../../engine/units.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import '../onboarding/intake_gate.dart';
 import '../widgets/common.dart';
 import '../widgets/exercise_media.dart';
+import 'health_forms.dart';
 
 /// Shown under About. Keep in step with pubspec.yaml's `version`.
 const appVersion = '1.0.0';
@@ -165,7 +165,7 @@ class SettingsScreen extends StatelessWidget {
                     title: 'Health & goals',
                     subtitle: 'Your consultation and health check',
                     trailing: Icon(Icons.chevron_right_rounded, color: s.inkSoft),
-                    onTap: () => openIntakeEditor(context),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const HealthFormsScreen())),
                   ),
                   Divider(height: 1, color: s.slab3),
                   _Row(icon: Icons.logout_rounded, rack: 0, title: 'Sign out', danger: true, onTap: () => _signOut(context, store)),

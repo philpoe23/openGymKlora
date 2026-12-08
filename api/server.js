@@ -38,6 +38,7 @@ import * as training from './training.js';
 import * as intake from './intake.js';
 import * as bookings from './bookings.js';
 import * as forms from './forms.js';
+import { screen } from './screening.js';
 import { createHub } from './realtime.js';
 import { createKeyStore, verifyIdToken, GoogleTokenError } from './google.js';
 import { mailConfig, sendMail } from './mail.js';
@@ -194,6 +195,14 @@ const BOOKINGS = bookings.createBookingStore(DATA, (f, c) => atomicWrite(f, c, 0
 // The trainer's own forms, one file for the instance (forms.js); answers live in each client's
 // training record.
 const FORMS = forms.createFormStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+// A roster row's onboarding: when, and whether the trainer has anything to look at first. From the
+// screening questions in their form answers, else from the old fixed forms (intake.js).
+function onboardingSummary(rec) {
+  const s = screen(rec.forms);
+  if (s) return { at: rec.onboarded || s.at, seekGuidance: s.seekGuidance, risks: s.risks.length };
+  if (rec.intake) return intake.intakeSummary(rec.intake);
+  return rec.onboarded ? { at: rec.onboarded, seekGuidance: false, risks: 0 } : null;
+}
 // Open event streams (GET /api/realtime, realtime.js). A check-in reaches the client it belongs
 // to and every trainer, so both sides of a thread see it the moment it is sent.
 const REALTIME = createHub({ heartbeatMs: +(process.env.REALTIME_HEARTBEAT_MS || 0) || undefined });
@@ -2711,7 +2720,7 @@ const routes = {
         week: training.recentCount(workouts, 7, now), month: training.recentCount(workouts, 28, now),
         days: training.recentDays(workouts, 28, now),
         lastSync: lastSyncOf(u, S), live: livePresence(u.id),
-        ...(rec => ({ ...training.rosterSummary(rec), intake: intake.intakeSummary(rec.intake) }))(TRAINING.read(u.id))
+        ...(rec => ({ ...training.rosterSummary(rec), intake: onboardingSummary(rec) }))(TRAINING.read(u.id))
       };
     });
     json(res, 200, { clients, invite_only: INVITE_ONLY, now });
@@ -2729,7 +2738,10 @@ const routes = {
     json(res, 200, {
       id: u.id, name: u.name, goals: rec.goals, notes: [...rec.notes].reverse(), assignments: [...rec.assignments].reverse().map(({ bundle, ...a }) => a), messages: rec.messages,
       intake: rec.intake ? { ...rec.intake, assessment: intake.assess(intake.sanitize(rec.intake.answers), rec.intake.at) } : null,
-      forms: [...rec.forms].reverse()
+      forms: [...rec.forms].reverse(),
+      // The screening read-out from their answers to the trainer's forms (screening.js).
+      screening: screen(rec.forms),
+      onboarded: forms.isOnboarded(FORMS.load(), rec)
     });
   },
 
@@ -2739,13 +2751,13 @@ const routes = {
     if (!requireAdmin(req, res)) return;
     const count = {};
     for (const u of db.users) for (const r of TRAINING.read(u.id).forms) count[r.formId] = (count[r.formId] || 0) + 1;
-    json(res, 200, { forms: FORMS.read().forms.map(f => forms.formSummary(f, count[f.id] || 0)) });
+    json(res, 200, { forms: FORMS.load().forms.map(f => forms.formSummary(f, count[f.id] || 0)) });
   },
 
   'POST /api/trainer/form/save': async (req, res) => {
     if (!requireAdmin(req, res)) return;
     const body = await readBody(req);
-    const lib = FORMS.read();
+    const lib = FORMS.load();
     const form = forms.saveForm(lib, body.form);
     FORMS.save(lib);
     // Clients' apps refresh their list of forms to fill in.
@@ -2756,7 +2768,7 @@ const routes = {
   'POST /api/trainer/form/delete': async (req, res) => {
     if (!requireAdmin(req, res)) return;
     const body = await readBody(req);
-    const lib = FORMS.read();
+    const lib = FORMS.load();
     if (!forms.deleteForm(lib, text(body.id))) return json(res, 404, { error: 'no such form' });
     FORMS.save(lib);
     REALTIME.publish(() => true, 'forms', { id: text(body.id) });
@@ -2767,7 +2779,7 @@ const routes = {
   'GET /api/trainer/form/responses': async (req, res) => {
     if (!requireAdmin(req, res)) return;
     const fid = new URL(req.url, 'http://x').searchParams.get('id');
-    const form = FORMS.read().forms.find(f => f.id === fid);
+    const form = FORMS.load().forms.find(f => f.id === fid);
     if (!form) return json(res, 404, { error: 'no such form' });
     const responses = [];
     for (const u of db.users) {
@@ -3063,22 +3075,26 @@ const routes = {
   'GET /api/client/forms': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
-    json(res, 200, { forms: forms.clientForms(FORMS.read(), TRAINING.read(user.id)) });
+    const lib = FORMS.load(), rec = TRAINING.read(user.id);
+    json(res, 200, { forms: forms.clientForms(lib, rec), onboarded: forms.isOnboarded(lib, rec) });
   },
 
   'POST /api/client/form/submit': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     const body = await readBody(req);
-    const form = FORMS.read().forms.find(f => f.id === text(body.formId) && f.published);
+    const lib = FORMS.load();
+    const form = lib.forms.find(f => f.id === text(body.formId) && f.published);
     if (!form) return json(res, 404, { error: 'that form is no longer open' });
     const answers = forms.cleanAnswers(form, body.answers);
     const rec = TRAINING.read(user.id);
     const response = forms.addResponse(rec, form, answers);
+    // The last onboarding form in: onboarded from now on, whatever is made onboarding later.
+    if (!rec.onboarded && forms.isOnboarded(lib, rec)) rec.onboarded = response.at;
     TRAINING.save(user.id, rec);
     audit(req, 'client.form', { user, form: form.id });
     REALTIME.publish(x => x.id === user.id || isAdmin(x), 'form', { client: user.id, formId: form.id, id: response.id });
-    json(res, 200, { response });
+    json(res, 200, { response, onboarded: forms.isOnboarded(lib, rec), screening: forms.clientScreening(rec) });
   },
 
   'POST /api/client/goal': async (req, res) => {

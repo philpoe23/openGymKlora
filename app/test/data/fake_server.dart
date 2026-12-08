@@ -7,6 +7,33 @@ import 'package:http/testing.dart';
 import 'package:klora_app/data/api.dart';
 import 'package:klora_app/engine/js.dart';
 
+/// The `screening` read-out a submit answers with, as api/forms.js gives it: null when [form] has
+/// no screening questions (a yes/no flagged 'clearance', or the activity minutes by `role`);
+/// else `seekGuidance` (a clearance question answered yes) and the APSS weighted `minutes` (light +
+/// moderate + 2 × vigorous; null when none was answered).
+JMap? screeningOf(JMap form, JMap answers) {
+  const weights = {'minLight': 1, 'minModerate': 1, 'minVigorous': 2};
+  var screening = false, seek = false, any = false;
+  num minutes = 0;
+  for (final f in asList(form['fields'])) {
+    if (f is! Map) continue;
+    final v = answers[f['id']];
+    if (f['flag'] == 'clearance') {
+      screening = true;
+      if (v == true) seek = true;
+    }
+    final w = weights[f['role']];
+    if (w != null) {
+      screening = true;
+      if (v is num) {
+        any = true;
+        minutes += w * v;
+      }
+    }
+  }
+  return screening ? {'seekGuidance': seek, 'minutes': any ? minutes : null} : null;
+}
+
 class FakeServer {
   JMap? state;
   int rev = 0;
@@ -47,6 +74,12 @@ class FakeServer {
   /// left empty), 404s a form not listed, and keeps the answer as the form's `last`.
   List<JMap>? forms;
   final List<JMap> formPosts = [];
+
+  /// The `onboarded` both answer: set, the client counts as onboarded whatever the forms say; it
+  /// also sticks once every onboarding form has been sent.
+  bool onboarded = false;
+
+  bool get onboardedNow => onboarded = onboarded || (forms ?? const []).where((f) => f['onboarding'] == true).every((f) => f['last'] is Map);
 
   /// When set, GET /api/data answers only once it completes (a slow first pull).
   Future<void>? dataGate;
@@ -114,7 +147,7 @@ class FakeServer {
         return _json(200, {'ok': true});
       case 'GET /api/client/forms':
         if (forms == null) break;
-        return _json(200, {'forms': forms});
+        return _json(200, {'forms': forms, 'onboarded': onboardedNow});
       case 'POST /api/client/form/submit':
         final b = asMap(jsonDecode(req.body));
         formPosts.add(b);
@@ -129,7 +162,7 @@ class FakeServer {
         }
         final response = {'id': 'fr${formPosts.length}', 'formId': form['id'], 'title': form['title'], 'answers': answers, 'at': 1000 + formPosts.length};
         form['last'] = {'id': response['id'], 'at': response['at'], 'answers': answers};
-        return _json(200, {'response': response});
+        return _json(200, {'response': response, 'onboarded': onboardedNow, 'screening': screeningOf(form, answers)});
       case 'GET /api/data':
         await dataGate;
         return _json(200, {'state': state, 'rev': rev});
