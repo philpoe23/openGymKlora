@@ -1,8 +1,29 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:klora_app/data/google_auth.dart';
 import 'package:klora_app/ui/screens/login.dart';
 
 import 'ui_harness.dart';
+
+/// Google's account picker, stood in for: hands back [token] (null: the picker was closed).
+class FakeGoogle implements GoogleAuth {
+  FakeGoogle({this.token = 'g-ok', this.on = true});
+  String? token;
+  final bool on;
+  int picks = 0, signOuts = 0;
+
+  @override
+  bool get available => on;
+
+  @override
+  Future<String?> idToken() async {
+    picks++;
+    return token;
+  }
+
+  @override
+  Future<void> signOut() async => signOuts++;
+}
 
 void main() {
   Future<void> fill(WidgetTester tester, {required String password, bool server = true}) async {
@@ -87,5 +108,102 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Enter your trainer’s server address.'), findsOneWidget);
     });
+  });
+
+  group('with Google sign-in', () {
+    Future<(UiServer, dynamic)> pump(WidgetTester tester, FakeGoogle google, {UiServer? server}) async {
+      phone(tester);
+      server ??= UiServer();
+      final store = await makeStore(server);
+      addTearDown(store.dispose);
+      await tester.pumpWidget(wrap(store, LoginScreen(defaultServer: 'https://gym.test', google: google)));
+      await tester.pumpAndSettle();
+      return (server, store);
+    }
+
+    testWidgets('"Continue with Google" comes first; the password sign-in waits behind a link', (tester) async {
+      final google = FakeGoogle();
+      final (server, store) = await pump(tester, google);
+      expect(find.text('Continue with Google'), findsOneWidget);
+      expect(find.byKey(const ValueKey('login-name')), findsNothing);
+      expect(find.text('Sign in with a password'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
+      expect(google.picks, 1);
+      expect(store.signedIn, isTrue);
+      final login = server.requests.firstWhere((r) => r.url.path == '/api/login/google');
+      expect(login.body, contains('"idToken":"g-ok"'));
+    });
+
+    testWidgets('"Sign in with a password" opens the password sign-in, which still works', (tester) async {
+      final (_, store) = await pump(tester, FakeGoogle());
+      await tester.tap(find.text('Sign in with a password'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('login-name')), findsOneWidget);
+      await fill(tester, password: 'pw', server: false);
+      expect(store.signedIn, isTrue);
+    });
+
+    testWidgets('closing Google’s picker does nothing', (tester) async {
+      final (server, store) = await pump(tester, FakeGoogle(token: null));
+      await tester.tap(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
+      expect(store.signedIn, isFalse);
+      expect(server.requests.where((r) => r.url.path == '/api/login/google'), isEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('a staff account is sent to the website', (tester) async {
+      final google = FakeGoogle();
+      final (_, store) = await pump(tester, google, server: UiServer()..googleRefusal = 'staff-account');
+      await tester.tap(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
+      expect(find.text(staffAccountMessage), findsOneWidget);
+      expect(store.signedIn, isFalse);
+      expect(google.signOuts, 1, reason: 'another Google account can be picked next time');
+    });
+
+    testWidgets('an invite-only server asks for the code, and the retry sends it', (tester) async {
+      final server = UiServer()..googleRefusal = 'invite';
+      final google = FakeGoogle();
+      final (_, store) = await pump(tester, google, server: server);
+      await tester.tap(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('login-invite')), findsOneWidget);
+      expect(find.textContaining('invite code'), findsOneWidget);
+
+      server.googleRefusal = null;
+      await tester.enterText(find.byKey(const ValueKey('login-invite')), 'inv1');
+      await tester.tap(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
+      expect(google.picks, 1, reason: 'the token Google gave is reused');
+      expect(server.requests.lastWhere((r) => r.url.path == '/api/login/google').body, contains('"code":"inv1"'));
+      expect(store.signedIn, isTrue);
+    });
+
+    testWidgets('a server without Google sign-in shows the password sign-in instead', (tester) async {
+      await pump(tester, FakeGoogle(), server: UiServer()..googleLogin = false);
+      expect(find.text('Continue with Google'), findsNothing);
+      expect(find.byKey(const ValueKey('login-name')), findsOneWidget);
+    });
+
+    testWidgets('without a client id (or on desktop) there is no Google button', (tester) async {
+      final (server, _) = await pump(tester, FakeGoogle(on: false));
+      expect(find.text('Continue with Google'), findsNothing);
+      expect(find.byKey(const ValueKey('login-name')), findsOneWidget);
+      expect(server.requests, isEmpty, reason: 'nothing to ask the server');
+    });
+  });
+
+  testWidgets('a password sign-in to a staff account is turned away', (tester) async {
+    phone(tester);
+    final server = UiServer()..admin = true;
+    final store = await makeStore(server);
+    addTearDown(store.dispose);
+    await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: 'https://gym.test')));
+    await fill(tester, password: 'pw', server: false);
+    expect(find.text(staffAccountMessage), findsOneWidget);
+    expect(store.signedIn, isFalse);
   });
 }

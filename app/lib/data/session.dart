@@ -92,7 +92,50 @@ class SessionStore {
     await kv.write(kToken, null);
     await kv.write(kUser, null);
     await kv.write(kIntake, null);
+    await kv.write(kVideos, null);
+    await kv.write(kHowto, null);
   }
+
+  static const kVideos = 'klora_videos';
+
+  /// The trainer's video links last read from the server (exercise id → url), so they show
+  /// before the network answers and without one.
+  Future<Map<String, String>> loadVideos() async {
+    final raw = await kv.read(kVideos);
+    if (raw == null) return {};
+    try {
+      final m = jsonDecode(raw);
+      if (m is Map) return {for (final e in m.entries) if (e.value is String) '${e.key}': e.value as String};
+    } catch (_) {/* a broken entry is none */}
+    return {};
+  }
+
+  Future<void> saveVideos(Map<String, String> videos) => kv.write(kVideos, jsonEncode(videos));
+
+  static const kHowto = 'klora_howto';
+
+  /// The trainer's own "How to" steps last read from the server (exercise id → steps), kept like
+  /// her video links.
+  Future<Map<String, List<String>>> loadHowto() async {
+    final raw = await kv.read(kHowto);
+    if (raw == null) return {};
+    try {
+      final m = jsonDecode(raw);
+      if (m is Map) {
+        final out = <String, List<String>>{};
+        for (final e in m.entries) {
+          final v = e.value;
+          if (v is! List) continue;
+          final steps = [for (final s in v) if (s is String && s.trim().isNotEmpty) s];
+          if (steps.isNotEmpty) out['${e.key}'] = List.unmodifiable(steps);
+        }
+        return out;
+      }
+    } catch (_) {/* a broken entry is none */}
+    return {};
+  }
+
+  Future<void> saveHowto(Map<String, List<String>> howto) => kv.write(kHowto, jsonEncode(howto));
 
   static const kIntake = 'klora_intake';
 

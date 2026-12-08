@@ -8,13 +8,17 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
+import '../../engine/block_dates.dart';
+import '../../engine/blocks.dart';
 import '../../engine/exercises.dart' show isAssisted, isBodyweightEq, isCardio, exById;
-import '../../engine/format.dart' show DAYN, DAYS, capWords, fmtDate, jsDay, todayISO, weekOrder, weekStartOf;
+import '../../engine/format.dart' show DAYN, DAYS, capWords, fmtDate, isoOf, jsDay, todayISO, weekOrder, weekStartOf;
 import '../../engine/history.dart' show defaultConfig, exLine, isBw, modeOf;
 import '../../engine/js.dart';
 import '../../engine/progression.dart' show sessionsFor;
 import '../../engine/queue.dart' show queueOf, queueView;
 import '../../engine/speed.dart';
+import '../../engine/superset_groups.dart';
+import '../../engine/warmup.dart' show isWarmupExercise;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../shell.dart';
@@ -23,12 +27,13 @@ import '../widgets/exercise_db.dart';
 import '../widgets/exercise_media.dart';
 import '../widgets/exercise_picker.dart';
 import '../widgets/start_action.dart';
+import '../widgets/superset_band.dart';
 
 const _coachTab = 3;
 
 /// `replaceSlotExercise` of lib/routines.js: the slot keeps its sets, reps, load and the rest; a
 /// switch between cardio and lifting starts from the new exercise's defaults (keeping the
-/// superset, note and rest), and a switch between loaded and bodyweight (or assisted) work resets
+/// superset, note, rest and warm-up flag), and a switch between loaded and bodyweight (or assisted) work resets
 /// the load. With the state [S] (and the routine [rid] the slot is in), the new exercise's own
 /// last session in that mode puts its planned weight (or the weight lifted) in the slot.
 JMap swapSlot(dynamic slot, dynamic id, [dynamic S, dynamic rid]) {
@@ -38,7 +43,7 @@ JMap swapSlot(dynamic slot, dynamic id, [dynamic S, dynamic rid]) {
     return {
       'id': id,
       ...defaultConfig(id),
-      for (final k in const ['sg', 'note', 'restSec'])
+      for (final k in const ['sg', 'note', 'restSec', 'wu'])
         if (old[k] != null) k: old[k],
     };
   }
@@ -71,6 +76,30 @@ List<dynamic> dayRoutineIds(dynamic S, int d) {
   final routines = asList(at(S, 'routines'));
   return ids.where((id) => routines.any((r) => at(r, 'id') == id)).toList();
 }
+
+/// This week's date for weekday [d] (JS getDay), the week starting on [ws], as of [now].
+String weekDateOf(int d, int ws, [DateTime? now]) {
+  final n = now ?? DateTime.now();
+  final shift = ((d - ws + 7) % 7) - ((jsDay(n) - ws + 7) % 7);
+  return isoOf(DateTime(n.year, n.month, n.day + shift, 12));
+}
+
+/// "Week 3 of 8", "Draft", "Starts 12 Jan", "Finished": where a block stands, in a word or three
+/// (frontend/src/views/BlockEdit.jsx blockStateText).
+String blockStateText(BlockState st) {
+  if (st.state == 'draft') return 'Draft';
+  if (st.state == 'upcoming') return 'Starts ${fmtDate(st.start)}';
+  if (st.state == 'finished') return 'Finished';
+  if (st.week != null && st.weeks != null) return 'Week ${st.week} of ${st.weeks}';
+  return st.week != null ? 'Week ${st.week}' : 'On';
+}
+
+/// A block's days and how long it runs: "3 days · 8 weeks · to 31 Jan" (Plan.jsx blockSub).
+String blockSubText(BlockState st, int days) => [
+  days == 1 ? '1 day' : '$days days',
+  if (st.weeks != null) st.weeks == 1 ? '1 week' : '${st.weeks} weeks',
+  if (st.last != null && st.state != 'draft') st.state == 'finished' ? 'ended ${fmtDate(st.last)}' : 'to ${fmtDate(st.last)}',
+].join(' · ');
 
 class PlanScreen extends StatefulWidget {
   const PlanScreen({super.key});
@@ -149,7 +178,7 @@ class _PlanScreenState extends State<PlanScreen> {
                   child: KEmpty(
                     icon: Icons.assignment_outlined,
                     title: 'No plan yet',
-                    body: 'Your coach hasn’t sent a plan yet — routines they assign show up here.',
+                    body: 'Your coach hasn’t sent a plan yet — the training blocks they assign show up here.',
                     rackIndex: 0,
                     action: KTintedButton(
                       label: 'Go to Coach',
@@ -200,7 +229,7 @@ class _PlanScreenState extends State<PlanScreen> {
                 if (i > 0) Divider(height: 1, indent: 64, color: surfacesOf(context).slab3),
                 _LoopRow(
                   n: i + 1,
-                  name: jsString(at(routineOf(seq[i]), 'name') ?? seq[i]),
+                  name: routineOf(seq[i]) == null ? jsString(seq[i]) : blockDayTitle(routines, routineOf(seq[i])),
                   state: i < items.length ? jsString(at(items[i], 'state')) : null,
                   on: i < items.length ? at(items[i], 'on') : null,
                   count: asList(at(routineOf(seq[i]), 'ex')).length,
@@ -229,6 +258,8 @@ class _PlanScreenState extends State<PlanScreen> {
       body.add(const KSectionLabel('This week'));
       final todayDow = jsDay(DateTime.now());
       final order = weekOrder(ws);
+      // A block's day is on its weekday only while the block runs (engine/block_dates.dart); a
+      // draft's or a finished block's days wait, counted under the day.
       body.add(
         KCard(
           padding: const EdgeInsets.symmetric(vertical: 6),
@@ -238,18 +269,24 @@ class _PlanScreenState extends State<PlanScreen> {
                 if (k > 0) Divider(height: 1, indent: 64, color: surfacesOf(context).slab3),
                 () {
                   final d = order[k];
-                  final rs = dayRoutineIds(S, d).map(routineOf).whereType<JMap>().toList();
+                  final all = dayRoutineIds(S, d).map(routineOf).whereType<JMap>().toList();
+                  final date = weekDateOf(d, ws);
+                  final rs = all.where((r) => routineOnSchedule(r, date)).toList();
+                  final off = all.length - rs.length;
+                  final offText = off == 0 ? null : (off == 1 ? '1 day of a block not on yet' : '$off days of blocks not on yet');
                   return _DayRow(
                     key: ValueKey('day-$d'),
                     day: DAYS[d],
                     dayName: DAYN[d],
                     today: d == todayDow,
-                    title: rs.isEmpty ? 'Rest day' : rs.map((r) => jsString(r['name'])).join(' + '),
+                    title: rs.isEmpty ? 'Rest day' : rs.map((r) => dayTitle(routines, r)).join(' + '),
                     subtitle: rs.isEmpty
-                        ? null
-                        : rs.length == 1
-                        ? _exCount(asList(rs[0]['ex']).length)
-                        : '${rs.length} routines',
+                        ? offText
+                        : [
+                            ...{for (final r in rs) if (truthy(r['blockId'])) jsString(or(r['blockName'], 'Block'))},
+                            rs.length == 1 ? _exCount(asList(rs[0]['ex']).length) : '${rs.length} workouts',
+                            ?offText,
+                          ].join(' · '),
                     tier: rs.isEmpty ? null : tierOfRoutine[rs[0]['id']],
                     onTap: rs.isEmpty ? null : () => _reveal(jsString(rs[0]['id'])),
                   );
@@ -261,29 +298,51 @@ class _PlanScreenState extends State<PlanScreen> {
       );
     }
 
-    body.add(const KSectionLabel('Routines'));
-    for (var i = 0; i < routines.length; i++) {
-      final r = routines[i];
-      final id = jsString(r['id']);
-      final days = weekOrder(ws).where((d) => dayRoutineIds(S, d).contains(r['id'])).map((d) => DAYS[d]).toList();
-      body.add(
-        Padding(
-          key: _keyFor(id),
-          padding: const EdgeInsets.only(bottom: 10),
-          child: _RoutineCard(
-            routine: r,
-            tier: i,
-            open: _open.contains(id),
-            subtitle: [_exCount(asList(r['ex']).length), if (days.isNotEmpty && !looping) days.join(', ')].join(' · '),
-            unit: unit,
-            speedUnit: speedUnitOf(S),
-            active: active,
-            onToggle: () => _toggle(id),
-            onSwap: (i) => _swap(r, i),
-            onStart: () => active ? startWorkout(context) : startWorkout(context, routineIds: [id]),
+    // Klora: a block's days (engine/blocks.dart) stand together under the block's name, numbered
+    // "Day 1 · Push"; days in no block follow under "Routines", as before.
+    final grouped = blocksOf(routines);
+    // Each block's header says where it stands today (a draft, starting, its week, finished).
+    final sections = <(String, List<dynamic>, Widget)>[
+      for (var bi = 0; bi < grouped.blocks.length; bi++)
+        (
+          grouped.blocks[bi].name,
+          grouped.blocks[bi].days,
+          _BlockHeader(
+            key: ValueKey('block-${grouped.blocks[bi].id}'),
+            name: grouped.blocks[bi].name,
+            state: blockState(grouped.blocks[bi].days.first, today),
+            days: grouped.blocks[bi].days.length,
+            tier: bi,
           ),
         ),
-      );
+      if (grouped.loose.isNotEmpty) ('Routines', grouped.loose, const KSectionLabel('Routines')),
+    ];
+    for (final (_, members, header) in sections) {
+      body.add(header);
+      for (final r in members.cast<JMap>()) {
+        final i = routines.indexOf(r);
+        final id = jsString(r['id']);
+        final days = weekOrder(ws).where((d) => dayRoutineIds(S, d).contains(r['id'])).map((d) => DAYS[d]).toList();
+        body.add(
+          Padding(
+            key: _keyFor(id),
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _RoutineCard(
+              routine: r,
+              title: dayTitle(routines, r),
+              tier: i,
+              open: _open.contains(id),
+              subtitle: [_exCount(asList(r['ex']).length), if (days.isNotEmpty && !looping) days.join(', ')].join(' · '),
+              unit: unit,
+              speedUnit: speedUnitOf(S),
+              active: active,
+              onToggle: () => _toggle(id),
+              onSwap: (i) => _swap(r, i),
+              onStart: () => active ? startWorkout(context) : startWorkout(context, routineIds: [id]),
+            ),
+          ),
+        );
+      }
     }
 
     children.add(
@@ -309,6 +368,80 @@ class _PlanScreenState extends State<PlanScreen> {
 String _exCount(int n) => '$n ${n == 1 ? 'exercise' : 'exercises'}';
 
 /* ------------------------------------------------------------------ rows */
+
+/// A block's heading: its name, a pill with where it stands, and its days and run below.
+class _BlockHeader extends StatelessWidget {
+  const _BlockHeader({super.key, required this.name, required this.state, required this.days, required this.tier});
+  final String name;
+  final BlockState state;
+  final int days, tier;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  name.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontFamily: K.font, fontSize: 12.5, fontWeight: FontWeight.w600, letterSpacing: 0.9, color: s.inkSoft),
+                ),
+              ),
+              const SizedBox(width: 8),
+              BlockStatePill(state: state, tier: tier),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(blockSubText(state, days), style: TextStyle(fontFamily: K.font, fontSize: 13, color: s.inkSoft)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Where a block stands, as a small pill (the web's `.bl-state`): a draft is an outline with a
+/// pencil, a running block its tier's ink, a finished one mint, otherwise its tier's pastel.
+class BlockStatePill extends StatelessWidget {
+  const BlockStatePill({super.key, required this.state, this.tier = 0});
+  final BlockState state;
+  final int tier;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    final (fill, ink) = rackOf(tier);
+    final radius = BorderRadius.circular(K.radiusPill);
+    final draft = state.state == 'draft';
+    final running = state.state == 'live' && state.week != null;
+    final (BoxDecoration box, Color text) = switch (state.state) {
+      'draft' => (BoxDecoration(borderRadius: radius, border: Border.all(color: s.inkSoft, width: 1.5)), s.inkSoft),
+      'finished' => (BoxDecoration(color: K.rackMint, borderRadius: radius), K.rackMintInk),
+      _ when running => (BoxDecoration(color: ink, borderRadius: radius), fill),
+      _ => (glassBox(context, tint: fill, radius: radius), ink),
+    };
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: draft ? 2.5 : 4),
+      decoration: box,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (draft) ...[Icon(Icons.edit_outlined, size: 12, color: text), const SizedBox(width: 4)],
+          Text(
+            blockStateText(state),
+            style: TextStyle(fontFamily: K.font, fontSize: 12, fontWeight: FontWeight.w700, color: text, height: 1.3),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class _DayRow extends StatelessWidget {
   const _DayRow({
@@ -463,6 +596,7 @@ class _LoopRow extends StatelessWidget {
 class _RoutineCard extends StatelessWidget {
   const _RoutineCard({
     required this.routine,
+    required this.title,
     required this.tier,
     required this.open,
     required this.subtitle,
@@ -474,6 +608,9 @@ class _RoutineCard extends StatelessWidget {
     required this.onStart,
   });
   final JMap routine;
+
+  /// Its name as listed: "Day 2 · Pull" for a day of a block (engine/blocks.dart dayTitle).
+  final String title;
   final int tier;
   final bool open;
   final String subtitle;
@@ -488,8 +625,19 @@ class _RoutineCard extends StatelessWidget {
     final s = surfacesOf(context);
     final (fill, ink) = rackOf(tier);
     final id = jsString(routine['id']);
-    final name = truthy(routine['name']) ? jsString(routine['name']) : 'Routine';
+    final name = title;
     final ex = asList(routine['ex']);
+    final groups = supersetGroups(ex);
+    // Klora: a warm-up (engine/warmup.dart) stands at the top under "Warm-up", the rest under
+    // "Workout" (the web routine editor's .re-block); a routine without one lists as before.
+    final hasWarmup = ex.any(isWarmupExercise);
+    Widget part(String label, {required bool first}) => Padding(
+      padding: EdgeInsets.fromLTRB(14, first ? 12 : 8, 14, 2),
+      child: Text(
+        label.toUpperCase(),
+        style: TextStyle(fontFamily: K.font, fontSize: 11.5, fontWeight: FontWeight.w600, letterSpacing: 0.6, color: s.inkSoft),
+      ),
+    );
     return KCard(
       padding: EdgeInsets.zero,
       radius: 22,
@@ -548,14 +696,20 @@ class _RoutineCard extends StatelessWidget {
                           padding: const EdgeInsets.all(18),
                           child: Text('No exercises in this routine yet.', style: TextStyle(fontFamily: K.font, fontSize: 14, color: s.inkSoft)),
                         ),
-                      for (var i = 0; i < ex.length; i++)
+                      for (var i = 0; i < ex.length; i++) ...[
+                        if (hasWarmup && i == 0 && isWarmupExercise(ex[i])) part('Warm-up', first: true),
+                        if (hasWarmup && !isWarmupExercise(ex[i]) && (i == 0 || isWarmupExercise(ex[i - 1])))
+                          part('Workout', first: i == 0),
                         _ExerciseRow(
                           entry: ex[i],
                           n: i + 1,
+                          group: groups[i],
+                          firstOfGroup: firstOfGroup(groups, i),
                           line: exLine(ex[i], unit, speedUnit),
                           onSwap: () => onSwap(i),
                           swapKey: ValueKey('swap-$id-$i'),
                         ),
+                      ],
                       Padding(
                         padding: const EdgeInsets.fromLTRB(14, 6, 14, 16),
                         child: KPrimaryButton(
@@ -576,9 +730,22 @@ class _RoutineCard extends StatelessWidget {
 }
 
 class _ExerciseRow extends StatelessWidget {
-  const _ExerciseRow({required this.entry, required this.n, required this.line, required this.onSwap, required this.swapKey});
+  const _ExerciseRow({
+    required this.entry,
+    required this.n,
+    required this.line,
+    required this.onSwap,
+    required this.swapKey,
+    this.group,
+    this.firstOfGroup = false,
+  });
   final dynamic entry;
   final int n;
+
+  /// Its superset group (engine/superset_groups.dart), null for none; the first member wears
+  /// the "Superset A" tag.
+  final int? group;
+  final bool firstOfGroup;
   final String line;
   final VoidCallback onSwap;
   final Key swapKey;
@@ -588,9 +755,11 @@ class _ExerciseRow extends StatelessWidget {
     final s = surfacesOf(context);
     final ex = exById(at(entry, 'id'));
     final tg = at(ex, 'tg');
-    final superset = truthy(at(entry, 'sg'));
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+    final g = group;
+    return SupersetBar(
+      group: g,
+      child: Padding(
+      padding: EdgeInsets.fromLTRB(g == null ? 14 : 9, 10, 6, 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -610,9 +779,13 @@ class _ExerciseRow extends StatelessWidget {
               child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (g != null && firstOfGroup) ...[
+                  SupersetTag(g, label: jsString(or(at(entry, 'sgName'), ''))),
+                  const SizedBox(height: 6),
+                ],
                 Row(
                   children: [
-                    if (superset) ...[Icon(Icons.link_rounded, size: 15, color: s.inkSoft), const SizedBox(width: 4)],
+                    if (g != null) ...[Icon(Icons.link_rounded, size: 15, color: supersetColors(g).$2), const SizedBox(width: 4)],
                     Flexible(
                       child: Text(
                         exName(entry),
@@ -638,7 +811,7 @@ class _ExerciseRow extends StatelessWidget {
             ),
             ),
           ),
-          if (hasExerciseDemo(ex))
+          if (showsExerciseDemo(context, ex))
             Padding(
               padding: const EdgeInsets.only(left: 6),
               child: SizedBox(
@@ -653,6 +826,7 @@ class _ExerciseRow extends StatelessWidget {
             icon: Icon(Icons.swap_horiz_rounded, color: s.accent),
           ),
         ],
+      ),
       ),
     );
   }

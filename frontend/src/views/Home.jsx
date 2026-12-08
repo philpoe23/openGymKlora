@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { greetingFor } from '../lib/greetings.js'
+import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { effectiveRoutines, effectiveRoutineIds, nextTrainingDay, streakWeeks, lastBW, setsDoneActive } from '../lib/history.js'
@@ -16,6 +17,9 @@ import { tappable } from '../lib/use-sheet-keyboard.js'
 import { glyphOf } from '../lib/glyphs.js'
 import { dayNoteOf } from '../lib/day-notes.js'
 import CoachingCard from '../components/CoachingCard.jsx'
+import GoalsCard from '../components/Goals.jsx'
+import { clientApi } from '../lib/trainer.js'
+import { useRealtimeEvent } from '../lib/use-realtime.js'
 
 // Home = what to do now + a quick glance. Deep charts & history live in Stats.
 export default function Home() {
@@ -101,16 +105,25 @@ export default function Home() {
   // already in progress wins, as on the today row — starting another would overwrite it.
   const onQueueStart = id => { if (S.active) nav('/workout'); else startFlow([id]) }
 
-  return <div className="narrow">
+  // Klora staff at a computer get Home as a two-column desk (klora.css .home-desk): the week and
+  // her clients on the left, the check-in, body weight and streak beside them. Elsewhere the two
+  // columns are display:contents, so a phone reads the cards top to bottom as before.
+  const staff = !!user?.admin
+  return <div className={'narrow home' + (staff ? ' wide' : '')}>
     <div className="hdr">
-      <div><h1>{user ? t('Hi {0}', user.name) : 'Klora'}</h1><div className="sub">{today.toLocaleDateString(dateLocale(), { weekday: 'long', day: 'numeric', month: 'long' })}</div></div>
+      <div><h1>{user ? t('Hi {0}', user.name) : 'Klora'}</h1><div className="sub">{today.toLocaleDateString(dateLocale(), { weekday: 'long', day: 'numeric', month: 'long' })}</div>
+        {/* Klora: a line for the day (lib/greetings.js), English like the rest of her copy. */}
+        <div className="kl-greet"><Icon name="sparkles" />{greetingFor(today, user?.id || '')}</div></div>
       <div className="hdr-actions">
         {user && <button className="iconbtn" onClick={() => nav('/library')} aria-label={t('Exercises')}><Icon name="dumbbell" /></button>}
+        {/* Klora staff: her forms (Forms.jsx), what clients fill in on the app. */}
+        {staff && <button className="iconbtn" onClick={() => nav('/trainer/forms')} aria-label="Forms" title="Forms"><Icon name="clipboard" /></button>}
         <button className="iconbtn" onClick={() => nav('/settings')} aria-label={trouble ? t('Settings') + ', ' + t('Connection problem') : t('Settings')}><Icon name="gear" />{trouble && <span className="tab-dot" aria-hidden="true" />}</button>
       </div>
     </div>
 
-
+    <div className="home-desk">
+    <div className="home-main">
     <div className="card">
       {/* A coach week runs by order, not by weekday, so its progress row stands in for the
           seven dots (components/QueueRow.jsx). The today row below stays as it is: the queue's
@@ -165,6 +178,23 @@ export default function Home() {
 
     {user && <CoachingCard admin={!!user.admin} />}
 
+    {!S.routines.length && !S.active && (
+      <div className="card">
+        <div className="row" style={{ gap: 10, marginBottom: 6 }}>
+          <span className="lrow-i"><Icon name="calendar" /></span>
+          <div className="big" style={{ fontSize: 22 }}>{t('Welcome!')}</div>
+        </div>
+        <div className="muted small" style={{ marginBottom: 12 }}>{t('Set up your weekly routine to get going, or grab a ready-made starter plan.')}</div>
+        <Button variant="primary" icon="clipboard" onClick={starterPlanSheet}>{t('Load starter plan')}</Button>
+        <div style={{ height: 8 }} /><Button onClick={() => nav('/plan')}>{t('Build my own plan')}</Button>
+      </div>
+    )}
+    </div>
+
+    <div className="home-side">
+
+    {user && <MyGoals S={S} user={user} />}
+
     {/* Jump to the gym check-in cards (QR membership codes). Shown here as a quick tap on
         arrival at the gym; folds away per user via the "Gym check-in" switch in Settings. */}
     {S.checkIn !== false && (
@@ -181,17 +211,6 @@ export default function Home() {
       </div>
     )}
 
-    {!S.routines.length && !S.active && (
-      <div className="card">
-        <div className="row" style={{ gap: 10, marginBottom: 6 }}>
-          <span className="lrow-i"><Icon name="calendar" /></span>
-          <div className="big" style={{ fontSize: 22 }}>{t('Welcome!')}</div>
-        </div>
-        <div className="muted small" style={{ marginBottom: 12 }}>{t('Set up your weekly routine to get going, or grab a ready-made starter plan.')}</div>
-        <Button variant="primary" icon="clipboard" onClick={starterPlanSheet}>{t('Load starter plan')}</Button>
-        <div style={{ height: 8 }} /><Button onClick={() => nav('/plan')}>{t('Build my own plan')}</Button>
-      </div>
-    )}
 
     {S.showWeightCard !== false && <div className="card">
       <div className="row between bw-head" style={{ marginBottom: 6 }}>
@@ -241,5 +260,22 @@ export default function Home() {
         <Icon name="calendar" className="chev" style={{ fontSize: 20 }} />
       </div>
     </div>
+    </div>
+    </div>
   </div>
+}
+
+// Your own PB goals (components/Goals.jsx), kept with your coaching record on the server.
+function MyGoals({ S, user }) {
+  const [goals, setGoals] = useState(null)
+  const load = () => clientApi.training().then(d => setGoals(d.goals || [])).catch(() => setGoals(g => g || []))
+  useEffect(() => { load() }, [user.id])
+  useRealtimeEvent('goal', d => { if (d?.client === user.id) load() })
+  if (!goals) return null
+  return <GoalsCard goals={goals} workouts={S.workouts} unit={S.unit}
+    title={t('My goals')}
+    who={user.admin ? undefined : g => (g.by === 'trainer' ? t('set by your trainer') : t('set by you'))}
+    canEdit={g => user.admin || g.by === 'client'}
+    onSave={goal => clientApi.setGoal(goal).then(load)}
+    onDelete={goal => clientApi.deleteGoal(goal.id).then(load)} />
 }

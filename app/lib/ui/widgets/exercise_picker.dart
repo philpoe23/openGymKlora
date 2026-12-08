@@ -227,7 +227,7 @@ class _Row extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(10, 11, 8, 11),
           child: Row(
             children: [
-              if (hasExerciseDemo(ex)) ...[
+              if (showsExerciseDemo(context, ex)) ...[
                 SizedBox(
                   width: 56,
                   child: ExerciseDemo(

@@ -6,11 +6,17 @@
 // is playing. While it loads, or when it cannot play (no connection, a platform without a video
 // player such as the Windows dev build), the still frame stands in; when the still fails too, a
 // neutral tile does. A tap on a failed demo tries again.
+//
+// When the trainer has put her own video link on an exercise (GET /api/exercise-videos, held by
+// the store), that link takes the built-in demo's place: a "Watch Klora's video" card that opens
+// it in the browser or the YouTube app. Her own "How to" steps (the `howto` of the same route,
+// also held by the store) likewise take the place of the built-in steps in the sheet.
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../data/store.dart';
@@ -26,6 +32,154 @@ import 'exercise_db.dart';
 
 /// Whether [ex] has a demo of the built-in library to show.
 bool hasExerciseDemo(dynamic ex) => ex != null && !isCustomEx(ex) && truthy(at(ex, 'gif'));
+
+/// The trainer's own video link for [ex], or null. Inside a build it rebuilds the widget when
+/// the link changes.
+String? trainerVideoOf(BuildContext context, dynamic ex) {
+  final id = at(ex, 'id');
+  if (id == null) return null;
+  return context.select<AppStore, String?>((st) => st.videoFor(id));
+}
+
+/// Whether [ex] has something to show where its demo goes: the trainer's video, or the built-in
+/// demo. Call it from a build.
+bool showsExerciseDemo(BuildContext context, dynamic ex) => trainerVideoOf(context, ex) != null || hasExerciseDemo(ex);
+
+/// Opens a link outside the app (the browser, or the YouTube app for a YouTube link). Tests
+/// swap it.
+Future<bool> Function(Uri url) openExternalLink = (url) => launchUrl(url, mode: LaunchMode.externalApplication);
+
+/// Opens the trainer's video [url]; says so when the phone cannot.
+Future<void> openTrainerVideo(BuildContext context, String url) async {
+  var ok = false;
+  try {
+    final u = Uri.tryParse(url.trim());
+    ok = u != null && await openExternalLink(u);
+  } catch (_) {
+    ok = false;
+  }
+  if (!ok && context.mounted) showKToast(context, 'Couldn’t open the video. Check your connection and try again.');
+}
+
+/// The trainer's video in place of the demo: a card that opens it. [height] below 100 is a
+/// thumbnail (a play tile, whose tap is [onTap] when given). A full-size card with an [onTap]
+/// (the workout card's way into the how-to sheet) keeps that way open with a "How to" pill.
+class TrainerVideoCard extends StatelessWidget {
+  const TrainerVideoCard({super.key, required this.url, this.height = 220, this.onTap, this.id});
+  final String url;
+  final double height;
+  final VoidCallback? onTap;
+
+  /// The exercise id, for the widget key.
+  final dynamic id;
+
+  static String _host(String url) {
+    final h = Uri.tryParse(url)?.host ?? '';
+    return h.startsWith('www.') ? h.substring(4) : h;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    const fill = K.rackRose, ink = K.rackRoseInk;
+    if (height < 100) {
+      return Semantics(
+        label: 'Klora’s video',
+        button: true,
+        excludeSemantics: true,
+        child: GestureDetector(
+          key: ValueKey('trainer-video-$id'),
+          onTap: onTap ?? () => openTrainerVideo(context, url),
+          child: Container(
+            height: height,
+            decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(K.radiusSm)),
+            alignment: Alignment.center,
+            child: Icon(Icons.play_circle_fill_rounded, color: ink, size: height * 0.5),
+          ),
+        ),
+      );
+    }
+    final host = _host(url);
+    return Semantics(
+      label: 'Watch Klora’s video',
+      button: true,
+      child: GestureDetector(
+        key: ValueKey('trainer-video-$id'),
+        onTap: () => openTrainerVideo(context, url),
+        child: Container(
+          height: height < 160 ? height : null,
+          constraints: BoxConstraints(minHeight: height < 160 ? height : 120),
+          padding: const EdgeInsets.all(16),
+          decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(K.radius)),
+          child: Stack(
+            children: [
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(color: s.accent, shape: BoxShape.circle),
+                      child: Icon(Icons.play_arrow_rounded, color: s.onAccent, size: 34),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Watch Klora’s video',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontFamily: K.font, fontSize: 17, fontWeight: FontWeight.w600, color: ink),
+                    ),
+                    if (host.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              host,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: K.font, fontSize: 13, color: ink.withValues(alpha: 0.8)),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(Icons.open_in_new_rounded, size: 13, color: ink.withValues(alpha: 0.8)),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (onTap != null)
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: GestureDetector(
+                    key: ValueKey('trainer-video-howto-$id'),
+                    onTap: onTap,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(K.radiusPill)),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.menu_book_rounded, color: Colors.white, size: 14),
+                          SizedBox(width: 5),
+                          Text(
+                            'How to',
+                            style: TextStyle(fontFamily: K.font, fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// The demo size the workout card uses: S.gifSize, shared with the web app ('full', 'mini', 'off').
 String demoSizeOf(JMap S) => switch (S['gifSize']) {
@@ -92,7 +246,9 @@ class _ExerciseDemoState extends State<ExerciseDemo> {
   }
 
   void _sync() {
-    final want = widget.playable && !_clipFailed ? _urls()?.clip : null;
+    // The trainer's video replaces the demo: no clip streams under it.
+    final video = context.read<AppStore>().videoFor(at(widget.ex, 'id'));
+    final want = widget.playable && !_clipFailed && video == null ? _urls()?.clip : null;
     if (want == _clipUrl) return;
     _drop();
     _clipUrl = want;
@@ -156,6 +312,10 @@ class _ExerciseDemoState extends State<ExerciseDemo> {
 
   @override
   Widget build(BuildContext context) {
+    final video = trainerVideoOf(context, widget.ex);
+    if (video != null) {
+      return TrainerVideoCard(url: video, height: widget.height, onTap: widget.onTap, id: at(widget.ex, 'id'));
+    }
     final urls = _urls();
     if (urls == null) return const SizedBox.shrink();
     final s = surfacesOf(context);
@@ -275,7 +435,9 @@ class _ExerciseDetailState extends State<_ExerciseDetail> {
       for (final m in asList(at(ex, 'sm')))
         if (truthy(m) && m != tg) muscle(m),
     ];
-    final steps = _steps;
+    // The trainer's own steps, when she has written some, take the built-in ones' place.
+    final mine = context.select<AppStore, List<String>?>((st) => st.howtoFor(at(ex, 'id')));
+    final steps = mine ?? _steps;
     final body = TextStyle(fontFamily: K.font, fontSize: 15, height: 1.4, color: s.ink);
     return KSheet(
       key: const ValueKey('exercise-detail'),
@@ -287,7 +449,7 @@ class _ExerciseDetailState extends State<_ExerciseDetail> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (hasExerciseDemo(ex)) ...[ExerciseDemo(ex: ex, height: 260), const SizedBox(height: 14)],
+                if (showsExerciseDemo(context, ex)) ...[ExerciseDemo(ex: ex, height: 260), const SizedBox(height: 14)],
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
@@ -306,7 +468,23 @@ class _ExerciseDetailState extends State<_ExerciseDetail> {
                 else if (steps.isEmpty)
                   Text('No written steps for this exercise yet. Ask your trainer to show you.', style: body.copyWith(color: s.inkSoft))
                 else ...[
-                  const KSectionLabel('How to'),
+                  if (mine == null)
+                    const KSectionLabel('How to')
+                  else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        const KSectionLabel('How to', padding: EdgeInsets.fromLTRB(4, 22, 6, 10)),
+                        Flexible(
+                          child: Text(
+                            '· Klora’s steps',
+                            key: const ValueKey('howto-mine'),
+                            style: TextStyle(fontFamily: K.font, fontSize: 13, fontWeight: FontWeight.w600, color: s.inkSoft),
+                          ),
+                        ),
+                      ],
+                    ),
                   for (var i = 0; i < steps.length; i++)
                     Padding(
                       key: ValueKey('step-$i'),

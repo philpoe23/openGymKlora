@@ -13,6 +13,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'backoff.dart';
+import 'block_dates.dart' show runFields;
+import 'blocks.dart' show BLOCK_NAME_MAX;
 import 'dumbbells.dart';
 import 'exercises.dart';
 import 'format.dart';
@@ -123,6 +125,8 @@ JMap _cleanEx(dynamic e) {
   final bw = at(e, 'bodyweight');
   if (bw != null && bw != isBodyweightEq(at(e, 'id'))) o['bodyweight'] = bw;
   if (truthy(at(e, 'side')) && mode != 'cardio') o['side'] = true;
+  // Klora: a warm-up exercise (warmup.dart) stays one at the other end.
+  if (at(e, 'wu') == true) o['wu'] = true;
   if (truthy(at(e, 'prog'))) o['prog'] = at(e, 'prog');
   if (_gt0(at(e, 'inc'))) o['inc'] = at(e, 'inc');
   if (isBackoff(e)) o['backoff'] = true;
@@ -233,6 +237,12 @@ JMap buildPlanBundle(dynamic S, [dynamic name]) {
         })(),
         if (truthy(at(r, 'prog'))) 'prog': at(r, 'prog'),
         if (at(r, 'excludeFromProgression') == true) 'excludeFromProgression': true,
+        // Klora: the block a day belongs to (blocks.dart) travels with it.
+        if (truthy(at(r, 'blockId'))) ...{
+          'blockId': jsString(at(r, 'blockId')),
+          'blockName': jsString(or(at(r, 'blockName'), '')),
+          ...runFields(r),
+        },
         'ex': <dynamic>[for (final e in asList(or(at(r, 'ex'), <dynamic>[]))) _cleanEx(e)],
       },
   ];
@@ -314,7 +324,10 @@ JMap parsePlan(dynamic raw, [dynamic destinationUnit = 'kg']) {
         if (warmRest > 0) 'warmupRestSec': warmRest,
       }, sourceUnit ?? destination, destination));
     }
-    routines.add(<String, dynamic>{...asMap(r), 'ex': ex});
+    routines.add(<String, dynamic>{
+      ...asMap(r),
+      'ex': ex,
+    });
   }
   final nm = or(d['name'], '');
   return {
@@ -363,6 +376,8 @@ JMap mergePlan(JMap s, dynamic bundle, {bool schedule = false}) {
     });
   }
   final ridMap = <String, dynamic>{};
+  // A block arrives under a fresh id, so it never joins a block of the same id already here.
+  final blockMap = <String, String>{};
   final added = asList(source['routines']);
   for (final r in added) {
     final nid = uid();
@@ -371,6 +386,12 @@ JMap mergePlan(JMap s, dynamic bundle, {bool schedule = false}) {
     _copy(o, r, 'emoji');
     if (truthy(at(r, 'prog'))) o['prog'] = at(r, 'prog');
     if (at(r, 'excludeFromProgression') == true) o['excludeFromProgression'] = true;
+    if (truthy(at(r, 'blockId'))) {
+      o['blockId'] = blockMap.putIfAbsent(_key(at(r, 'blockId')), () => 'b${uid()}');
+      final bn = jsString(or(at(r, 'blockName'), ''));
+      o['blockName'] = bn.isEmpty ? t('Block') : bn.substring(0, math.min(BLOCK_NAME_MAX, bn.length));
+      o.addAll(runFields(r));
+    }
     o['ex'] = <dynamic>[
       for (final e in asList(or(at(r, 'ex'), <dynamic>[])))
         <String, dynamic>{...asMap(e), 'id': or(exIdMap[_key(at(e, 'id'))], canonicalExId(at(e, 'id')))},

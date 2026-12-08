@@ -23,6 +23,7 @@ const workRowsForMode = (entry = {}, mode = 'reps') => {
 // gets dragged along behind it.
 import { t } from './i18n-core.js'
 import { queueNext, pinState, queueLiveOn } from './queue.js'
+import { routineOnSchedule } from './block-dates.js'
 import { isPyramid, pyramidLabel, pyramidTargetAt, pyramidWeightAt, PYRAMID_MAX } from './pyramid.js'
 
 // When a workout happened, as epoch ms: its own recorded start, else noon on its calendar day.
@@ -480,7 +481,8 @@ export function effectiveRoutineIds(S, iso, today = todayISO()) {
   const pin = pinState(S, ov)
   if (!pin && ov && S.routines.some(r => r.id === ov)) return [ov]
   const wd = new Date(iso + 'T12:00:00').getDay()
-  const weekday = [].concat(S.week[wd] || []).filter(id => S.routines.some(r => r.id === id))
+  // Klora: a day of a block that is a draft, not started yet, or over is not on (block-dates.js).
+  const weekday = [].concat(S.week[wd] || []).filter(id => { const r = S.routines.find(x => x.id === id); return !!r && routineOnSchedule(r, iso) })
   const q = pin === 'open' ? ov : queueNext(S, iso, today)
   // The planner's weekday pointers stay hidden on the queue's day even when it has no session for
   // it (every remaining one pinned to another day): those sessions have their days.

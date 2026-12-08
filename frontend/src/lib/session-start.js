@@ -9,6 +9,7 @@ import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement,
 import { dropGrid } from './plates.js'
 import { backoffStepOf, applyBackoff } from './backoff.js'
 import { dbLoadFor, historyAs, ownedWeightsFor } from './dumbbells.js'
+import { isWarmupExercise, asWarmupConfig, warmupSetsOf } from './warmup.js'
 
 /**
  * Where a planned session's reps come from (Settings → During a workout). 'plan', the default:
@@ -27,7 +28,12 @@ export const startsFromLast = st => st?.startFrom === 'last'
  * the exercise is planned in: its own history comes first (#216) and its policy applies.
  * `noProg` builds the routine's own numbers with no prescription, as an excluded routine does.
  */
-export function buildPlannedEntry(stored, cfg, routine, { noProg = false } = {}) {
+export function buildPlannedEntry(stored, cfgIn, routine, { noProg: noProgIn = false } = {}) {
+  // Klora: a warm-up exercise (lib/warmup.js) opens at its routine's own numbers, with no
+  // prescription and no ramp of its own, and every set it builds is a warm-up set.
+  const wu = isWarmupExercise(cfgIn)
+  const cfg = wu ? asWarmupConfig(cfgIn) : cfgIn
+  const noProg = noProgIn || wu
   // What a dumbbell weight means for this exercise today (lib/dumbbells.js): the history it
   // progresses from is read in that meaning, so a switch from "40 total" to per bell opens at
   // 20, not at 40 a hand. Only a switch between the two explicit meanings converts anything.
@@ -47,7 +53,8 @@ export function buildPlannedEntry(stored, cfg, routine, { noProg = false } = {})
   const backoffStep = modeOf(cfg) === 'reps' && backoffStepOf(cfg, st.unit) ? step : 0
   const built = applyPrescription(buildSets(st, cfg, { step: ramp, rid: routine?.id, useTarget: plan.kind === 'off', planReps }), plan, ramp, barFloor(st, cfg.id))
   const rows = backoffStep ? applyBackoff(built, backoffStep) : built
-  const sets = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg))
+  const made = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg))
+  const sets = wu ? warmupSetsOf(made) : made
   const target = { ...cfg }
   // Stamped on the session, so the meaning it was logged with stays with it (dumbbells.js).
   if (meaning !== 'as') target.dbLoad = meaning
@@ -71,7 +78,7 @@ export function buildPlannedEntry(stored, cfg, routine, { noProg = false } = {})
     && rows.some(s => !isWarmupRow(s) && s.r !== cfg.reps)
   // `planned` is what the routine asked for, kept apart from the target the prescription moved,
   // so the next session can tell an edited plan from a progressed one (nextPrescription).
-  return { target, plan, sets, planned: plannedOf(cfg), ...(carried ? { carried: true } : {}) }
+  return { target, plan, sets, planned: plannedOf(cfg), ...(carried ? { carried: true } : {}), ...(wu ? { wu: true } : {}) }
 }
 
 /**
@@ -121,6 +128,6 @@ export function buildSessionEntries(st, r) {
   const noProg = r?.excludeFromProgression === true
   return (r ? r.ex : []).map(cfg => {
     const built = buildPlannedEntry(st, cfg, r, { noProg })
-    return { id: cfg.id, sg: cfg.sg, ...built, ...(noProg ? { noProg: true } : {}) }
+    return { id: cfg.id, sg: cfg.sg, ...built, ...(noProg || built.wu ? { noProg: true } : {}) }
   })
 }

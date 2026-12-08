@@ -187,7 +187,17 @@ class _ExerciseCardState extends State<ExerciseCard> {
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Text(exName(e), style: nameStyle),
+                // Klora: a warm-up exercise (engine/warmup.dart) says so above its name.
+                child: e['wu'] == true
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const KWarmupTag(key: ValueKey('wu-tag')),
+                          const SizedBox(height: 4),
+                          Text(exName(e), style: nameStyle),
+                        ],
+                      )
+                    : Text(exName(e), style: nameStyle),
               ),
             ),
             const SizedBox(width: 8),
@@ -200,7 +210,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
           ],
         ),
         if (chips.isNotEmpty) ...[const SizedBox(height: 10), Wrap(spacing: 6, runSpacing: 6, children: chips)],
-        if (demo != 'off' && hasExerciseDemo(ex)) ...[
+        if (demo != 'off' && showsExerciseDemo(context, ex)) ...[
           const SizedBox(height: 12),
           // Full size follows the card's width (the clips are close to square), so the demo fills a
           // phone's card instead of sitting small in a wide strip; capped so a tablet or desktop

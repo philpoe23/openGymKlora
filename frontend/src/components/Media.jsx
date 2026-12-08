@@ -5,12 +5,22 @@ import { useStore } from '../store/useStore.js'
 import { t, exerciseNameFor } from '../lib/i18n.js'
 import Icon from './Icon.jsx'
 import CustomMedia, { CustomThumb } from './CustomMedia.jsx'
+import { TrainerVideoCard } from './TrainerVideo.jsx'
+import { useExerciseVideo } from '../store/useVideos.js'
 
 // An exercise's picture, wherever one shows. A custom exercise goes to CustomMedia.jsx — its own
 // photo, GIF, video or link, from the local media store — and never through imgSrc/gifSrc, which
 // name files of the shipped dataset (a stray img/gif on a custom exercise, written by a fork, is
 // ignored). The split is by component, not by branch, so each side keeps its own hooks in order.
+// Klora: the trainer's own video of the exercise, when she has set one, takes the demo's place
+// (components/TrainerVideo.jsx); the workout's "media off" still hides it.
 export default function Media(p) {
+  const video = useExerciseVideo(p.ex?.id)
+  const gifSize = useStore(s => s.S.gifSize)
+  if (video) {
+    if (p.minimizable && gifSize === 'off') return null
+    return <div id={p.id}><TrainerVideoCard url={video} ex={p.ex} compact={p.compact || (p.minimizable && gifSize === 'mini')} /></div>
+  }
   return isCustomEx(p.ex) ? <CustomMedia {...p} /> : <BuiltinMedia {...p} />
 }
 

@@ -133,7 +133,7 @@ export function replaceSlotExercise(slot, id, S, rid) {
   const old = slot || {}
   if (old.id === id) return { ...old }
   if ((modeOf(old) === 'cardio') !== isCardio(id)) {
-    const kept = ['sg', 'note', 'restSec'].filter(key => old[key] != null)
+    const kept = ['sg', 'note', 'restSec', 'wu'].filter(key => old[key] != null)
     return { id, ...defaultConfig(id), ...Object.fromEntries(kept.map(key => [key, old[key]])) }
   }
   const { id: _replaced, bodyweight: _flag, assisted: _assisted, side: _side, ...carried } = old
@@ -230,4 +230,44 @@ export function updateRoutineFromEntry(routine, entries, idx) {
     else delete slot[key]
   }
   return found.changes
+}
+
+/** The weekdays (getDay() numbers) a routine is on in the fixed week. */
+export function routineDays(S, routineId) {
+  return [0, 1, 2, 3, 4, 5, 6].filter(d => [].concat(S?.week?.[d] || []).includes(routineId))
+}
+
+/**
+ * Puts a routine on a weekday or takes it off, in place on a store draft (Klora: the Days row of
+ * the routine editor). A day can hold several routines, so the others on it stay; a day left with
+ * none loses its key, the way deleteRoutine leaves it. Returns whether the routine is now on it.
+ */
+export function toggleRoutineDay(s, routineId, day) {
+  if (!/^[0-6]$/.test(String(day)) || !s.routines?.some(r => r.id === routineId)) return false
+  if (!s.week) s.week = {}
+  const cur = [].concat(s.week[day] || [])
+  const on = !cur.includes(routineId)
+  const next = on ? [...cur, routineId] : cur.filter(id => id !== routineId)
+  if (next.length) s.week[day] = next
+  else delete s.week[day]
+  return on
+}
+
+/**
+ * Klora staff: a day is trained on one weekday. Puts the routine on `day` and off every other
+ * weekday; tapping the weekday it is already on alone takes it off. Returns whether it is on.
+ */
+export function setRoutineWeekday(s, routineId, day) {
+  if (!/^[0-6]$/.test(String(day)) || !s.routines?.some(r => r.id === routineId)) return false
+  if (!s.week) s.week = {}
+  const wasOnly = [0, 1, 2, 3, 4, 5, 6].filter(d => [].concat(s.week[d] || []).includes(routineId))
+  const off = wasOnly.length === 1 && String(wasOnly[0]) === String(day)
+  for (const d of wasOnly) {
+    const next = [].concat(s.week[d]).filter(id => id !== routineId)
+    if (next.length) s.week[d] = next
+    else delete s.week[d]
+  }
+  if (off) return false
+  s.week[day] = [...[].concat(s.week[day] || []), routineId]
+  return true
 }

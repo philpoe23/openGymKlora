@@ -16,7 +16,8 @@ import crypto from 'node:crypto';
 export const LIMITS = {
   noteChars: 2000, messageChars: 1000, nameChars: 60, assignNoteChars: 500,
   notes: 200, messages: 500, assignments: 100, bundleBytes: 200_000,
-  programs: 200, programNoteChars: 1000
+  programs: 200, programNoteChars: 1000,
+  goals: 50, goalNoteChars: 200, goalNameChars: 80
 };
 
 const id = () => crypto.randomBytes(8).toString('base64url');
@@ -29,6 +30,9 @@ export function normalize(raw) {
   const seen = r.seen && typeof r.seen === 'object' ? r.seen : {};
   return {
     notes: list(r.notes), assignments: list(r.assignments), messages: list(r.messages),
+    goals: list(r.goals),
+    // The trainer's own forms they have answered (forms.js).
+    forms: list(r.forms).filter(f => typeof f.formId === 'string' && Array.isArray(f.fields)),
     seen: { trainer: +seen.trainer || 0, client: +seen.client || 0 },
     // The onboarding forms (intake.js): `{answers, at}` once the client has sent them.
     intake: r.intake && typeof r.intake === 'object' && r.intake.answers && typeof r.intake.answers === 'object' ? r.intake : null
@@ -73,9 +77,38 @@ export function validBundle(bundle) {
 
 const exerciseCount = bundle => bundle.routines.reduce((n, r) => n + r.ex.length, 0);
 
-export function addAssignment(rec, { name, note, bundle, programId }, now = Date.now()) {
+/**
+ * How the client's week is set when they add an assignment, or null to leave their week alone:
+ *  - `{ mode: 'days', week: { [getDay() 0..6]: [routineId] } }` — the trainer pins each day of
+ *    the program to weekdays; adding it replaces the client's week schedule.
+ *  - `{ mode: 'perWeek', days: 1..7 }` — a target; the client picks which weekdays when adding.
+ * Routine ids that are not in the bundle are dropped; a `days` week left empty is null.
+ */
+export function normalizeSchedule(schedule, bundle) {
+  if (!schedule || typeof schedule !== 'object') return null;
+  if (schedule.mode === 'perWeek') {
+    const days = Math.round(+schedule.days);
+    return days >= 1 && days <= 7 ? { mode: 'perWeek', days } : null;
+  }
+  if (schedule.mode === 'days' && schedule.week && typeof schedule.week === 'object') {
+    const ids = new Set(bundle.routines.map(r => r.id));
+    const week = {};
+    for (const [d, v] of Object.entries(schedule.week)) {
+      if (!/^[0-6]$/.test(d)) continue;
+      const keep = [...new Set([].concat(v).filter(x => typeof x === 'string' && ids.has(x)))];
+      if (keep.length) week[d] = keep;
+    }
+    return Object.keys(week).length ? { mode: 'days', week } : null;
+  }
+  return null;
+}
+
+export function addAssignment(rec, { name, note, bundle, programId, schedule }, now = Date.now()) {
   if (!validBundle(bundle)) throw Object.assign(new Error('not a plan'), { status: 400, input: true });
   if (!exerciseCount(bundle)) throw Object.assign(new Error('there are no exercises in it yet'), { status: 400, input: true });
+  const sched = normalizeSchedule(schedule, bundle);
+  // A pinned week travels in the bundle itself, where the plan merge already reads one from.
+  if (sched?.mode === 'days') bundle = { ...bundle, week: sched.week };
   const a = {
     id: id(), at: now,
     name: str(name).trim().slice(0, LIMITS.nameChars) || str(bundle.routines[0]?.name).slice(0, LIMITS.nameChars) || 'Routine',
@@ -83,6 +116,7 @@ export function addAssignment(rec, { name, note, bundle, programId }, now = Date
     routines: bundle.routines.length,
     exercises: exerciseCount(bundle),
     ...(str(programId) ? { programId: str(programId).slice(0, 40) } : {}),
+    ...(sched ? { schedule: sched } : {}),
     bundle, accepted: null
   };
   rec.assignments = capped([...rec.assignments, a], LIMITS.assignments);
@@ -105,6 +139,80 @@ export function acceptAssignment(rec, assignmentId, now = Date.now()) {
   return a;
 }
 
+/* ---------- goals: a PB to hit on one exercise, set by the trainer or the client ----------
+ * kind 'lift':   w (in `unit`) for r reps            "Bench 100 kg × 1"
+ *      'reps':   r reps in one set                   "15 pull-ups"
+ *      'hold':   sec seconds in one set              "Plank 3:00"
+ *      'cardio': km in one go, within min minutes    "5 km in 25 min" (min optional)
+ * Progress is read from the logged workouts on the device that shows it (frontend lib/goals.js);
+ * all this end keeps is the target itself. Who set it decides who may change it: the trainer any
+ * goal of her client's, a client only their own. */
+export const GOAL_KINDS = ['lift', 'reps', 'hold', 'cardio'];
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const bad = msg => Object.assign(new Error(msg), { status: 400, input: true });
+const within = (v, lo, hi) => { const n = +v; return Number.isFinite(n) && n >= lo && n <= hi ? n : null; };
+
+/** A goal as sent, checked and trimmed to what its kind needs; throws a 400 when it is not one. */
+export function cleanGoal(raw, by, now = Date.now()) {
+  const g = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  if (!GOAL_KINDS.includes(g.kind)) throw bad('pick what kind of goal it is');
+  const ex = str(g.ex).trim().slice(0, 40);
+  if (!ex) throw bad('pick an exercise');
+  const out = { id: str(g.id).slice(0, 20) || id(), by, kind: g.kind, ex, at: now };
+  const exName = str(g.exName).trim().slice(0, LIMITS.goalNameChars);
+  if (exName) out.exName = exName;
+  if (g.kind === 'lift') {
+    const w = within(g.w, 0.25, 2000), r = within(Math.round(+g.r || 1), 1, 100);
+    if (w == null || r == null) throw bad('give the weight to lift');
+    Object.assign(out, { w: Math.round(w * 100) / 100, r, unit: g.unit === 'lb' ? 'lb' : 'kg' });
+  } else if (g.kind === 'reps') {
+    const r = within(Math.round(+g.r), 1, 1000);
+    if (r == null) throw bad('give the number of reps');
+    out.r = r;
+  } else if (g.kind === 'hold') {
+    const sec = within(Math.round(+g.sec), 1, 36000);
+    if (sec == null) throw bad('give the time to hold');
+    out.sec = sec;
+  } else {
+    const km = within(g.km, 0.01, 1000);
+    if (km == null) throw bad('give the distance');
+    out.km = Math.round(km * 1000) / 1000;
+    if (g.min != null && g.min !== '') {
+      const min = within(g.min, 0.1, 6000);
+      if (min == null) throw bad('give the time in minutes');
+      out.min = Math.round(min * 100) / 100;
+    }
+  }
+  if (DAY.test(str(g.due))) out.due = g.due;
+  const note = str(g.note).trim().slice(0, LIMITS.goalNoteChars);
+  if (note) out.note = note;
+  return out;
+}
+
+/** Adds a goal, or replaces the one with its id. `who` is 'trainer' or 'client': a client may
+ *  only replace a goal of their own. Returns the goal, or 'forbidden'. */
+export function setGoal(rec, raw, who, now = Date.now()) {
+  const i = rec.goals.findIndex(x => x.id === str(raw?.id));
+  if (i >= 0 && who === 'client' && rec.goals[i].by !== 'client') return 'forbidden';
+  // A goal keeps who first set it, and when; editing it only changes the target.
+  const goal = cleanGoal({ ...raw, id: i >= 0 ? rec.goals[i].id : '' }, i >= 0 ? rec.goals[i].by : who, i >= 0 ? rec.goals[i].at : now);
+  if (i >= 0) rec.goals[i] = goal;
+  else {
+    if (rec.goals.length >= LIMITS.goals) throw bad('that is as many goals as one person can keep');
+    rec.goals.push(goal);
+  }
+  return goal;
+}
+
+/** 'ok', 'missing', or 'forbidden' (a client deleting the trainer's goal). */
+export function deleteGoal(rec, goalId, who) {
+  const g = rec.goals.find(x => x.id === goalId);
+  if (!g) return 'missing';
+  if (who === 'client' && g.by !== 'client') return 'forbidden';
+  rec.goals = rec.goals.filter(x => x !== g);
+  return 'ok';
+}
+
 /** Messages the other side wrote since `who` last looked. */
 export const unreadFor = (rec, who) =>
   rec.messages.filter(m => m.from !== who && m.at > (rec.seen[who] || 0)).length;
@@ -114,6 +222,7 @@ export function clientView(rec) {
   return {
     assignments: [...rec.assignments].reverse(),
     messages: rec.messages,
+    goals: rec.goals,
     unread: unreadFor(rec, 'client')
   };
 }
@@ -153,7 +262,7 @@ export function normalizePrograms(raw) {
 }
 
 /** Create or replace one program (by id); a new one goes to the top of the list. */
-export function saveProgram(lib, { id: pid, name, note, bundle }, owner, now = Date.now()) {
+export function saveProgram(lib, { id: pid, name, note, bundle, forClient }, owner, now = Date.now()) {
   if (!validBundle(bundle)) throw Object.assign(new Error('a program needs at least one day'), { status: 400, input: true });
   const key = str(pid).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || id();
   const had = lib.programs.find(p => p.id === key);
@@ -162,6 +271,9 @@ export function saveProgram(lib, { id: pid, name, note, bundle }, owner, now = D
     id: key, owner: had?.owner || owner,
     name: str(name).trim().slice(0, LIMITS.nameChars) || 'Untitled program',
     note: str(note).trim().slice(0, LIMITS.programNoteChars),
+    // Klora: the client it was started for from their page; theirs as a draft until it is set.
+    // Left out of a save, it keeps what it had.
+    ...(str(forClient === undefined ? had?.forClient : forClient) ? { forClient: str(forClient === undefined ? had.forClient : forClient).slice(0, 40) } : {}),
     bundle, created: had?.created || now, updated: now
   };
   lib.programs = had ? lib.programs.map(p => (p === had ? program : p)) : [program, ...lib.programs];
@@ -179,7 +291,93 @@ export function programSummary(p, assigned = 0) {
   return {
     id: p.id, name: p.name, note: p.note, created: p.created, updated: p.updated,
     days: p.bundle.routines.length, exercises: exerciseCount(p.bundle),
-    dayNames: p.bundle.routines.map(r => str(r.name).slice(0, LIMITS.nameChars)), assigned
+    dayNames: p.bundle.routines.map(r => str(r.name).slice(0, LIMITS.nameChars)), assigned,
+    // Klora: how many weeks its block runs (frontend lib/block-dates.js), and whose draft it is.
+    weeks: blockWeeksOf(p.bundle),
+    ...(p.forClient ? { forClient: p.forClient } : {})
+  };
+}
+
+const blockWeeksOf = bundle => {
+  const n = Math.round(+bundle.routines[0]?.blockWeeks);
+  return Number.isFinite(n) && n >= 1 ? Math.min(52, n) : null;
+}
+
+/* ---------- the trainer's own exercise videos ----------
+ * One link per exercise (built-in id or a custom one), for the whole instance: `videos.json`,
+ * `{ videos: { [exerciseId]: { url, at } } }`. A client's app shows it in place of the built-in
+ * demo. Only http(s) links are kept; YouTube, Vimeo, a Drive or Instagram link all qualify.
+ */
+export const VIDEO_LIMITS = { urlChars: 500, idChars: 60, videos: 2000 };
+
+export function normalizeVideos(raw) {
+  const v = raw && typeof raw === 'object' && raw.videos && typeof raw.videos === 'object' ? raw.videos : {};
+  const out = {};
+  for (const [k, e] of Object.entries(v)) if (e && typeof e.url === 'string' && videoUrl(e.url)) out[k] = { url: e.url, at: +e.at || 0 };
+  const h = raw && typeof raw === 'object' && raw.howto && typeof raw.howto === 'object' ? raw.howto : {};
+  const howto = {};
+  for (const [k, e] of Object.entries(h)) {
+    const steps = cleanSteps(e?.steps);
+    if (steps.length) howto[k] = { steps, at: +e.at || 0 };
+  }
+  return { videos: out, howto };
+}
+
+/* The trainer's own "How to" steps per exercise, kept in the same file as her video links and
+   shown everywhere in place of the catalogue's steps. */
+export const HOWTO_LIMITS = { steps: 20, stepChars: 400, entries: 2000 };
+const cleanSteps = raw => (Array.isArray(raw) ? raw : [])
+  .map(s => str(s).replace(/\s+/g, ' ').trim().slice(0, HOWTO_LIMITS.stepChars))
+  .filter(Boolean).slice(0, HOWTO_LIMITS.steps);
+
+/** Set (or with no steps, clear) one exercise's steps. Returns the steps, or null if cleared. */
+export function setHowto(lib, exerciseId, stepsIn, now = Date.now()) {
+  const key = str(exerciseId).trim().slice(0, VIDEO_LIMITS.idChars);
+  if (!key) throw Object.assign(new Error('which exercise?'), { status: 400, input: true });
+  lib.howto ||= {};
+  const steps = cleanSteps(stepsIn);
+  if (!steps.length) { delete lib.howto[key]; return null; }
+  if (!lib.howto[key] && Object.keys(lib.howto).length >= HOWTO_LIMITS.entries) throw Object.assign(new Error('too many exercises with your own steps'), { status: 400, input: true });
+  lib.howto[key] = { steps, at: now };
+  return steps;
+}
+
+/** `{ [exerciseId]: [step, ...] }` */
+export const howtoMap = lib => Object.fromEntries(Object.entries(lib.howto || {}).map(([k, e]) => [k, e.steps]));
+
+/** The link as stored, or null when it is not an http(s) address. */
+export function videoUrl(raw) {
+  const s = str(raw).trim();
+  if (!s || s.length > VIDEO_LIMITS.urlChars) return null;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+  } catch { return null; }
+}
+
+/** Set (or with an empty url, clear) one exercise's link. Returns the entry, or null if cleared. */
+export function setVideo(lib, exerciseId, urlIn, now = Date.now()) {
+  const key = str(exerciseId).trim().slice(0, VIDEO_LIMITS.idChars);
+  if (!key) throw Object.assign(new Error('which exercise?'), { status: 400, input: true });
+  if (!str(urlIn).trim()) { delete lib.videos[key]; return null; }
+  const url = videoUrl(urlIn);
+  if (!url) throw Object.assign(new Error('that is not a web link'), { status: 400, input: true });
+  if (!lib.videos[key] && Object.keys(lib.videos).length >= VIDEO_LIMITS.videos) throw Object.assign(new Error('too many videos'), { status: 400, input: true });
+  lib.videos[key] = { url, at: now };
+  return lib.videos[key];
+}
+
+/** What every signed-in device reads: `{ [exerciseId]: url }`. */
+export const videoMap = lib => Object.fromEntries(Object.entries(lib.videos).map(([k, e]) => [k, e.url]));
+
+export function createVideoStore(dataDir, write) {
+  const file = path.join(dataDir, 'videos.json');
+  return {
+    read() {
+      try { return normalizeVideos(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+      catch { return normalizeVideos(null); }
+    },
+    save(lib) { write(file, JSON.stringify(lib)); }
   };
 }
 

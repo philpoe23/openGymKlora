@@ -1,18 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { fmtDate, fmtDur, fmtVol, fmtNum } from '../lib/format.js'
+import { fmtDate, fmtDur, fmtVol, fmtNum, weekStartOf } from '../lib/format.js'
 import { workoutVolume, setsDone } from '../lib/history.js'
 import { EXIDX } from '../lib/exercises.js'
 import { exerciseNameFor } from '../lib/i18n-core.js'
 import { buildPlanBundle } from '../lib/plan-share.js'
 import { trainerApi, programApi, sortRoster, rosterTotals, standing, daysSince, pickRoutines, tierMap, dayRack } from '../lib/trainer.js'
 import { confirmSheet } from '../sheets.jsx'
-import { openSendProgram } from './Programs.jsx'
+import { useCheckins, useRealtimeEvent } from '../lib/use-realtime.js'
+import { ClientFormAnswers } from './Forms.jsx'
+import { openSendProgram, SchedulePicker, noSchedule, scheduleToSend, scheduleLine, isDraftFor } from './Programs.jsx'
+import GoalsCard from '../components/Goals.jsx'
 import Icon from '../components/Icon.jsx'
 import Intake from './TrainerIntake.jsx'
-import { Button, Segmented } from '../components/ui.jsx'
+import { Button, Segmented, BackButton } from '../components/ui.jsx'
 
 // Klora Fitness: the trainer's side. Admin-only (the route checks, and so does every
 // /api/trainer route). Like the operator dashboard it is English-only for now: it is her screen,
@@ -124,23 +127,26 @@ export default function Trainer() {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [filter, setFilter] = useState('all')
+  const [q, setQ] = useState('')
   const load = () => trainerApi.clients().then(d => { setData(d); setError(null) }).catch(e => setError(e.message))
   useEffect(() => { load() }, [])
+  useCheckins(load)
 
   const now = data?.now || Date.now()
   const roster = useMemo(() => sortRoster((data?.clients || []).filter(c => !c.disabled), now).map(c => ({ ...c, _s: standing(c, now) })), [data])
   const tiers = useMemo(() => tierMap(data?.clients || []), [data])
   const totals = rosterTotals(roster, now)
   const counts = { needs: totals.needsYou, quiet: roster.filter(FILTERS[1].test).length, week: totals.trainedThisWeek, all: totals.clients }
-  const shown = roster.filter(FILTERS.find(f => f.key === filter).test)
+  const needle = q.trim().toLowerCase()
+  const shown = roster.filter(FILTERS.find(f => f.key === filter).test).filter(c => !needle || (c.name || '').toLowerCase().includes(needle))
 
-  return <div className="narrow">
+  return <div className="narrow wide tr-roster">
     <div className="hdr">
       <div><h1>Clients</h1>
         <div className="sub">{data ? `${totals.clients} ${totals.clients === 1 ? 'client' : 'clients'} · ${totals.sessionsThisWeek} ${totals.sessionsThisWeek === 1 ? 'session' : 'sessions'} this week` : 'Loading your book…'}</div></div>
       <div className="hdr-actions">
         <button className="iconbtn" onClick={() => openInvite(!!data?.invite_only)} aria-label="Invite a client"><Icon name="plus" /></button>
-        <button className="iconbtn" onClick={() => nav('/admin')} aria-label="Instance settings"><Icon name="wrench" /></button>
+        <button className="iconbtn" onClick={() => nav('/admin', { state: { from: 'clients' } })} aria-label="Instance settings"><Icon name="wrench" /></button>
       </div>
     </div>
     <TrainerSwitch value="clients" />
@@ -162,6 +168,11 @@ export default function Trainer() {
           <span className="tr-num">{counts[f.key]}</span><span className="tr-lbl">{f.label}</span>
         </button>)}
       </div>
+      <label className="tr-search">
+        <Icon name="magnifier" />
+        <input type="search" placeholder="Search clients" aria-label="Search clients" value={q} onChange={e => setQ(e.target.value)} />
+        {q && <button type="button" className="iconbtn" onClick={() => setQ('')} aria-label="Clear the search"><Icon name="xmark" /></button>}
+      </label>
       <div className="tr-list">
         {shown.map(c => <button key={c.id} className={'tr-row rk' + (c._s === 'needs-you' ? ' needs' : '')} data-tier={tiers[c.id]} onClick={() => nav('/trainer/' + encodeURIComponent(c.id))}>
           <Avatar id={c.id} name={c.name} tier={tiers[c.id]} />
@@ -171,11 +182,10 @@ export default function Trainer() {
           </div>
           <div className="tr-row-e">
             <StandingBadge s={c._s} />
-            <DayRack days={c.days} now={now} label={`${c.week} ${c.week === 1 ? 'session' : 'sessions'} in the last 7 days`} />
           </div>
           {c.unread > 0 && <span className="tr-unread" aria-label={`${c.unread} unread`}>{c.unread}</span>}
         </button>)}
-        {!shown.length && <div className="tr-empty"><p style={{ margin: 0 }}>Nobody here right now.</p></div>}
+        {!shown.length && <div className="tr-empty"><p style={{ margin: '0 auto' }}>{needle ? `No client matches “${q.trim()}”.` : 'Nobody here right now.'}</p></div>}
       </div>
     </>}
     {data && <div style={{ display: 'flex', justifyContent: 'center', marginTop: 18 }}>
@@ -186,11 +196,17 @@ export default function Trainer() {
 
 /* ---------------------------------------------------------- one client -- */
 
-function Progress({ p, c, now }) {
+function Progress({ p, c, now, id, name, rec, reload }) {
   if (!p) return <div className="muted small">Loading…</div>
   const workouts = (p.workouts || []).filter(w => w && Array.isArray(w.entries))
   const bw = (p.bodyweight || []).slice(-1)[0]
+  const first = (name || '').split(' ')[0] || 'them'
   return <>
+    <GoalsCard goals={rec.goals || []} workouts={workouts} unit={p.unit || 'kg'}
+      who={g => (g.by === 'client' ? 'set by ' + first : 'set by you')}
+      empty={`No goals yet. Set ${first} a lift, rep or hold PB, or a run to aim for. Goals they set themselves show here too.`}
+      onSave={goal => trainerApi.setGoal(id, goal).then(reload)}
+      onDelete={goal => trainerApi.deleteGoal(id, goal.id).then(reload)} />
     <div className="card">
       <h2>Last 4 weeks</h2>
       <DayRack days={c.days} n={28} now={now} label={`${c.month} sessions in the last 4 weeks`} />
@@ -258,45 +274,68 @@ function Program({ id, name, rec, reload }) {
   const [own, setOwn] = useState(false)
   const [picked, setPicked] = useState([])
   const [note, setNote] = useState('')
+  const [sched, setSched] = useState(() => noSchedule([]))
+  const ws = weekStartOf(S)
   useEffect(() => { programApi.list().then(d => setPrograms(d.programs)).catch(() => setPrograms([])) }, [])
   const toggle = rid => setPicked(p => p.includes(rid) ? p.filter(x => x !== rid) : [...p, rid])
+  // From her page a program goes to this client alone: no "who to send it to" (Programs.jsx).
+  // Setting a draft of theirs makes it a program like any other.
   const sendProgram = p => programApi.get(p.id)
-    .then(d => openSendProgram({ id: p.id, name: d.program.name, note: d.program.note }, d.program.bundle, id, reload))
+    .then(d => openSendProgram({ id: p.id, name: d.program.name, note: d.program.note }, d.program.bundle, { id, name }, () => {
+      if (d.program.forClient === id) programApi.save({ ...d.program, forClient: '' }).catch(() => {})
+      reload()
+      programApi.list().then(x => setPrograms(x.programs)).catch(() => {})
+    }))
     .catch(e => toast(e.message))
+  const pickedRoutines = mine.filter(r => picked.includes(r.id))
+  const ownSchedule = scheduleToSend(sched, pickedRoutines)
   const sendOwn = () => {
+    if (ownSchedule === false) { toast('Pick a weekday for at least one routine, or choose another option'); return }
     const bundle = pickRoutines(buildPlanBundle(S, ''), picked)
     const title = bundle.routines.length === 1 ? bundle.routines[0].name : `${bundle.routines.length} routines`
-    trainerApi.assign(id, { name: title, note, bundle })
-      .then(() => { toast('Sent. They’ll see it on their Coach tab'); setPicked([]); setNote(''); reload() })
+    trainerApi.assign(id, { name: title, note, bundle, schedule: ownSchedule })
+      .then(() => { toast('Program set. It’s in their app now'); setPicked([]); setNote(''); setSched(noSchedule([])); reload() })
       .catch(e => toast(e.message))
   }
   const withdraw = a => confirmSheet({
-    title: `Take back “${a.name}”?`, message: 'They haven’t added it yet. It disappears from their Coach tab.',
-    confirmText: 'Take back', danger: true,
-    onConfirm: () => trainerApi.withdraw(id, a.id).then(() => { toast('Taken back'); reload() }).catch(e => toast(e.message))
+    title: `Undo “${a.name}”?`, message: 'Their app hasn’t picked it up yet, so it won’t reach their plan.',
+    confirmText: 'Undo', danger: true,
+    onConfirm: () => trainerApi.withdraw(id, a.id).then(() => { toast('Undone'); reload() }).catch(e => toast(e.message))
   })
   const given = new Set(rec.assignments.map(a => a.programId).filter(Boolean))
+  // A program built from here is for this client: setting it goes straight to them.
+  const newFor = '/trainer/program/new?for=' + encodeURIComponent(id)
+  // Programs started from this page and not set for them yet: their drafts, kept apart and first.
+  const drafts = (programs || []).filter(p => isDraftFor(p, id) && !given.has(p.id))
+  const library = (programs || []).filter(p => !drafts.includes(p))
+  const programRow = (p, draft) => <div key={p.id} className="pg-row">
+    <div className="pg-row-m">
+      <div className="kl-assign-t">{p.name}{draft && <span className="pg-draft">Draft</span>}</div>
+      <div className="kl-assign-s">{p.days} {p.days === 1 ? 'day' : 'days'}{p.weeks ? ` · ${p.weeks} ${p.weeks === 1 ? 'week' : 'weeks'}` : ''} · {p.exercises} exercises{given.has(p.id) ? ' · set before' : ''}</div>
+    </div>
+    {draft && <Button size="sm" icon="pencil" onClick={() => nav('/trainer/program/' + encodeURIComponent(p.id) + '?for=' + encodeURIComponent(id))}>Edit</Button>}
+    <Button size="sm" variant="primary" icon="check" disabled={!p.exercises} onClick={() => sendProgram(p)}>Set program</Button>
+  </div>
   return <>
+    {drafts.length > 0 && <div className="card pg-drafts">
+      <h2 style={{ margin: '0 0 4px' }}>Drafts for {name ? name.split(' ')[0] : 'them'}</h2>
+      <div className="muted small" style={{ marginBottom: 10 }}>Only you can see these. Set one when it’s ready and it goes into their plan.</div>
+      {drafts.map(p => programRow(p, true))}
+    </div>}
     <div className="card">
       <div className="row between" style={{ marginBottom: 10 }}>
-        <h2 style={{ margin: 0 }}>Send a program</h2>
-        <Button size="sm" variant="tinted" icon="plus" onClick={() => nav('/trainer/program/new')}>New</Button>
+        <h2 style={{ margin: 0 }}>Set {name ? name.split(' ')[0] + '’s' : 'their'} program</h2>
+        <Button size="sm" variant="tinted" icon="plus" onClick={() => nav(newFor)}>New draft</Button>
       </div>
       {!programs ? <div className="muted small">Loading your programs…</div>
-        : programs.length ? programs.map(p => <div key={p.id} className="pg-row">
-          <div className="pg-row-m">
-            <div className="kl-assign-t">{p.name}</div>
-            <div className="kl-assign-s">{p.days} {p.days === 1 ? 'day' : 'days'} · {p.exercises} exercises{given.has(p.id) ? ' · sent before' : ''}</div>
-          </div>
-          <Button size="sm" variant="primary" icon="share" disabled={!p.exercises} onClick={() => sendProgram(p)}>Send</Button>
-        </div>)
+        : library.length ? library.map(p => programRow(p, false))
         : <div className="muted small" style={{ lineHeight: 1.45 }}>
-          Build a program once (days, exercises, sets and weights) and send it to {name || 'this client'} and anyone else.
-          <div style={{ height: 10 }} /><Button icon="plus" onClick={() => nav('/trainer/program/new')}>Build a program</Button></div>}
+          Build a program once (days, exercises, sets and weights) and set it for {name || 'this client'} and anyone else.
+          <div style={{ height: 10 }} /><Button icon="plus" onClick={() => nav(newFor)}>Build a program</Button></div>}
     </div>
     {!!mine.length && <div className="card">
       <button className="row between pg-own-t" onClick={() => setOwn(v => !v)} aria-expanded={own}>
-        <h2 style={{ margin: 0 }}>Or send from your own plan</h2><Icon name={own ? 'chevronUp' : 'chevronDown'} />
+        <h2 style={{ margin: 0 }}>Or set routines from your own plan</h2><Icon name={own ? 'chevronUp' : 'chevronDown'} />
       </button>
       {own && <div style={{ marginTop: 12 }}>
         {mine.map(r => <button key={r.id} className={'kl-pick' + (picked.includes(r.id) ? ' on' : '')} onClick={() => toggle(r.id)} aria-pressed={picked.includes(r.id)}>
@@ -304,22 +343,26 @@ function Program({ id, name, rec, reload }) {
           <span style={{ flex: 1, minWidth: 0 }}><span style={{ display: 'block', fontWeight: 600 }}>{r.name}</span>
             <span className="small muted">{r.ex.length} exercises</span></span>
         </button>)}
+        {!!pickedRoutines.length && <SchedulePicker routines={pickedRoutines} value={sched} onChange={setSched} />}
         <div style={{ height: 12 }} />
-        <textarea className="input" rows={2} maxLength={500} placeholder="A note for them: days, cues, how heavy to start" value={note} onChange={e => setNote(e.target.value)} />
+        <textarea className="input" rows={2} maxLength={500} placeholder="A note for them: cues, how heavy to start" value={note} onChange={e => setNote(e.target.value)} />
         <div style={{ height: 12 }} />
-        <Button variant="primary" icon="share" disabled={!picked.length} onClick={sendOwn}>{picked.length > 1 ? `Send ${picked.length} routines` : 'Send routine'}</Button>
+        <Button variant="primary" icon="share" disabled={!picked.length || ownSchedule === false} onClick={sendOwn}>{picked.length > 1 ? `Set ${picked.length} routines` : 'Set routine'}</Button>
       </div>}
     </div>}
-    <h4 className="sec">Sent</h4>
-    {rec.assignments.length ? rec.assignments.map(a => <div key={a.id} className="kl-assign">
+    <h4 className="sec">Program history</h4>
+    {rec.assignments.length ? rec.assignments.map((a, i) => <div key={a.id} className="kl-assign">
       <div className="kl-assign-m">
         <div className="kl-assign-t">{a.name}</div>
-        <div className="kl-assign-s">{a.routines > 1 ? `${a.routines} days · ` : ''}{a.exercises} exercises · sent {fmtDate(new Date(a.at).toISOString().slice(0, 10), true)}{a.note ? ' · ' + a.note : ''}</div>
+        <div className="kl-assign-s">{a.routines > 1 ? `${a.routines} days · ` : ''}{a.exercises} exercises · set {fmtDate(new Date(a.at).toISOString().slice(0, 10), true)}{a.note ? ' · ' + a.note : ''}</div>
+        {a.schedule && <div className="kl-assign-s"><Icon name="calendar" style={{ fontSize: 12, marginInlineEnd: 4, verticalAlign: '-1px' }} />
+          {a.schedule.mode === 'perWeek' ? scheduleLine(a.schedule) + ', client picks the days' : 'On ' + scheduleLine(a.schedule, {}, ws)}</div>}
       </div>
-      {a.accepted ? <span className="kl-badge rk rk-mint"><Icon name="check" />Added</span>
-        : <><span className="kl-badge rk rk-butter">Waiting</span>
-          <button className="iconbtn" onClick={() => withdraw(a)} aria-label="Take back"><Icon name="undo" /></button></>}
-    </div>) : <div className="muted small" style={{ padding: '0 4px' }}>Nothing sent yet.</div>}
+      {i === rec.assignments.length - 1 && <span className="kl-badge rk rk-rose">Current</span>}
+      {a.accepted ? <span className="kl-badge rk rk-mint" title="In their app"><Icon name="check" />In their plan</span>
+        : <><span className="kl-badge rk rk-butter" title="It lands the next time their app opens">Syncing</span>
+          <button className="iconbtn" onClick={() => withdraw(a)} aria-label="Undo"><Icon name="undo" /></button></>}
+    </div>) : <div className="muted small" style={{ padding: '0 4px' }}>No program set yet.</div>}
   </>
 }
 
@@ -345,12 +388,20 @@ export function TrainerClient() {
   const { id } = useParams()
   const nav = useNavigate()
   const toast = useUI(s => s.toast)
-  const [tab, setTab] = useState('progress')
+  const { state } = useLocation()
+  const [tab, setTab] = useState(state?.tab || 'progress')
   const [rec, setRec] = useState(null)
   const [p, setP] = useState(null)
   const [row, setRow] = useState(null)
   const [tier, setTier] = useState(undefined)
   const reload = () => trainerApi.client(id).then(setRec).catch(e => toast(e.message))
+  // A check-in from this client lands in the open thread at once; the roster row (unread) too.
+  useCheckins(() => {
+    reload()
+    trainerApi.clients().then(d => setRow(d.clients.find(c => c.id === id) || null)).catch(() => {})
+  }, d => !d || d.client === id)
+  // A goal the client sets or changes on their phone shows here at once.
+  useRealtimeEvent('goal', d => { if (d?.client === id) reload() })
   useEffect(() => {
     reload()
     trainerApi.progress(id).then(setP).catch(e => toast(e.message))
@@ -361,10 +412,8 @@ export function TrainerClient() {
   const name = rec?.name || p?.user?.name || ''
   const unread = c.unread || 0
 
-  return <div className="narrow">
-    <div className="hdr" style={{ marginBottom: 6 }}>
-      <button className="iconbtn" onClick={() => nav('/trainer')} aria-label="Back to clients"><Icon name="chevronLeft" /></button>
-    </div>
+  return <div className="narrow wide tr-client">
+    <BackButton label="Clients" onClick={() => nav('/trainer')} />
     <div className="tr-head">
       <Avatar id={id} name={name} tier={tier} lg />
       <div style={{ minWidth: 0 }}>
@@ -380,13 +429,15 @@ export function TrainerClient() {
       { value: 'intake', label: rec?.intake?.assessment?.seekGuidance ? 'Forms ⚠' : 'Forms' },
       { value: 'notes', label: 'Notes' }
     ]} />
+    <div className={'tr-pane tr-pane-' + tab}>
     {!rec ? <div className="muted small">Loading…</div>
-      : tab === 'progress' ? <Progress p={p} c={c} now={now} />
+      : tab === 'progress' ? <Progress p={p} c={c} now={now} id={id} name={name} rec={rec} reload={reload} />
       : tab === 'checkins' ? <div className="card"><Thread messages={rec.messages} mine="trainer" placeholder={`Reply to ${name}`}
           quick={['Great session!', 'How did that feel?', 'Let’s go heavier next time', 'Rest up today']}
           onSend={text => trainerApi.message(id, text).then(reload).catch(e => toast(e.message))} /></div>
       : tab === 'program' ? <Program id={id} name={name} rec={rec} reload={reload} />
-      : tab === 'intake' ? <Intake intake={rec.intake} name={name} />
+      : tab === 'intake' ? <><Intake intake={rec.intake} name={name} /><ClientFormAnswers responses={rec.forms} name={name} /></>
       : <Notes id={id} rec={rec} reload={reload} />}
+    </div>
   </div>
 }

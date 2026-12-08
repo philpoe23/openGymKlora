@@ -250,3 +250,14 @@ test('queue: a strict pass (the app\'s "Start new pass") ignores a same-named wo
   const after = { ...strict, workouts: [early, { ...early, start: 2000 }] };
   assert.equal(effectiveRoutineId(after, '2026-09-07'), 'r2');
 });
+
+// Klora: a block's day reminds only while the block runs (frontend lib/block-dates.js).
+test('a draft block, one not started yet and one that is over leave the weekday to the next', () => {
+  // 2026-12-07 is a Monday.
+  const S = run => ({ ...base, routines: [{ id: 'b', blockId: 'x', ...run }, { id: 'r1' }], week: { 1: ['b', 'r1'] } });
+  assert.equal(effectiveRoutineId(S({ blockDraft: true }), '2026-12-07'), 'r1');
+  assert.equal(effectiveRoutineId(S({ blockStart: '2026-12-14', blockWeeks: 2 }), '2026-12-07'), 'r1');
+  assert.equal(effectiveRoutineId(S({ blockStart: '2026-12-14', blockWeeks: 2 }), '2026-12-21'), 'b');
+  assert.equal(effectiveRoutineId(S({ blockStart: '2026-12-14', blockWeeks: 2 }), '2026-12-28'), 'r1');
+  assert.equal(effectiveRoutineId(S({}), '2026-12-07'), 'b');
+});

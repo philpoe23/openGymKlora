@@ -24,9 +24,10 @@ import 'workout/start_flow.dart';
 /// Opens the workout screen; resolves when the person comes back from it.
 typedef StartWorkout = Future<void> Function(BuildContext context);
 
-/// Adds a coach's plan bundle to the person's plan (plan-share parsePlan + mergePlan); resolves
-/// to the number of routines added.
-typedef AddPlan = Future<int> Function(JMap bundle);
+/// Puts a coach's plan bundle into the person's plan (plan-share parsePlan + mergePlan); resolves
+/// to the number of routines added. A [week] (weekday '0'..'6' → the bundle's routine ids)
+/// replaces the person's week schedule (engine/training_week.dart); null leaves it alone.
+typedef AddPlan = Future<int> Function(JMap bundle, {Map<String, List<String>>? week});
 
 /// The default [StartWorkout]: pushes [WorkoutScreen].
 Future<void> openWorkoutScreen(BuildContext context) => Navigator.of(context).push(
@@ -71,7 +72,8 @@ class Shell extends StatefulWidget {
   /// Called by the Start/Resume pill. Defaults to [openWorkoutScreen].
   final StartWorkout? onStartWorkout;
 
-  /// "Add to my plan" on the Coach tab. Without one the button says it is coming soon.
+  /// Puts the programs the trainer sets into the plan (the Coach tab applies them as they come).
+  /// Without one they are shown, not applied.
   final AddPlan? addPlan;
 
   /// The Coach tab's badge; the shell makes its own when none is given.

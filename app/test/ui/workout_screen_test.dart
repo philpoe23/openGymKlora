@@ -123,6 +123,38 @@ void main() {
       await done(tester);
     });
 
+    testWidgets('a routine’s warm-up exercise opens first, all warm-up sets, under its Warm-up pill', (tester) async {
+      phone(tester);
+      final store = await makeStore(UiServer());
+      addTearDown(store.dispose);
+      store.update((s) => s['routines'] = [
+        {
+          'id': 'r1',
+          'name': 'Push A',
+          'ex': [
+            {'id': '0289', 'sets': 2, 'reps': 12, 'weight': 10, 'wu': true, 'warmupSets': 2},
+            {'id': '0025', 'sets': 3, 'reps': 5, 'weight': 60},
+          ],
+        },
+      ]);
+      await tester.pumpWidget(wrap(store, const Shell()));
+      await tester.pump();
+
+      unawaited(startWorkout(tester.element(find.byType(HomeScreen)), routineIds: ['r1']));
+      await tester.pumpAndSettle();
+
+      final e = asMap((active(store)['entries'] as List)[0]);
+      expect(e['wu'], isTrue);
+      expect(e['noProg'], isTrue);
+      expect(sets(store, 0).map((x) => x['phase']), ['warmup', 'warmup']);
+      expect(find.byKey(const ValueKey('wu-tag')), findsOneWidget);
+      expect(find.text('Warm-up'), findsWidgets);
+
+      await tester.tap(find.byKey(const ValueKey('workout-close')));
+      await tester.pumpAndSettle();
+      await done(tester);
+    });
+
     testWidgets('the Start pill with nothing planned today offers the routines or freestyle', (tester) async {
       phone(tester);
       final store = await makeStore(UiServer());
@@ -299,7 +331,9 @@ void main() {
       await tester.pumpWidget(wrap(store, const WorkoutScreen(), mode: ThemeMode.dark));
       await tester.pumpAndSettle();
       expect(find.text('Superset 1 of 1'), findsOneWidget);
-      expect(find.text('Superset · do these back-to-back, rest when done'), findsOneWidget);
+      expect(find.text('Superset A'), findsOneWidget);
+      expect(find.text('Do these back-to-back, rest when done'), findsOneWidget);
+      expect(find.byKey(const ValueKey('superset-bar-0')), findsOneWidget);
       // Ticking the first member moves on to the second, with no rest until the round is done.
       await tester.tap(find.byKey(const ValueKey('tick-0-0')));
       await tester.pumpAndSettle();

@@ -99,6 +99,44 @@ export function weightedEstimate(w, effectiveReps) {
   return total / wsum
 }
 
+// ── The working, for people ─────────────────────────────────────────────────────
+// Each formula written out with the numbers put in, so the estimate can be checked by hand.
+const r1 = x => Math.round(x * 10) / 10
+const FORMULA_TEXT = {
+  epley:    (w, r) => `${w} × (1 + ${r} ÷ 30)`,
+  brzycki:  (w, r) => `${w} × 36 ÷ (37 − ${r})`,
+  lombardi: (w, r) => `${w} × ${r}^0.1`,
+  oconner:  (w, r) => `${w} × (1 + ${r} ÷ 40)`,
+  mayhew:   (w, r) => `100 × ${w} ÷ (52.2 + 41.9 × e^(−0.055 × ${r}))`,
+  wathan:   (w, r) => `100 × ${w} ÷ (48.8 + 53.8 × e^(−0.075 × ${r}))`,
+  lander:   (w, r) => `100 × ${w} ÷ (101.3 − 2.67123 × ${r})`,
+}
+
+/**
+ * How estimate1RM got its answer: `{ kind: 'measured' | 'formula' | 'blend', steps, result }`,
+ * or null when it gives none. A step is `{ name, expr, value, share? }`; `share` is a formula's
+ * part of the blend, in percent.
+ */
+export function estimateWorkings(w, r, formula = DEFAULT_FORMULA) {
+  const result = estimate1RM(w, r, formula)
+  if (result === null) return null
+  const weight = Number(w), reps = Number(r)
+  if (reps === 1) return { kind: 'measured', steps: [], result }
+  if (formula !== 'weighted') {
+    const f = FORMULAS[formula] ? formula : DEFAULT_FORMULA
+    const rr = Math.round(reps)
+    return { kind: 'formula', steps: [{ name: FORMULA_NAMES[f], expr: FORMULA_TEXT[f](weight, rr), value: r1(FORMULAS[f](weight, rr)) }], result }
+  }
+  const parts = Object.keys(FORMULAS).map(name => ({ name: FORMULA_NAMES[name], expr: FORMULA_TEXT[name](weight, reps), value: FORMULAS[name](weight, reps), wt: WEIGHTS[name].a * WEIGHTS[name].v(reps) }))
+  const idx = Math.min(Math.max(Math.round(reps) - 1, 0), RIR_PCT.length - 1)
+  parts.push({ name: 'RIR table', expr: `100 × ${weight} ÷ ${RIR_PCT[idx]}`, value: rirEstimate(weight, reps), wt: WEIGHTS.rir.a * WEIGHTS.rir.v(reps) })
+  const sum = parts.reduce((a, p) => a + p.wt, 0)
+  return {
+    kind: 'blend', result,
+    steps: parts.map(p => ({ name: p.name, expr: p.expr, value: r1(p.value), share: Math.round(p.wt / sum * 1000) / 10 }))
+  }
+}
+
 // ── Public API ───────────────────────────────────────────────────────────────────
 
 // Estimate a 1RM from one set. Returns null for anything it cannot honestly answer:

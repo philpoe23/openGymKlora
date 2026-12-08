@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t, tn } from '../lib/i18n.js'
-import { fmtDate, exCount } from '../lib/format.js'
+import { fmtDate, exCount, weekStartOf, weekOrder, DAYS, DAYN } from '../lib/format.js'
+import { weekFromChosenDays, weekRows } from '../lib/schedule.js'
+import ProgramPreview from '../components/ProgramPreview.jsx'
 import { parsePlan, mergePlan } from '../lib/plan-share.js'
 import { clientApi } from '../lib/trainer.js'
+import { useCheckins } from '../lib/use-realtime.js'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { Avatar, Thread } from './Trainer.jsx'
@@ -19,18 +22,27 @@ export default function Coaching() {
   const toast = useUI(s => s.toast)
   const update = useStore(s => s.update)
   const unit = useStore(s => s.S.unit) || 'kg'
+  const ws = useStore(s => weekStartOf(s.S))
   const [d, setD] = useState(null)
   const [error, setError] = useState(null)
   const load = (read = false) => clientApi.training(read).then(v => { setD(v); setError(null) }).catch(e => setError(e.message))
   useEffect(() => { load(true) }, [])
+  useCheckins(() => load(true))
 
-  const add = async a => {
+  // The trainer's schedule, when she sent one (lib/schedule.js): pinned days replace the week as
+  // they come; a number of days a week asks which weekdays first, then puts the program days on
+  // them in order. Without one the week is left alone.
+  const add = async (a, days) => {
     let bundle
     try { bundle = parsePlan(a.bundle, unit) }
     catch (e) { toast(t('Couldn’t read that plan: {0}', e.message)); return }
-    update(s => mergePlan(s, bundle))
+    const mode = a.schedule?.mode
+    if (mode === 'perWeek' && !days) { openPickDays(a, bundle, ws, chosen => add(a, chosen)); return }
+    if (mode === 'perWeek') bundle = { ...bundle, week: weekFromChosenDays(bundle.routines.map(r => r.id), days, ws) }
+    const withWeek = (mode === 'days' || mode === 'perWeek') && Object.keys(bundle.week || {}).length > 0
+    update(s => mergePlan(s, bundle, { schedule: withWeek }))
     try { await clientApi.accept(a.id) } catch { /* added locally either way; marked next time */ }
-    toast(tn('Added {0} routine to your plan', 'Added {0} routines to your plan', bundle.routineCount))
+    toast(withWeek ? t('Added to your plan, and your week is set') : tn('Added {0} routine to your plan', 'Added {0} routines to your plan', bundle.routineCount))
     load()
   }
 
@@ -66,8 +78,10 @@ export default function Coaching() {
         <span className="kl-badge hot"><Icon name="sparkles" />{t('New')}</span>
       </div>
       {a.note && <div className="pt-note">{a.note}</div>}
-      {!a.note && <div style={{ height: 12 }} />}
-      <Button variant="primary" icon="plus" onClick={() => add(a)}>{t('Add to my plan')}</Button>
+      <AssignmentSchedule a={a} ws={ws} />
+      <Preview a={a} unit={unit} />
+      <div style={{ height: 12 }} />
+      <Button variant="primary" icon="plus" onClick={() => add(a)}>{a.schedule?.mode === 'perWeek' ? t('Choose my days') : t('Add to my plan')}</Button>
     </div>)}
 
     {coach && <>
@@ -91,3 +105,56 @@ export default function Coaching() {
     </>}
   </div>
 }
+
+/* ------------------------------------------------------------- schedule -- */
+
+// What the trainer set for the week, in a line above the button.
+function AssignmentSchedule({ a, ws }) {
+  const sc = a.schedule
+  const names = useMemo(() => Object.fromEntries((a.bundle?.routines || []).map(r => [r.id, r.name])), [a])
+  if (!sc) return null
+  if (sc.mode === 'perWeek') return <div className="pt-sched"><Icon name="calendar" />
+    <span>{tn('{0} day a week', '{0} days a week', sc.days)} · {t('You choose which days.')}</span></div>
+  const rows = weekRows(sc.week, ws)
+  if (!rows.length) return null
+  return <div className="pt-sched"><Icon name="calendar" /><span>
+    {rows.map(r => t(DAYS[r.day]) + ': ' + r.ids.map(id => names[id] || '').filter(Boolean).join(' + ')).join(' · ')}
+    <span className="dim"> · {t('Adding it replaces your current week.')}</span></span></div>
+}
+
+// The days of a program, tucked away until asked for.
+function Preview({ a, unit }) {
+  const [open, setOpen] = useState(false)
+  const bundle = useMemo(() => { try { return open ? parsePlan(a.bundle, unit) : null } catch { return null } }, [a, unit, open])
+  return <div className="pt-preview">
+    <button type="button" className="pt-preview-t" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+      <Icon name={open ? 'chevronUp' : 'chevronDown'} />{open ? t('Hide exercises') : t('See exercises')}</button>
+    {open && bundle && <ProgramPreview bundle={bundle} unit={unit} />}
+  </div>
+}
+
+// "Days per week": the client picks that many weekdays; the program days go onto them in order.
+function PickDays({ close, a, bundle, ws, onPick }) {
+  const need = a.schedule.days
+  const [days, setDays] = useState([])
+  const order = weekOrder(ws)
+  const flip = d => setDays(v => v.includes(d) ? v.filter(x => x !== d) : v.length >= need ? v : [...v, d])
+  const week = weekFromChosenDays(bundle.routines.map(r => r.id), days, ws)
+  const names = Object.fromEntries(bundle.routines.map(r => [r.id, r.name]))
+  return <>
+    <h3>{t('Choose your training days')}</h3>
+    <div className="muted small" style={{ marginBottom: 14, lineHeight: 1.45 }}>
+      {t('Your coach planned {0}. Pick the days that suit you.', tn('{0} day a week', '{0} days a week', need))}</div>
+    <div className="sc-week rk" role="group" aria-label={t('Training days')}>
+      {order.map(d => <button key={d} type="button" className={days.includes(d) ? 'on' : ''} aria-pressed={days.includes(d)} aria-label={t(DAYN[d])}
+        disabled={!days.includes(d) && days.length >= need} onClick={() => flip(d)}>{t(DAYS[d])}</button>)}
+    </div>
+    <div className="sc-sum" style={{ marginTop: 10 }}>{days.length < need
+      ? t('{0} of {1} picked', days.length, need)
+      : weekRows(week, ws).map(r => t(DAYS[r.day]) + ': ' + r.ids.map(id => names[id]).join(' + ')).join(' · ')}</div>
+    <div style={{ height: 14 }} />
+    <Button variant="primary" icon="plus" disabled={days.length !== need} onClick={() => { close(); onPick(days) }}>{t('Add to my plan')}</Button>
+  </>
+}
+const openPickDays = (a, bundle, ws, onPick) =>
+  useUI.getState().openSheet(close => <PickDays close={close} a={a} bundle={bundle} ws={ws} onPick={onPick} />)

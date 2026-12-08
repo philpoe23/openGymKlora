@@ -151,3 +151,44 @@ test('the client sends the onboarding forms; the trainer reads them with the APS
   r = await call(CLIENT, 'GET', '/api/client/training');
   assert.equal(r.body.intake, undefined, 'the coaching view does not carry it');
 });
+
+test('goals: the trainer sets one, the client sets their own and cannot touch hers', async t => {
+  const { call } = await startServer(t);
+  let r = await call(PT, 'POST', '/api/trainer/client/goal', { id: CLIENT, goal: { kind: 'lift', ex: '0025', w: 80, r: 1, unit: 'kg' } });
+  assert.equal(r.status, 200);
+  const hers = r.body.goal;
+  r = await call(CLIENT, 'POST', '/api/client/goal', { goal: { kind: 'cardio', ex: 'run', km: 5, min: 30 } });
+  assert.equal(r.status, 200);
+  const mine = r.body.goal;
+  assert.equal(mine.by, 'client');
+  r = await call(CLIENT, 'GET', '/api/client/training');
+  assert.deepEqual(r.body.goals.map(g => g.by), ['trainer', 'client']);
+  assert.equal((await call(CLIENT, 'POST', '/api/client/goal', { goal: { ...hers, w: 40 } })).status, 403);
+  assert.equal((await call(CLIENT, 'POST', '/api/client/goal/delete', { goalId: hers.id })).status, 403);
+  assert.equal((await call(CLIENT, 'POST', '/api/client/goal', { goal: { kind: 'lift', ex: '' } })).status, 400);
+  r = await call(PT, 'GET', `/api/trainer/client?id=${CLIENT}`);
+  assert.equal(r.body.goals.length, 2);
+  assert.equal((await call(PT, 'POST', '/api/trainer/client/goal/delete', { id: CLIENT, goalId: mine.id })).status, 200);
+  assert.equal((await call(CLIENT, 'POST', '/api/client/goal/delete', { goalId: mine.id })).status, 404);
+  assert.equal((await call(CLIENT, 'POST', '/api/trainer/client/goal', { id: CLIENT, goal: { kind: 'reps', ex: 'a', r: 5 } })).status, 403);
+});
+
+test('forms: the trainer builds and publishes one, the client answers it, she reads every answer', async t => {
+  const { call } = await startServer(t);
+  let r = await call(PT, 'POST', '/api/trainer/form/save', { form: { title: 'Check-in', fields: [{ id: 'sleep', type: 'scale', label: 'Sleep', required: true }] } });
+  assert.equal(r.status, 200);
+  const form = r.body.form;
+  // A draft is not offered to clients, nor can it be answered.
+  assert.deepEqual((await call(CLIENT, 'GET', '/api/client/forms')).body.forms, []);
+  assert.equal((await call(CLIENT, 'POST', '/api/client/form/submit', { formId: form.id, answers: { sleep: 5 } })).status, 404);
+  await call(PT, 'POST', '/api/trainer/form/save', { form: { ...form, published: true } });
+  assert.equal((await call(CLIENT, 'GET', '/api/client/forms')).body.forms.length, 1);
+  assert.equal((await call(CLIENT, 'POST', '/api/client/form/submit', { formId: form.id, answers: {} })).status, 400);
+  assert.equal((await call(CLIENT, 'POST', '/api/client/form/submit', { formId: form.id, answers: { sleep: 8 } })).status, 200);
+  r = await call(PT, 'GET', '/api/trainer/form/responses?id=' + form.id);
+  assert.deepEqual(r.body.responses.map(x => [x.client.id, x.answers.sleep]), [[CLIENT, 8]]);
+  assert.equal((await call(PT, 'GET', '/api/trainer/forms')).body.forms[0].responses, 1);
+  assert.equal((await call(PT, 'GET', '/api/trainer/client?id=' + CLIENT)).body.forms.length, 1);
+  assert.equal((await call(CLIENT, 'POST', '/api/trainer/form/save', { form: { title: 'x' } })).status, 403);
+  assert.equal((await call(PT, 'POST', '/api/trainer/form/delete', { id: form.id })).status, 200);
+});

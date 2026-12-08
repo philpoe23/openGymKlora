@@ -100,8 +100,9 @@ describe('the tab icons and labels', () => {
   it('gives the trainer her clients, and a guest the exercise library', () => {
     act(() => { useStore.setState({ user: { id: 1, name: 'Klora', admin: true } }) })
     act(() => { root.render(<TabBar onStart={() => {}} />) })
-    expect(icon(tabs()[4])).toBe('person')
-    expect(label(tabs()[4])).toBe('Clients')
+    // Staff have no Start plate, and the Plan tab is hers: "My plan".
+    expect(tabs().map(label)).toEqual(['Home', 'My plan', 'Stats', 'Clients'])
+    expect(icon(tabs()[3])).toBe('person')
     act(() => { useStore.setState({ user: null }); localStorage.setItem('gym_guest', '1') })
     act(() => { root.render(<TabBar onStart={() => {}} />) })
     try { expect(label(tabs()[4])).toBe('Exercises') } finally { localStorage.removeItem('gym_guest') }

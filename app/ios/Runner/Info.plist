@@ -24,6 +24,25 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<!-- Google sign-in ("Continue with Google"), see docs/GOOGLE_SIGN_IN.md.
+	     GIDClientID: the iOS OAuth client id from the Google Cloud console, the same value as
+	     kGoogleIosClientId in lib/config.dart. Replace the placeholder below. -->
+	<key>GIDClientID</key>
+	<string>YOUR_IOS_CLIENT_ID.apps.googleusercontent.com</string>
+	<!-- Google hands the signed-in account back to the app through this URL scheme: the iOS client
+	     id written backwards ("iOS URL scheme" on the client's page in the Google Cloud console),
+	     e.g. com.googleusercontent.apps.1234567890-abc123. Replace the placeholder below. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.YOUR_IOS_CLIENT_ID</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

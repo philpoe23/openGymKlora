@@ -36,6 +36,11 @@ import { stampPut } from './sync-stamps.js';
 import { atomicWrite as durableWrite } from './durable.js';
 import * as training from './training.js';
 import * as intake from './intake.js';
+import * as bookings from './bookings.js';
+import * as forms from './forms.js';
+import { createHub } from './realtime.js';
+import { createKeyStore, verifyIdToken, GoogleTokenError } from './google.js';
+import { mailConfig, sendMail } from './mail.js';
 import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
 
 const PORT = +(process.env.PORT || 3000);
@@ -48,6 +53,20 @@ const RP_NAME = process.env.RP_NAME || 'openGym';
 // self-hosted instance stays open.
 const ADMIN_UIDS = (process.env.ADMIN_UIDS || '').split(',').map(s => s.trim()).filter(Boolean);
 const INVITE_ONLY = /^(1|true|yes|on)$/i.test(process.env.INVITE_ONLY || '');
+// Klora: the web app is for staff, the phone app for clients. With STAFF_ONLY_WEB on, a browser
+// session (the cookie) only ever belongs to a staff (admin) profile: a client is refused at
+// sign-in and an existing client cookie stops working. A new profile made on the web is staff,
+// and needs an invite code from a staff member, except the very first one. Clients sign in from
+// the app with Google (GOOGLE_CLIENT_IDS) or a password, which carry a Bearer token instead.
+const STAFF_ONLY_WEB = /^(1|true|yes|on)$/i.test(process.env.STAFF_ONLY_WEB || '');
+// Whether a new profile needs an invite code: INVITE_ONLY, or a staff signup past the first.
+const inviteNeeded = () => INVITE_ONLY || (STAFF_ONLY_WEB && db.users.length > 0);
+const STAFF_ONLY = { error: 'this sign-in is for Klora staff. Clients, please use the Klora app.', code: 'staff-only' };
+// Accepted audiences of a Google ID token: the web/server client id (Android passes it as
+// serverClientId) and the iOS client id. Empty: Google sign-in is off (google.js).
+const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_IDS || '').split(',').map(s => s.trim()).filter(Boolean);
+// GOOGLE_JWKS_URL is for the tests, which stand up their own key server.
+const GOOGLE_KEYS = createKeyStore(process.env.GOOGLE_JWKS_URL ? { url: process.env.GOOGLE_JWKS_URL } : {});
 // The first profile made on an instance with no profiles at all becomes its admin (#328), so a
 // fresh install has someone who can open the admin dashboard without editing ADMIN_UIDS and
 // restarting. Stored on the user record (user.admin), which isAdmin already honours. It is
@@ -168,6 +187,18 @@ function atomicWrite(file, content, mode) { durableWrite(file, content, mode); }
 const TRAINING = training.createTrainingStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
 // The trainer's program library, one file for the instance (training.js).
 const PROGRAMS = training.createProgramStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+// The trainer's own exercise video links, one file for the instance (training.js).
+const VIDEOS = training.createVideoStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+// The trainer's booking slots and who took them, one file for the instance (bookings.js).
+const BOOKINGS = bookings.createBookingStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+// The trainer's own forms, one file for the instance (forms.js); answers live in each client's
+// training record.
+const FORMS = forms.createFormStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+// Open event streams (GET /api/realtime, realtime.js). A check-in reaches the client it belongs
+// to and every trainer, so both sides of a thread see it the moment it is sent.
+const REALTIME = createHub({ heartbeatMs: +(process.env.REALTIME_HEARTBEAT_MS || 0) || undefined });
+const publishCheckin = (clientId, message) =>
+  REALTIME.publish(u => u.id === clientId || isAdmin(u), 'checkin', { client: clientId, message });
 // How many earlier write ids a document keeps (`_wids`, see PUT /api/data): a device that last
 // synced more writes ago than this merges on its next pull instead of taking the server's copy.
 const WID_KEEP = 50;
@@ -609,6 +640,7 @@ function sessionOf(req) {
   const user = db.users.find(u => u.id === uid) || null;
   if (!user) return null;
   if (user.disabled) return null;           // disabled accounts are locked out everywhere
+  if (cookie && STAFF_ONLY_WEB && !isAdmin(user)) return null;   // a client's browser session
   // Missing third field = pre-versioning cookie = version 0. Anything non-numeric is a malformed
   // payload (it still had to pass the HMAC, so this is belt-and-braces) and is refused outright.
   const claimed = ver === undefined ? 0 : Number(ver);
@@ -956,6 +988,8 @@ setInterval(() => { AUTH_BURST.sweep(); ADDR_FAILS.sweep(); ACCOUNT_FAILS.sweep(
 const THROTTLED = {
   'POST /api/login/password': 'password', 'POST /api/login/password-reset': 'password',
   'POST /api/register/password': 'signup',
+  'POST /api/login/google': null,
+  'POST /api/login/password-forgot': null,
   'POST /api/account/password': 'password', 'DELETE /api/account/password': null,
   // Setting an e-mail only spends the budget and asks the address's e-mail pause; an address
   // already in use counts against it (see POST /api/account/email).
@@ -1014,6 +1048,14 @@ function strikeAddress(req, kind) {
 // admin action and deletion out of it in seconds. Nobody is refused anything here: what is
 // dropped is a row that says the same thing as the ten before it.
 const FAIL_AUDIT = createWindow({ max: 10, windowMs: 60000 });
+// "Forgot your password?" by e-mail (mail.js, SMTP_* env). Off without an SMTP server. A link is
+// good for an hour and does not touch the old password until it is used, so asking for one
+// cannot lock anybody out. Five asks per address an hour, one mail per profile per two minutes.
+const MAIL = mailConfig();
+const RESET_MAIL_TTL_MS = 3600000;
+const FORGOT_ADDR = createWindow({ max: 5, windowMs: 3600000 });
+const forgotLast = new Map();
+setInterval(() => { FORGOT_ADDR.sweep(); const cut = Date.now() - 120000; for (const [k, t] of forgotLast) if (t < cut) forgotLast.delete(k); }, 60000).unref();
 const FAIL_AUDIT_ALL = createWindow({ max: 120, windowMs: 60000 });
 setInterval(() => { FAIL_AUDIT.sweep(); FAIL_AUDIT_ALL.sweep(); }, 60000).unref();
 function auditFail(req, ev, f) {
@@ -1116,6 +1158,7 @@ const WRONG = { error: 'wrong name or password', code: 'bad-credentials' };
 function setPassword(user, h) {
   user.pw = { h, set: new Date().toISOString() };
   delete user.pwReset;
+  delete user.pwMail;
   user.sv = sessionVersion(user) + 1;
   for (const [k, v] of pairings) if (v.uid === user.id) pairings.delete(k);
   dropDeviceLinks(db, user.id);
@@ -1271,6 +1314,12 @@ const passwordRoutes = {
       return json(res, 403, { error: 'this account has been disabled', code: 'disabled' });
     }
     check.ok();
+    // A browser sign-in (no app token asked for) is staff-only; the password was right, so this
+    // says nothing a wrong one would not.
+    if (STAFF_ONLY_WEB && body.token !== true && !isAdmin(user)) {
+      audit(req, 'auth.password.fail', { ok: false, user, msg: 'staff-only' });
+      return json(res, 403, STAFF_ONLY);
+    }
     // A hash made with older parameters is replaced now, while the password is at hand.
     if (needsRehash(rec.h)) {
       try {
@@ -1296,8 +1345,8 @@ const passwordRoutes = {
     if (!name) return json(res, 400, { error: 'name required', code: 'missing' });
     const code = text(body.code).trim().toUpperCase();
     const invite = () => db.invites.find(i => i.code === code && !i.usedBy && !i.revoked);
-    if (INVITE_ONLY && addressPaused(req, res, 'signup')) return;
-    if (INVITE_ONLY && !invite()) {
+    if (inviteNeeded() && addressPaused(req, res, 'signup')) return;
+    if (inviteNeeded() && !invite()) {
       audit(req, 'auth.register.denied', { ok: false, name, msg: 'invite-rejected' });
       strikeAddress(req, 'signup');
       return json(res, 403, { error: 'a valid invite code is required', code: 'invite' });
@@ -1321,7 +1370,7 @@ const passwordRoutes = {
     if (email && addressPaused(req, res, 'email')) return;
     const h = await hashPassword(body.password);
     let inv = null;
-    if (INVITE_ONLY) {
+    if (inviteNeeded()) {
       inv = invite();
       if (!inv) {
         audit(req, 'auth.register.fail', { ok: false, name, msg: 'invite-invalid' });
@@ -1334,6 +1383,7 @@ const passwordRoutes = {
     const created = new Date().toISOString();
     const user = { id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created }, ...(email ? { email } : {}) };
     if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = created; }
+    if (STAFF_ONLY_WEB) user.admin = true;   // a profile made on the web is staff (see STAFF_ONLY_WEB)
     claimFirstAdmin(req, user);
     db.users.push(user);
     saveDb();
@@ -1478,6 +1528,51 @@ const passwordRoutes = {
     json(res, 200, { ok: true, name: u.name, code, expires: u.pwReset.exp });
   },
 
+  // `{email}`. Always the same answer, whether or not a profile has that address: the page must
+  // not tell a stranger who has an account (only a mail server that fails says more). The mail holds a link to this site's reset page
+  // with a one-time code (redeemed by POST /api/login/password-reset, like an admin's code).
+  'POST /api/login/password-forgot': async (req, res) => {
+    if (!PASSWORD_LOGIN || !MAIL) return json(res, 404, { error: 'password reset by e-mail is not set up here', code: 'mail-off' });
+    const body = await readBody(req);
+    const k = nameKey(text(body.email).slice(0, 300));
+    if (!k || !k.includes('@')) return json(res, 400, { error: 'enter your e-mail address', code: 'missing' });
+    const wait = FORGOT_ADDR.take(limitAddress(req));
+    if (wait) return tooMany(res, wait);
+    const sent = () => json(res, 200, { ok: true });
+    const u = db.users.find(x => x.email === k);
+    // The web is staff-only there: a client resets in the app's own way (Google, or their admin).
+    if (!u || u.disabled || (STAFF_ONLY_WEB && !isAdmin(u))) { audit(req, 'auth.password.forgot', { ok: false, msg: 'no-match' }); return sent(); }
+    if (Date.now() - (forgotLast.get(u.id) || 0) < 120000) return sent();
+    forgotLast.set(u.id, Date.now());
+    const code = makeResetCode();
+    u.pwMail = { h: hashResetCode(code), exp: Date.now() + RESET_MAIL_TTL_MS };
+    saveDb();
+    const link = ORIGIN.replace(/\/$/, '') + '/#/reset?e=' + encodeURIComponent(u.email) + '&c=' + encodeURIComponent(code);
+    const hello = u.name ? `Hi ${u.name},` : 'Hi,';
+    const textBody = `${hello}
+
+Someone asked to reset the password for your Klora staff sign-in. If it was you, open this link within the hour and choose a new one:
+
+${link}
+
+If it wasn't you, ignore this e-mail: your password stays as it is.
+`;
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:16px;line-height:1.5;color:#3a1d2c;max-width:480px">`
+      + `<p>${esc(hello)}</p><p>Someone asked to reset the password for your Klora staff sign-in. If it was you, choose a new one within the hour:</p>`
+      + `<p style="margin:28px 0"><a href="${esc(link)}" style="background:#cf3a76;color:#fffbfc;text-decoration:none;padding:13px 22px;border-radius:999px;font-weight:600;display:inline-block">Choose a new password</a></p>`
+      + `<p style="font-size:14px;color:#7a5a6a">If it wasn't you, ignore this e-mail: your password stays as it is.</p></div>`;
+    try {
+      await sendMail(MAIL, { to: u.email, subject: 'Reset your Klora password', text: textBody, html });
+      audit(req, 'auth.password.forgot', { user: u });
+    } catch (e) {
+      console.error('password reset mail failed:', e.message);
+      audit(req, 'auth.password.forgot', { ok: false, user: u, msg: 'mail-failed: ' + String(e.message).slice(0, 120) });
+      return json(res, 502, { error: 'the e-mail could not be sent. Try again later, or ask the owner.', code: 'mail-failed' });
+    }
+    sent();
+  },
+
   'POST /api/login/password-reset': async (req, res) => {
     const body = await readBody(req);
     // The name or the e-mail, in the same fields sign-in takes them (loginTarget).
@@ -1488,7 +1583,7 @@ const passwordRoutes = {
     // 60-bit code that lives a day, and would let anyone who knows the name keep the real code
     // refused for that whole day — after the reset has already removed the old password.
     if (addressPaused(req, res, 'password')) return;
-    const find = () => db.users.find(u => u.pwReset && (nameKey(u.name) === k || u.email === k) && resetCodeMatches(code, u.pwReset)) || null;
+    const find = () => db.users.find(u => (u.pwReset || u.pwMail) && (nameKey(u.name) === k || u.email === k) && (resetCodeMatches(code, u.pwReset) || resetCodeMatches(code, u.pwMail))) || null;
     const user = find();
     const invalid = () => json(res, 400, { error: 'that reset code is wrong or has expired', code: 'reset-invalid' });
     const taken = () => json(res, 409, { error: 'another profile already signs in with this name', code: 'name-taken' });
@@ -1943,9 +2038,12 @@ const routes = {
     // were not signed in when you asked", and would re-ask on every sign-in on every instance
     // that has no Coach. The key's absence is that answer.
     json(res, 200, {
-      invite_only: INVITE_ONLY, allow_guest: ALLOW_GUEST,
+      invite_only: inviteNeeded(), allow_guest: ALLOW_GUEST && !STAFF_ONLY_WEB,
+      ...(STAFF_ONLY_WEB ? { staff_only: true } : {}),
+      ...(GOOGLE_CLIENT_IDS.length ? { google_login: true } : {}),
       // Only when on, so an instance without passwords answers exactly as it did before (#118).
       ...(PASSWORD_LOGIN ? { password_login: true } : {}),
+      ...(PASSWORD_LOGIN && MAIL ? { password_mail: true } : {}),
       // Public: the sign-in screen is the first thing that reads it.
       ...(DEFAULT_LANG ? { default_lang: DEFAULT_LANG } : {}),
       // Public like the two flags above: the caps are not a secret, and the absence of the
@@ -1975,7 +2073,7 @@ const routes = {
     const name = text(body.name).trim().slice(0, 40);
     if (!name) return json(res, 400, { error: 'name required' });
     const code = text(body.code).trim().toUpperCase();
-    if (INVITE_ONLY && !db.invites.some(i => i.code === code && !i.usedBy && !i.revoked)) {
+    if (inviteNeeded() && !db.invites.some(i => i.code === code && !i.usedBy && !i.revoked)) {
       // The rejected code itself is never recorded — a near-miss guess in the log is a liability.
       audit(req, 'auth.register.denied', { ok: false, name, msg: 'invite-rejected' });
       return json(res, 403, { error: 'a valid invite code is required', code: 'invite' });
@@ -2024,7 +2122,7 @@ const routes = {
     }
     // Re-check the invite at the last moment (it may have been used/revoked since options), then burn it.
     let invite = null;
-    if (INVITE_ONLY) {
+    if (inviteNeeded()) {
       invite = db.invites.find(i => i.code === c.code && !i.usedBy && !i.revoked);
       if (!invite) {
         audit(req, 'auth.register.fail', { ok: false, name: c.name, msg: 'invite-invalid' });
@@ -2033,6 +2131,7 @@ const routes = {
     }
     const user = { id: c.uid, name: c.name, created: new Date().toISOString() };
     if (invite) { user.invitedBy = invite.code; invite.usedBy = user.id; invite.usedAt = user.created; }
+    if (STAFF_ONLY_WEB) user.admin = true;   // a profile made on the web is staff (see STAFF_ONLY_WEB)
     claimFirstAdmin(req, user);
     db.users.push(user);
     db.creds.push({
@@ -2106,6 +2205,10 @@ const routes = {
       audit(req, 'auth.login.fail', { ok: false, user, msg: 'account-disabled' });
       return json(res, 403, { error: 'this account has been disabled', code: 'disabled' });
     }
+    if (STAFF_ONLY_WEB && !isAdmin(user)) {
+      audit(req, 'auth.login.fail', { ok: false, user, msg: 'staff-only' });
+      return json(res, 403, STAFF_ONLY);
+    }
     audit(req, 'auth.login.ok', { user });
     json(res, 200, { user: { id: user.id, name: user.name, admin: isAdmin(user) } }, { 'Set-Cookie': sessionCookie(user) });
   },
@@ -2151,6 +2254,54 @@ const routes = {
 
   // Called from the mobile app itself with the code shown in the browser. No session required —
   // the code IS the credential, one-shot and 5-minute-lived like a WebAuthn challenge.
+  // Klora's client app: Google Sign-In (google.js). `{idToken, code?}` → `{user, token, created}`.
+  // Open sign-up: an unknown Google account becomes a new client (an invite code only on an
+  // INVITE_ONLY instance); one whose e-mail a profile already has is linked to that profile.
+  // Token only, never a cookie: this is the app's door, and staff profiles are refused here.
+  'POST /api/login/google': async (req, res) => {
+    if (!GOOGLE_CLIENT_IDS.length) return json(res, 404, { error: 'Google sign-in is not set up on this server', code: 'google-off' });
+    const body = await readBody(req);
+    let g;
+    try { g = await verifyIdToken(text(body.idToken), { audiences: GOOGLE_CLIENT_IDS, keys: GOOGLE_KEYS }); }
+    catch (e) {
+      if (!(e instanceof GoogleTokenError)) throw e;
+      if (e.reason === 'keys-unavailable') return json(res, 503, { error: 'could not reach Google, try again in a moment', code: 'busy' });
+      auditFail(req, 'auth.google.fail', { ok: false, msg: e.reason });
+      return json(res, 401, { error: 'Google sign-in failed, try again', code: 'google-invalid' });
+    }
+    const email = normalizeEmail(g.email) || g.email;
+    let user = db.users.find(u => u.google === g.sub) || db.users.find(u => !u.google && u.email === email) || null;
+    if (user && isAdmin(user)) {
+      audit(req, 'auth.google.fail', { ok: false, user, msg: 'staff-account' });
+      return json(res, 403, { error: 'this is a staff account: sign in on the Klora website instead', code: 'staff-account' });
+    }
+    if (user?.disabled) {
+      audit(req, 'auth.google.fail', { ok: false, user, msg: 'account-disabled' });
+      return json(res, 403, { error: 'this account has been disabled', code: 'disabled' });
+    }
+    let created = false;
+    if (!user) {
+      const code = text(body.code).trim().toUpperCase();
+      const inv = INVITE_ONLY ? db.invites.find(i => i.code === code && !i.usedBy && !i.revoked) : null;
+      if (INVITE_ONLY && !inv) return json(res, 403, { error: 'a valid invite code is required', code: 'invite' });
+      const at = new Date().toISOString();
+      user = {
+        id: crypto.randomBytes(12).toString('base64url'),
+        name: (g.name || email.split('@')[0]).slice(0, 40), created: at, google: g.sub,
+        ...(emailTaken(email) ? {} : { email })
+      };
+      if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = at; }
+      db.users.push(user);
+      created = true;
+      audit(req, 'auth.register.ok', { user, msg: (inv ? inv.code + ' · ' : '') + 'google' });
+    } else if (!user.google) {
+      user.google = g.sub;   // the first Google sign-in of a profile that had the same e-mail
+    }
+    saveDb();
+    audit(req, 'auth.google.ok', { user });
+    json(res, 200, { user: publicUser(user), token: makeSession(user), created });
+  },
+
   'POST /api/pair/redeem': async (req, res) => {
     const body = await readBody(req);
     const code = text(body.code).trim().toUpperCase();
@@ -2498,6 +2649,7 @@ const routes = {
     // The training history and any Coach credential of theirs, both outside db.json.
     try { fs.unlinkSync(stateFile(u.id)); } catch { /* already gone */ }
     TRAINING.remove(u.id);
+    { const lib = BOOKINGS.read(); if (bookings.dropClient(lib, u.id)) { BOOKINGS.save(lib); REALTIME.publish(() => true, 'bookings', {}); } }
     try { coachConfig.clearProfileAuth(u.id); } catch { /* nothing stored */ }
     // Their photos and videos — the one place a profile's folder under uploads/ is removed.
     try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
@@ -2575,9 +2727,54 @@ const routes = {
     rec.seen.trainer = Date.now();
     TRAINING.save(u.id, rec);
     json(res, 200, {
-      id: u.id, name: u.name, notes: [...rec.notes].reverse(), assignments: [...rec.assignments].reverse().map(({ bundle, ...a }) => a), messages: rec.messages,
-      intake: rec.intake ? { ...rec.intake, assessment: intake.assess(intake.sanitize(rec.intake.answers), rec.intake.at) } : null
+      id: u.id, name: u.name, goals: rec.goals, notes: [...rec.notes].reverse(), assignments: [...rec.assignments].reverse().map(({ bundle, ...a }) => a), messages: rec.messages,
+      intake: rec.intake ? { ...rec.intake, assessment: intake.assess(intake.sanitize(rec.intake.answers), rec.intake.at) } : null,
+      forms: [...rec.forms].reverse()
     });
+  },
+
+  /* ---------- trainer: her own forms (forms.js) ---------- */
+  // Each with the number of answers it has had across every client.
+  'GET /api/trainer/forms': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const count = {};
+    for (const u of db.users) for (const r of TRAINING.read(u.id).forms) count[r.formId] = (count[r.formId] || 0) + 1;
+    json(res, 200, { forms: FORMS.read().forms.map(f => forms.formSummary(f, count[f.id] || 0)) });
+  },
+
+  'POST /api/trainer/form/save': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const body = await readBody(req);
+    const lib = FORMS.read();
+    const form = forms.saveForm(lib, body.form);
+    FORMS.save(lib);
+    // Clients' apps refresh their list of forms to fill in.
+    REALTIME.publish(() => true, 'forms', { id: form.id });
+    json(res, 200, { form });
+  },
+
+  'POST /api/trainer/form/delete': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const body = await readBody(req);
+    const lib = FORMS.read();
+    if (!forms.deleteForm(lib, text(body.id))) return json(res, 404, { error: 'no such form' });
+    FORMS.save(lib);
+    REALTIME.publish(() => true, 'forms', { id: text(body.id) });
+    json(res, 200, { ok: true });
+  },
+
+  // Every answer to one form, newest first, each with who sent it: what the export is made from.
+  'GET /api/trainer/form/responses': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const fid = new URL(req.url, 'http://x').searchParams.get('id');
+    const form = FORMS.read().forms.find(f => f.id === fid);
+    if (!form) return json(res, 404, { error: 'no such form' });
+    const responses = [];
+    for (const u of db.users) {
+      for (const r of TRAINING.read(u.id).forms) if (r.formId === fid) responses.push({ ...r, client: { id: u.id, name: u.name || '' } });
+    }
+    responses.sort((a, b) => b.at - a.at);
+    json(res, 200, { form, responses });
   },
 
   'POST /api/trainer/client/note': async (req, res) => {
@@ -2608,9 +2805,11 @@ const routes = {
     const u = db.users.find(x => x.id === body.id);
     if (!u) return json(res, 404, { error: 'no such user' });
     const rec = TRAINING.read(u.id);
-    const { bundle, ...assignment } = training.addAssignment(rec, { name: body.name, note: body.note, bundle: body.bundle, programId: body.programId });
+    const { bundle, ...assignment } = training.addAssignment(rec, { name: body.name, note: body.note, bundle: body.bundle, programId: body.programId, schedule: body.schedule });
     TRAINING.save(u.id, rec);
     audit(req, 'trainer.assign', { user: admin, msg: u.name + ': ' + assignment.name });
+    // The client's app sets it straight away (no accept step any more): tell it now.
+    REALTIME.publish(x => x.id === u.id || isAdmin(x), 'assignment', { client: u.id, id: assignment.id });
     json(res, 200, { assignment });
   },
 
@@ -2635,7 +2834,33 @@ const routes = {
     const rec = TRAINING.read(u.id);
     const message = training.addMessage(rec, 'trainer', body.text);
     TRAINING.save(u.id, rec);
+    publishCheckin(u.id, message);
     json(res, 200, { message });
+  },
+
+  // Goals (training.js): the trainer sets and changes any of her client's, theirs included.
+  'POST /api/trainer/client/goal': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const body = await readBody(req);
+    const u = db.users.find(x => x.id === body.id);
+    if (!u) return json(res, 404, { error: 'no such user' });
+    const rec = TRAINING.read(u.id);
+    const goal = training.setGoal(rec, body.goal, 'trainer');
+    TRAINING.save(u.id, rec);
+    REALTIME.publish(x => x.id === u.id || isAdmin(x), 'goal', { client: u.id, id: goal.id });
+    json(res, 200, { goal });
+  },
+
+  'POST /api/trainer/client/goal/delete': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const body = await readBody(req);
+    const u = db.users.find(x => x.id === body.id);
+    if (!u) return json(res, 404, { error: 'no such user' });
+    const rec = TRAINING.read(u.id);
+    if (training.deleteGoal(rec, text(body.goalId), 'trainer') !== 'ok') return json(res, 404, { error: 'no such goal' });
+    TRAINING.save(u.id, rec);
+    REALTIME.publish(x => x.id === u.id || isAdmin(x), 'goal', { client: u.id, id: text(body.goalId) });
+    json(res, 200, { ok: true });
   },
 
   /* ---------- trainer: the program library ---------- */
@@ -2662,7 +2887,7 @@ const routes = {
     const admin = requireAdmin(req, res); if (!admin) return;
     const body = await readBody(req);
     const lib = PROGRAMS.read();
-    const { bundle, ...program } = training.saveProgram(lib, { id: body.id, name: body.name, note: body.note, bundle: body.bundle }, admin.id);
+    const { bundle, ...program } = training.saveProgram(lib, { id: body.id, name: body.name, note: body.note, bundle: body.bundle, forClient: body.forClient }, admin.id);
     PROGRAMS.save(lib);
     json(res, 200, { program });
   },
@@ -2674,6 +2899,141 @@ const routes = {
     if (!training.deleteProgram(lib, text(body.id))) return json(res, 404, { error: 'no such program' });
     PROGRAMS.save(lib);
     json(res, 200, { ok: true });
+  },
+
+  /* ---------- the trainer's exercise videos (training.js) ---------- */
+  // Every signed-in profile reads them: a client's app shows her link in place of the demo.
+  'GET /api/exercise-videos': async (req, res) => {
+    if (!readSession(req)) return json(res, 401, { error: 'not signed in' });
+    const lib = VIDEOS.read();
+    json(res, 200, { videos: training.videoMap(lib), howto: training.howtoMap(lib) });
+  },
+
+  // `{id, url}`; an empty url removes the link. Open apps hear `videos` and re-read.
+  'POST /api/trainer/exercise-video': async (req, res) => {
+    const admin = requireAdmin(req, res); if (!admin) return;
+    const body = await readBody(req);
+    const lib = VIDEOS.read();
+    const entry = training.setVideo(lib, body.id, body.url);
+    VIDEOS.save(lib);
+    const id = text(body.id).trim().slice(0, 60);
+    audit(req, 'trainer.video', { user: admin, msg: id + (entry ? '' : ' (removed)') });
+    REALTIME.publish(() => true, 'videos', { id, url: entry ? entry.url : null });
+    json(res, 200, { id, url: entry ? entry.url : null });
+  },
+
+  /* ---------- bookings: gym sessions and consults (bookings.js) ---------- */
+  // Every change is a `bookings` event to every open page and app: they re-read their own view.
+  'GET /api/trainer/bookings': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const nameOf = id => db.users.find(u => u.id === id)?.name;
+    json(res, 200, { slots: bookings.trainerView(BOOKINGS.read(), Date.now(), nameOf), limits: bookings.BOOKING_LIMITS });
+  },
+
+  // `{start (ISO or ms), minutes, kind: 'session'|'consult', note, repeat (more weeks, 0..12)}`.
+  'POST /api/trainer/bookings/slots': async (req, res) => {
+    const admin = requireAdmin(req, res); if (!admin) return;
+    const body = await readBody(req);
+    const lib = BOOKINGS.read();
+    const made = bookings.addSlots(lib, body, Date.now());
+    if (typeof made === 'string') return json(res, 400, { error: made === 'full' ? 'too many slots' : made === 'bad-length' ? 'length out of range' : 'pick a time ahead', code: made });
+    BOOKINGS.save(lib);
+    audit(req, 'trainer.slots', { user: admin, msg: made.length + ' × ' + made[0].kind });
+    REALTIME.publish(() => true, 'bookings', {});
+    json(res, 200, { slots: made });
+  },
+
+  'POST /api/trainer/bookings/remove': async (req, res) => {
+    const admin = requireAdmin(req, res); if (!admin) return;
+    const body = await readBody(req);
+    const lib = BOOKINGS.read();
+    const gone = bookings.removeSlot(lib, text(body.id));
+    if (!gone) return json(res, 404, { error: 'no such slot' });
+    BOOKINGS.save(lib);
+    REALTIME.publish(() => true, 'bookings', {});
+    json(res, 200, { ok: true });
+  },
+
+  // `{id, client}`: books that client in; `client` null or empty frees the slot.
+  'POST /api/trainer/bookings/assign': async (req, res) => {
+    const admin = requireAdmin(req, res); if (!admin) return;
+    const body = await readBody(req);
+    const lib = BOOKINGS.read();
+    const cid = text(body.client);
+    let r;
+    if (cid) {
+      const u = db.users.find(x => x.id === cid && !isAdmin(x));
+      if (!u) return json(res, 404, { error: 'no such client' });
+      r = bookings.book(lib, text(body.id), u.id, 'trainer', Date.now());
+    } else r = bookings.cancel(lib, text(body.id), null, Date.now());
+    if (r === 'missing') return json(res, 404, { error: 'no such slot' });
+    if (r === 'past') return json(res, 400, { error: 'that slot has started', code: r });
+    if (r === 'taken') return json(res, 409, { error: 'someone already booked it', code: r });
+    BOOKINGS.save(lib);
+    REALTIME.publish(() => true, 'bookings', {});
+    json(res, 200, { ok: true });
+  },
+
+  'GET /api/client/bookings': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    json(res, 200, bookings.clientView(BOOKINGS.read(), user.id, Date.now()));
+  },
+
+  'POST /api/client/bookings/book': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    if (isAdmin(user)) return json(res, 403, { error: 'staff book clients in from the web', code: 'staff' });
+    const body = await readBody(req);
+    const lib = BOOKINGS.read();
+    const r = bookings.book(lib, text(body.id), user.id, 'client', Date.now());
+    if (r === 'missing') return json(res, 404, { error: 'that slot is gone', code: r });
+    if (r === 'past') return json(res, 400, { error: 'that slot has started', code: r });
+    if (r === 'taken') return json(res, 409, { error: 'someone just booked it', code: r });
+    if (r === 'limit') return json(res, 409, { error: 'you already hold the most bookings at once', code: r });
+    BOOKINGS.save(lib);
+    audit(req, 'client.book', { user, msg: r.kind + ' ' + new Date(r.start).toISOString() });
+    REALTIME.publish(() => true, 'bookings', {});
+    json(res, 200, { slot: { id: r.id, start: r.start, minutes: r.minutes, kind: r.kind, note: r.note, by: r.by } });
+  },
+
+  'POST /api/client/bookings/cancel': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req);
+    const lib = BOOKINGS.read();
+    const r = bookings.cancel(lib, text(body.id), user.id, Date.now());
+    if (r === 'missing' || r === 'not-yours') return json(res, 404, { error: 'no such booking', code: r });
+    if (r === 'past') return json(res, 400, { error: 'that slot has started', code: r });
+    BOOKINGS.save(lib);
+    audit(req, 'client.unbook', { user, msg: r.kind + ' ' + new Date(r.start).toISOString() });
+    REALTIME.publish(() => true, 'bookings', {});
+    json(res, 200, { ok: true });
+  },
+
+  // `{id, steps: [string]}`: her own "How to" for an exercise; no steps puts the catalogue's back.
+  'POST /api/trainer/exercise-howto': async (req, res) => {
+    const admin = requireAdmin(req, res); if (!admin) return;
+    const body = await readBody(req);
+    const lib = VIDEOS.read();
+    let steps;
+    try { steps = training.setHowto(lib, body.id, body.steps); }
+    catch (e) { return json(res, e.status || 400, { error: e.message }); }
+    VIDEOS.save(lib);
+    const id = text(body.id).trim().slice(0, 60);
+    audit(req, 'trainer.howto', { user: admin, msg: id + (steps ? '' : ' (reset)') });
+    REALTIME.publish(() => true, 'howto', { id, steps });
+    json(res, 200, { id, steps });
+  },
+
+  /* ---------- realtime: one event stream per open page or app (realtime.js) ---------- */
+  // Server-sent events, PocketBase-style: `connect` first (re-read now), then `checkin` as
+  // messages land. Cookie or Bearer, like every other route; a fetch reader can send the header.
+  'GET /api/realtime': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    req.allowSlowBody?.();
+    REALTIME.subscribe(req, res, user);
   },
 
   /* ---------- client: what the trainer sent, and the check-in thread ---------- */
@@ -2694,7 +3054,56 @@ const routes = {
     const rec = TRAINING.read(user.id);
     const message = training.addMessage(rec, 'client', body.text);
     TRAINING.save(user.id, rec);
+    publishCheckin(user.id, message);
     json(res, 200, { message });
+  },
+
+  // A client's own goals; the ones the trainer set are hers to change (training.js).
+  /* ---------- client: the trainer's forms to fill in (forms.js) ---------- */
+  'GET /api/client/forms': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    json(res, 200, { forms: forms.clientForms(FORMS.read(), TRAINING.read(user.id)) });
+  },
+
+  'POST /api/client/form/submit': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req);
+    const form = FORMS.read().forms.find(f => f.id === text(body.formId) && f.published);
+    if (!form) return json(res, 404, { error: 'that form is no longer open' });
+    const answers = forms.cleanAnswers(form, body.answers);
+    const rec = TRAINING.read(user.id);
+    const response = forms.addResponse(rec, form, answers);
+    TRAINING.save(user.id, rec);
+    audit(req, 'client.form', { user, form: form.id });
+    REALTIME.publish(x => x.id === user.id || isAdmin(x), 'form', { client: user.id, formId: form.id, id: response.id });
+    json(res, 200, { response });
+  },
+
+  'POST /api/client/goal': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req);
+    const rec = TRAINING.read(user.id);
+    const goal = training.setGoal(rec, body.goal, 'client');
+    if (goal === 'forbidden') return json(res, 403, { error: 'your trainer set that goal' });
+    TRAINING.save(user.id, rec);
+    REALTIME.publish(x => x.id === user.id || isAdmin(x), 'goal', { client: user.id, id: goal.id });
+    json(res, 200, { goal });
+  },
+
+  'POST /api/client/goal/delete': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req);
+    const rec = TRAINING.read(user.id);
+    const r = training.deleteGoal(rec, text(body.goalId), 'client');
+    if (r === 'missing') return json(res, 404, { error: 'no such goal' });
+    if (r === 'forbidden') return json(res, 403, { error: 'your trainer set that goal' });
+    TRAINING.save(user.id, rec);
+    REALTIME.publish(x => x.id === user.id || isAdmin(x), 'goal', { client: user.id, id: text(body.goalId) });
+    json(res, 200, { ok: true });
   },
 
   'POST /api/client/assignment/accept': async (req, res) => {

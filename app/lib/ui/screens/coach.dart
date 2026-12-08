@@ -1,23 +1,47 @@
-// The client's side of coaching — a port of frontend/src/views/Coaching.jsx: what the trainer
-// sent ("New" assignments to add to the plan), the check-in thread with her (Trainer.jsx Thread),
-// and what is already in the plan. Data: GET /api/client/training →
-// `{trainer: {name}|null, assignments: [{id, at, name, note, routines, exercises, bundle,
-// accepted}] (newest first), messages: [{id, from: 'client'|'trainer', text, at}], unread}`.
+// The client's side of coaching — a port of frontend/src/views/Coaching.jsx: the program the
+// trainer set, the check-in thread with her (Trainer.jsx Thread), and booking. Data: GET
+// /api/client/training → `{trainer: {name}|null, assignments: [{id, at, name, note, routines,
+// exercises, bundle, schedule?, accepted}] (newest first), messages: [{id, from: 'client'|'trainer',
+// text, at}], unread}`.
+//
+// A program is set by the trainer, not offered: every load puts the assignments not accepted yet
+// into the plan by itself (AppStore.applyAssignments, oldest first, idempotent) and says so. An
+// assignment's `schedule` sets the training week as it goes in (engine/training_week.dart): a
+// pinned week replaces the person's; a "N days a week" one leaves a card asking which weekdays
+// (here and on Home), which sets the week once picked.
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
+import '../../data/realtime.dart';
 import '../../data/store.dart';
+import '../../engine/blocks.dart';
 import '../../engine/js.dart';
+import '../../engine/superset_groups.dart';
+import '../../engine/training_week.dart';
+import '../../engine/warmup.dart' show isWarmupExercise;
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../shell.dart';
 import '../widgets/common.dart';
+import '../widgets/exercise_db.dart';
+import '../widgets/superset_band.dart';
+import '../workout/sheets.dart';
+import 'bookings.dart';
 
 const quickReplies = ['Finished today’s session', 'Feeling sore today', 'Can we adjust my plan?'];
 
 String _plural(num n, String one, String many) => '${n.toInt()} ${n == 1 ? one : many}';
+
+/// The trainer's name from GET /api/client/training, or null.
+String? coachNameOf(dynamic training) {
+  final t = at(training, 'trainer');
+  final n = t is Map ? t['name'] : null;
+  return n is String && n.trim().isNotEmpty ? n.trim() : null;
+}
 
 class CoachScreen extends StatefulWidget {
   const CoachScreen({super.key, this.active = true, this.addPlan});
@@ -26,25 +50,78 @@ class CoachScreen extends StatefulWidget {
   /// builds every tab up front, and a tab in the background must not read messages for the person.
   final bool active;
 
-  /// Adds an assignment's plan bundle to the plan. Without one, "Add to my plan" says it is coming.
+  /// Puts an assignment's plan bundle into the plan. Without one, programs are shown and not
+  /// applied.
   final AddPlan? addPlan;
 
   @override
   State<CoachScreen> createState() => _CoachScreenState();
 }
 
-class _CoachScreenState extends State<CoachScreen> {
+class _CoachScreenState extends State<CoachScreen> with WidgetsBindingObserver {
   JMap? _d;
   String? _error;
-  String? _adding;
   int _seq = 0;
-
-  AppStore get _store => context.read<AppStore>();
+  int _unread = 0;
+  StreamSubscription<SseEvent>? _live;
+  late final AppStore _store = context.read<AppStore>();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _store.addListener(_syncBadge);
     _load(read: widget.active);
+    _listen();
+  }
+
+  // Check-ins in realtime (data/realtime.dart): a reply from the trainer shows up in the thread
+  // as she sends it. A (re)connect re-reads too, since nothing sent while offline is replayed —
+  // and every read applies a program set in the meantime.
+  // A program the trainer sets arrives live too (`assignment` `{client, id}`): the re-read puts it
+  // into the plan straight away, whichever tab is on screen.
+  // A PB goal the trainer (or this client, on another device) changes is a `goal` `{client, id}`:
+  // the store reads the goals again for Home's card.
+  // The trainer's forms: `forms` (she published, changed or took one down) and `form` `{client,
+  // formId, id}` (an answer was sent, here or on another device) read the list again; so does
+  // every load of this tab, as for the goals.
+  // The stream also carries the trainer's exercise videos (`videos` `{id, url}`) and her own
+  // "How to" steps (`howto` `{id, steps}`), which the store holds for the whole app: this tab is
+  // always built (the shell's IndexedStack), so its one stream serves them all.
+  void _listen() {
+    if (_store.api == null) return;
+    _live = realtimeEvents(() => _store.api!).listen((e) {
+      if (!mounted || _store.api == null) return;
+      if (e.event == 'connect' || e.event == 'checkin') _load(read: widget.active);
+      if (e.event == 'assignment' && _isMine(e.data)) _load(read: widget.active);
+      if (e.event == 'goal' && _isMine(e.data)) _store.refreshGoals();
+      if (e.event == 'forms' || (e.event == 'form' && _isMine(e.data))) _store.refreshForms();
+      if (e.event == 'connect') _store.refreshVideos();
+      if (e.event == 'videos') _store.applyVideo(e.data);
+      if (e.event == 'howto') _store.applyHowto(e.data);
+    });
+  }
+
+  // An `assignment` (or `goal`) event is published to the client it is for (and to staff); one naming
+  // someone else is not for this account.
+  bool _isMine(dynamic data) {
+    final client = at(data, 'client');
+    final me = _store.user?['id'];
+    return client == null || me == null || '$client' == '$me';
+  }
+
+  // Back in the foreground: read again, so a program set while the app was away goes in.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted && _d != null) _load(read: widget.active);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _store.removeListener(_syncBadge);
+    _live?.cancel();
+    super.dispose();
   }
 
   @override
@@ -61,6 +138,14 @@ class _CoachScreenState extends State<CoachScreen> {
     return '$e';
   }
 
+  // The tab's badge: unread check-ins, and a training week still to pick.
+  void _syncBadge() {
+    if (!mounted) return;
+    final badge = CoachBadge.maybeOf(context);
+    final n = _unread + (_store.pendingWeekPick != null ? 1 : 0);
+    if (badge != null && badge.value != n) badge.value = n;
+  }
+
   Future<void> _load({bool read = false}) async {
     final api = _store.api;
     final seq = ++_seq;
@@ -68,16 +153,9 @@ class _CoachScreenState extends State<CoachScreen> {
       setState(() => _error = 'You’re not signed in.');
       return;
     }
+    final JMap d;
     try {
-      final d = await api.clientTraining(read: read);
-      if (!mounted || seq != _seq) return;
-      setState(() {
-        _d = d;
-        _error = null;
-      });
-      final fresh = _list(d['assignments']).where((a) => !truthy(a['accepted'])).length;
-      final unread = read ? 0 : (d['unread'] is num ? (d['unread'] as num).toInt() : 0);
-      CoachBadge.maybeOf(context)?.value = fresh + unread;
+      d = await api.clientTraining(read: read);
     } catch (e) {
       if (!mounted || seq != _seq) return;
       if (_d != null) {
@@ -85,33 +163,38 @@ class _CoachScreenState extends State<CoachScreen> {
       } else {
         setState(() => _error = _friendly(e));
       }
+      return;
     }
+    if (!mounted || seq != _seq) return;
+    setState(() {
+      _d = d;
+      _error = null;
+    });
+    _store.applyTraining(d);
+    unawaited(_store.refreshForms());
+    _unread = read ? 0 : (d['unread'] is num ? (d['unread'] as num).toInt() : 0);
+    _syncBadge();
+    await _apply(d);
   }
 
-  static List<JMap> _list(dynamic v) => v is List ? v.whereType<Map>().map(asMap).toList() : <JMap>[];
-
-  Future<void> _add(JMap a) async {
-    final id = a['id'] as String?;
-    if (id == null || _adding != null) return;
-    setState(() => _adding = id);
-    try {
-      final add = widget.addPlan;
-      if (add == null) throw UnimplementedError('addPlan');
-      final bundle = a['bundle'];
-      final n = await add(bundle is Map ? asMap(bundle) : <String, dynamic>{});
-      try {
-        await _store.api?.acceptAssignment(id);
-      } catch (_) {
-        /* added locally either way; marked next time */
-      }
-      if (mounted) showKToast(context, 'Added ${_plural(n, 'routine', 'routines')} to your plan');
-      await _load();
-    } on UnimplementedError {
-      if (mounted) showKToast(context, 'Coming soon');
-    } catch (e) {
-      if (mounted) showKToast(context, 'Couldn’t read that plan: ${_friendly(e)}');
-    } finally {
-      if (mounted) setState(() => _adding = null);
+  // The programs set since the last read go into the plan (AppStore.applyAssignments).
+  Future<void> _apply(JMap d) async {
+    final add = widget.addPlan;
+    if (add == null) return;
+    final r = await _store.applyAssignments(d, add);
+    if (!mounted) return;
+    final who = coachNameOf(d) ?? 'Your coach';
+    if (r.applied.isNotEmpty) {
+      final pick = _store.pendingWeekPick;
+      final picking = pick != null && r.applied.any((a) => a['id'] == pick['id']);
+      showKToast(
+        context,
+        r.applied.length == 1
+            ? '$who set a new program for you${picking ? ' — pick your training days' : ''}'
+            : '$who set ${r.applied.length} new programs for you',
+      );
+    } else if (r.errors.isNotEmpty) {
+      showKToast(context, 'Couldn’t set up your new program: ${_friendly(r.errors.first)}');
     }
   }
 
@@ -166,16 +249,9 @@ class _CoachScreenState extends State<CoachScreen> {
       );
     }
 
-    final all = _list(d['assignments']);
-    final fresh = all.where((a) => !truthy(a['accepted'])).toList();
-    final added = all.where((a) => truthy(a['accepted'])).toList();
-    final trainer = d['trainer'];
-    final coach = trainer is Map && trainer['name'] is String && (trainer['name'] as String).isNotEmpty ? trainer['name'] as String : null;
-    final subtitle = fresh.isEmpty
-        ? 'Programs and check-ins'
-        : fresh.length == 1
-        ? 'A new routine from your coach'
-        : '${fresh.length} new routines from your coach';
+    // Newest first: the first is the program in force, the rest came before it.
+    final all = _list(d['assignments'])..sort((a, b) => numOr(b['at'], 0).compareTo(numOr(a['at'], 0)));
+    final coach = coachNameOf(d);
 
     return SafeArea(
       bottom: false,
@@ -186,17 +262,20 @@ class _CoachScreenState extends State<CoachScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.only(bottom: bottom),
           children: [
-            KHeader('Coach', subtitle: subtitle),
+            KHeader('Coach', subtitle: all.isEmpty ? 'Programs and check-ins' : 'Your program and check-ins'),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: kGutter),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _TrainerCard(coach: coach),
-                  for (final a in fresh) ...[
+                  const WeekPickCard(padding: EdgeInsets.only(top: 12)),
+                  if (all.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    _NewAssignment(a: a, busy: _adding == a['id'], onAdd: () => _add(a)),
+                    _CurrentProgram(a: all.first, coach: coach),
                   ],
+                  const SizedBox(height: 12),
+                  const _BookCard(),
                   if (coach != null) ...[
                     const KSectionLabel('Check-ins'),
                     KCard(
@@ -209,10 +288,7 @@ class _CoachScreenState extends State<CoachScreen> {
                       ),
                     ),
                   ],
-                  if (added.isNotEmpty) ...[
-                    const KSectionLabel('In your plan'),
-                    for (final a in added) ...[_AddedRow(a: a), const SizedBox(height: 8)],
-                  ],
+                  if (all.length > 1) ...[const SizedBox(height: 12), _EarlierPrograms(list: all.sublist(1))],
                 ],
               ),
             ),
@@ -221,6 +297,8 @@ class _CoachScreenState extends State<CoachScreen> {
       ),
     );
   }
+
+  static List<JMap> _list(dynamic v) => v is List ? v.whereType<Map>().map(asMap).toList() : <JMap>[];
 }
 
 /* ------------------------------------------------------------------ pieces */
@@ -267,7 +345,7 @@ class _TrainerCard extends StatelessWidget {
                 Text(
                   coach != null
                       ? 'Your personal trainer. Check in after a session, ask anything.'
-                      : 'When your trainer sends you a routine, it shows up here.',
+                      : 'When your trainer sets your program, it shows up here.',
                   style: TextStyle(fontFamily: K.font, fontSize: 14, height: 1.4, color: ink.withValues(alpha: 0.85)),
                 ),
               ],
@@ -279,11 +357,57 @@ class _TrainerCard extends StatelessWidget {
   }
 }
 
-class _NewAssignment extends StatelessWidget {
-  const _NewAssignment({required this.a, required this.busy, required this.onAdd});
+/// The way into booking: "Book a session" → the booking screen (bookings.dart).
+class _BookCard extends StatelessWidget {
+  const _BookCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    final (fill, ink) = rackOf(1);
+    return KCard(
+      key: const ValueKey('coach-book'),
+      radius: 24,
+      padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+      onTap: () => openBookings(context),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(14)),
+            child: Icon(Icons.event_available_rounded, size: 22, color: ink),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Book a session',
+                  style: TextStyle(fontFamily: K.font, fontSize: 17, fontWeight: FontWeight.w500, letterSpacing: -0.17, color: s.ink),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Gym sessions and consults with Klora',
+                  style: TextStyle(fontFamily: K.font, fontSize: 13, color: s.inkSoft),
+                ),
+              ],
+            ),
+          ),
+          Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+        ],
+      ),
+    );
+  }
+}
+
+/// The program in force: "Your program from" the trainer, what it is, when it was set, its week,
+/// its exercises and the trainer's note, and the way to the plan it is in.
+class _CurrentProgram extends StatelessWidget {
+  const _CurrentProgram({required this.a, required this.coach});
   final JMap a;
-  final bool busy;
-  final VoidCallback onAdd;
+  final String? coach;
 
   @override
   Widget build(BuildContext context) {
@@ -291,37 +415,38 @@ class _NewAssignment extends StatelessWidget {
     final note = a['note'] is String ? (a['note'] as String).trim() : '';
     final ex = a['exercises'] is num ? a['exercises'] as num : 0;
     final at = a['at'] is num ? DateTime.fromMillisecondsSinceEpoch((a['at'] as num).toInt()) : null;
-    final meta = [_plural(ex, 'exercise', 'exercises'), if (at != null) fmtShortDate(at)].join(' · ');
+    // A program is one block of days (engine/blocks.dart): how many, then its exercises.
+    final days = asList(asMap(a['bundle'])['routines']).length;
+    final meta = [
+      if (days > 1) _plural(days, 'day', 'days'),
+      _plural(ex, 'exercise', 'exercises'),
+      if (at != null) 'Set ${fmtShortDate(at)}',
+    ].join(' · ');
+    final week = scheduleSummary(assignmentSchedule(a));
     return KCard(
+      key: const ValueKey('coach-program'),
       radius: 24,
       padding: const EdgeInsets.all(16),
       border: BorderSide(color: s.accent, width: 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${a['name'] ?? 'Routine'}',
-                      style: TextStyle(fontFamily: K.font, fontSize: 19, fontWeight: FontWeight.w500, letterSpacing: -0.2, color: s.ink),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      meta,
-                      style: TextStyle(fontFamily: K.font, fontSize: 13, color: s.inkSoft),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              const KChip('New', hot: true, icon: Icons.auto_awesome_rounded),
-            ],
+          Text(
+            'Your program from ${coach ?? 'your coach'}',
+            style: TextStyle(fontFamily: K.font, fontSize: 13, fontWeight: FontWeight.w600, letterSpacing: 0.2, color: s.accent),
           ),
+          const SizedBox(height: 6),
+          Text(
+            '${a['name'] ?? 'Program'}',
+            style: TextStyle(fontFamily: K.font, fontSize: 19, fontWeight: FontWeight.w500, letterSpacing: -0.2, color: s.ink),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            meta,
+            style: TextStyle(fontFamily: K.font, fontSize: 13, color: s.inkSoft),
+          ),
+          if (week != null) ...[const SizedBox(height: 6), _WeekLine(week)],
+          _BundlePreview(bundle: a['bundle']),
           if (note.isNotEmpty)
             Container(
               margin: const EdgeInsets.fromLTRB(0, 12, 0, 14),
@@ -334,52 +459,387 @@ class _NewAssignment extends StatelessWidget {
             )
           else
             const SizedBox(height: 14),
-          KPrimaryButton(label: 'Add to my plan', icon: Icons.add_rounded, loading: busy, onPressed: onAdd),
+          KTintedButton(
+            label: 'See my plan',
+            trailingIcon: Icons.chevron_right_rounded,
+            onPressed: () => ShellNav.maybeOf(context)?.goTo(1),
+          ),
         ],
       ),
     );
   }
 }
 
-class _AddedRow extends StatelessWidget {
-  const _AddedRow({required this.a});
+/// The programs set before the current one, folded away under "Earlier programs".
+class _EarlierPrograms extends StatefulWidget {
+  const _EarlierPrograms({required this.list});
+  final List<JMap> list;
+
+  @override
+  State<_EarlierPrograms> createState() => _EarlierProgramsState();
+}
+
+class _EarlierProgramsState extends State<_EarlierPrograms> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    return KCard(
+      radius: 20,
+      padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey('coach-earlier'),
+            onTap: () => setState(() => _open = !_open),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Earlier programs (${widget.list.length})',
+                      style: TextStyle(fontFamily: K.font, fontSize: 15, fontWeight: FontWeight.w500, color: s.ink),
+                    ),
+                  ),
+                  Icon(_open ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: s.inkSoft),
+                ],
+              ),
+            ),
+          ),
+          if (_open)
+            for (final a in widget.list) _EarlierRow(a: a),
+        ],
+      ),
+    );
+  }
+}
+
+class _EarlierRow extends StatelessWidget {
+  const _EarlierRow({required this.a});
   final JMap a;
 
   @override
   Widget build(BuildContext context) {
     final s = surfacesOf(context);
-    final acc = a['accepted'];
-    final when = acc is num ? fmtShortDate(DateTime.fromMillisecondsSinceEpoch(acc.toInt())) : null;
-    return KCard(
-      radius: 20,
-      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-      child: Row(
+    final at = a['at'] is num ? DateTime.fromMillisecondsSinceEpoch((a['at'] as num).toInt()) : null;
+    final week = scheduleSummary(assignmentSchedule(a));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10, right: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
+          Text(
+            '${a['name'] ?? 'Program'}',
+            style: TextStyle(fontFamily: K.font, fontSize: 15, color: s.ink),
+          ),
+          if (at != null)
+            Text(
+              'Set ${fmtShortDate(at)}',
+              style: TextStyle(fontFamily: K.font, fontSize: 13, color: s.inkSoft),
+            ),
+          if (week != null) ...[const SizedBox(height: 2), _WeekLine(week)],
+        ],
+      ),
+    );
+  }
+}
+
+/// "Chloe set your program: pick your N training days" — the card a "N days a week" program
+/// leaves until the weekdays are picked (AppStore.pendingWeekPick). Here and on Home; nothing
+/// when no pick is waiting.
+class WeekPickCard extends StatelessWidget {
+  const WeekPickCard({super.key, this.padding = EdgeInsets.zero});
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final pick = context.select<AppStore, JMap?>((st) => st.pendingWeekPick);
+    // The program's days in the order they go onto the weekdays ("Day 1 · Push"), one a line.
+    final days = context.select<AppStore, String>((st) {
+      final routines = asList(st.S['routines']);
+      final ids = asList(at(st.pendingWeekPick, 'routines'));
+      return [
+        for (final id in ids)
+          if (jsFind(routines, (r) => at(r, 'id') == id) case final r?) dayTitle(routines, r),
+      ].join('\n');
+    });
+    if (pick == null) return const SizedBox.shrink();
+    const ink = K.rackPeachInk;
+    final n = (pick['days'] as num).toInt();
+    final coach = pick['coach'] is String ? pick['coach'] as String : 'Your coach';
+    return Padding(
+      padding: padding,
+      child: KCard(
+        key: const ValueKey('coach-pick-days'),
+        color: K.rackPeach,
+        border: BorderSide.none,
+        radius: 24,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.calendar_month_rounded, color: ink),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '$coach set your program: pick your $n training ${n == 1 ? 'day' : 'days'}',
+                    style: const TextStyle(fontFamily: K.font, fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: -0.2, color: ink),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${pick['name'] ?? 'Your program'} is in your plan. Choose the weekdays that suit you and its days go on them in order.',
+              style: TextStyle(fontFamily: K.font, fontSize: 14, height: 1.4, color: ink.withValues(alpha: 0.85)),
+            ),
+            if (days.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              for (final line in days.split('\n'))
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.circle, size: 6, color: ink),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          line,
+                          style: const TextStyle(fontFamily: K.font, fontSize: 14, fontWeight: FontWeight.w600, color: ink),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+            const SizedBox(height: 12),
+            KPrimaryButton(
+              key: const ValueKey('coach-pick-days-button'),
+              label: 'Pick my days',
+              icon: Icons.event_rounded,
+              onPressed: () => pickWeekDays(context),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the weekday picker for the program waiting on one and sets the week from it.
+Future<void> pickWeekDays(BuildContext context) async {
+  final store = context.read<AppStore>();
+  final pick = store.pendingWeekPick;
+  if (pick == null) return;
+  final picked = await showWeekdayPicker(context, (pick['days'] as num).toInt());
+  if (picked == null || !context.mounted) return;
+  store.setPickedWeek(picked);
+  showKToast(context, 'Your training week is set');
+}
+
+/// The assignment's training week, "3 days a week" or "Mon · Thu", with a calendar icon.
+class _WeekLine extends StatelessWidget {
+  const _WeekLine(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    return Row(
+      children: [
+        Icon(Icons.calendar_today_rounded, size: 14, color: s.accent),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            text,
+            style: TextStyle(fontFamily: K.font, fontSize: 13, fontWeight: FontWeight.w600, color: s.ink),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// What is in an assignment: its exercises, day by day ("DAY 1 · PUSH" for a day of the
+/// program's block, engine/blocks.dart; the name only when there are several), a day's warm-up
+/// (engine/warmup.dart) first under "Warm-up" and the rest under "Workout", supersets in their
+/// colours. At most [max] exercises, then "+N more".
+class _BundlePreview extends StatelessWidget {
+  const _BundlePreview({required this.bundle});
+  final dynamic bundle;
+  static const max = 6;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    final all = asList(at(bundle, 'routines'));
+    final routines = [
+      for (final r in all)
+        if (asList(at(r, 'ex')).isNotEmpty) r,
+    ];
+    if (routines.isEmpty) return const SizedBox.shrink();
+    final total = routines.fold<int>(0, (n, r) => n + asList(at(r, 'ex')).length);
+    final rows = <Widget>[];
+    var shown = 0;
+    for (final r in routines) {
+      if (shown >= max) break;
+      final listed = asList(at(r, 'ex'));
+      final ex = [...listed.where(isWarmupExercise), ...listed.where((e) => !isWarmupExercise(e))];
+      final hasWarmup = ex.any(isWarmupExercise);
+      final groups = supersetGroups(ex);
+      if (routines.length > 1) {
+        rows.add(Padding(
+          padding: EdgeInsets.only(top: rows.isEmpty ? 0 : 8, bottom: 4),
+          child: Text(
+            dayTitle(all, r).toUpperCase(),
+            style: TextStyle(fontFamily: K.font, fontSize: 11.5, fontWeight: FontWeight.w600, letterSpacing: 0.6, color: s.inkSoft),
+          ),
+        ));
+      }
+      for (var i = 0; i < ex.length && shown < max; i++, shown++) {
+        final g = groups[i];
+        if (hasWarmup && (i == 0 || isWarmupExercise(ex[i - 1]) != isWarmupExercise(ex[i]))) {
+          rows.add(Padding(
+            padding: EdgeInsets.only(top: i == 0 ? 2 : 6, bottom: 2),
+            child: isWarmupExercise(ex[i])
+                ? const Align(alignment: Alignment.centerLeft, child: KWarmupTag())
+                : Text('Workout', style: TextStyle(fontFamily: K.font, fontSize: 12, fontWeight: FontWeight.w600, color: s.inkSoft)),
+          ));
+        }
+        rows.add(SupersetBar(
+          group: g,
+          width: 4,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(g == null ? 0 : 8, 3, 0, 3),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${a['name'] ?? 'Routine'}',
-                  style: TextStyle(fontFamily: K.font, fontSize: 17, fontWeight: FontWeight.w500, letterSpacing: -0.17, color: s.ink),
-                ),
-                if (when != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    'Added $when',
-                    style: TextStyle(fontFamily: K.font, fontSize: 13, color: s.inkSoft),
-                  ),
+                if (g != null && firstOfGroup(groups, i)) ...[
+                  SupersetTag(g, label: jsString(or(at(ex[i], 'sgName'), ''))),
+                  const SizedBox(height: 4),
                 ],
+                Text(
+                  exName(ex[i]),
+                  style: TextStyle(fontFamily: K.font, fontSize: 14.5, color: s.ink),
+                ),
               ],
             ),
           ),
-          KTintedButton(
-            label: 'Plan',
-            trailingIcon: Icons.chevron_right_rounded,
-            small: true,
-            onPressed: () => ShellNav.maybeOf(context)?.goTo(1),
+        ));
+      }
+    }
+    if (total > shown) {
+      rows.add(Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text('+${total - shown} more', style: TextStyle(fontFamily: K.font, fontSize: 13, color: s.inkSoft)),
+      ));
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows),
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ weekday picker */
+
+/// "Pick your N training days": the seven weekdays, Monday first; resolves to the getDay()
+/// numbers picked (exactly [days] of them), or null when closed.
+Future<List<int>?> showWeekdayPicker(BuildContext context, int days) =>
+    showKSheet<List<int>>(context, (ctx) => _WeekdayPicker(days: days));
+
+class _WeekdayPicker extends StatefulWidget {
+  const _WeekdayPicker({required this.days});
+  final int days;
+
+  @override
+  State<_WeekdayPicker> createState() => _WeekdayPickerState();
+}
+
+class _WeekdayPickerState extends State<_WeekdayPicker> {
+  final _picked = <int>{};
+
+  void _toggle(int d) => setState(() {
+    if (!_picked.remove(d) && _picked.length < widget.days) _picked.add(d);
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    final n = widget.days;
+    final left = n - _picked.length;
+    return KSheet(
+      key: const ValueKey('weekday-picker'),
+      title: 'Pick your $n training ${n == 1 ? 'day' : 'days'}',
+      subtitle: 'Your coach planned ${n == 1 ? '1 day' : '$n days'} a week. Choose the days that suit you — '
+          'the program’s days go on them in order.',
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final d in mondayFirst)
+              _DayToggle(
+                key: ValueKey('weekday-$d'),
+                label: weekdayShort[d],
+                on: _picked.contains(d),
+                onTap: () => _toggle(d),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text(
+          left > 0 ? 'Pick ${left == 1 ? '1 more day' : '$left more days'}.' : 'All set.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontFamily: K.font, fontSize: 13.5, color: s.inkSoft),
+        ),
+        const SizedBox(height: 14),
+        KPrimaryButton(
+          key: const ValueKey('weekday-confirm'),
+          label: 'Set my week',
+          icon: Icons.check_rounded,
+          onPressed: left == 0 ? () => Navigator.pop(context, _picked.toList()) : null,
+        ),
+      ],
+    );
+  }
+}
+
+class _DayToggle extends StatelessWidget {
+  const _DayToggle({super.key, required this.label, required this.on, required this.onTap});
+  final String label;
+  final bool on;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = surfacesOf(context);
+    return Semantics(
+      button: true,
+      selected: on,
+      child: Material(
+        color: on ? s.accent : s.slab2,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 52,
+            height: 52,
+            child: Center(
+              child: Text(
+                label,
+                style: TextStyle(fontFamily: K.font, fontSize: 14, fontWeight: FontWeight.w600, color: on ? s.onAccent : s.ink),
+              ),
+            ),
           ),
-        ],
+        ),
       ),
     );
   }

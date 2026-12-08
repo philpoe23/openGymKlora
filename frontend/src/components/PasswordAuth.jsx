@@ -12,7 +12,7 @@ import { useStore, hasData } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { dateLocale } from '../lib/i18n-core.js'
-import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, passwordResetRedeem } from '../lib/api.js'
+import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, passwordResetRedeem, passwordForgot } from '../lib/api.js'
 import { askAddDeviceData } from '../sheets.jsx'
 import { Row, Button } from './ui.jsx'
 
@@ -62,6 +62,7 @@ export function passwordError(e) {
     case 'last-way-in': return t('This password is the only way into your profile, so it cannot be removed.')
     case 'reset-invalid': return t('That reset code is wrong or has expired. Ask your admin for a new one.')
     case 'disabled': return t('This account has been disabled.')
+    case 'staff-only': return t('This sign-in is for Klora staff. Clients, please use the Klora app.')
     case 'busy': return t('The server is busy. Try again in a moment.')
   }
   return e?.message || t('Sign-in failed')
@@ -82,72 +83,118 @@ async function signedIn(u, close) {
 const field = { autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false }
 const codeStyle = { letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }
 
-/* Sign in with name (or the profile's sign-in e-mail) and password, or — one tap away — redeem a reset code from the admin, which
-   sets a new password and signs in. `onPasskey`, when given, offers the passkey instead. The
+/* Sign in with name (or the profile's sign-in e-mail) and password. "Forgot your password?" asks
+   for the e-mail address and the server mails a one-hour link (POST /api/login/password-forgot),
+   which opens ResetPasswordForm below. `onPasskey`, when given, offers the passkey instead. The
    inputs carry the autocomplete names password managers look for, inside a real form. */
 export function PasswordSignInSheet({ close, onPasskey }) {
-  const [mode, setMode] = useState('signin')   // 'signin' | 'reset'
+  const mailOn = !!useStore(s => s.config)?.password_mail
+  const [mode, setMode] = useState('signin')   // 'signin' | 'forgot' | 'sent'
   const [name, setName] = useState('')
   const [pw, setPw] = useState('')
-  const [code, setCode] = useState('')
-  const [next, setNext] = useState('')
-  const [again, setAgain] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const nameRef = useRef(null)
-  useEffect(() => { setTimeout(() => nameRef.current?.focus(), 250) }, [])
-  const reset = mode === 'reset'
+  useEffect(() => { setTimeout(() => nameRef.current?.focus(), 250) }, [mode])
+  const go = m => { setErr(null); setMode(m) }
   const submit = async ev => {
     ev.preventDefault()
     if (busy) return
     const n = name.trim()
-    const bad = !n ? t('Enter your name or e-mail.')
-      : !reset && !pw ? t('Enter your password.')
-      : reset && !code.trim() ? t('Enter the reset code.')
-      : reset && length(next) < MIN_PASSWORD ? t('Use at least {0} characters.', MIN_PASSWORD)
-      // A typo here is only found at the next sign-in, and fixing it takes another code.
-      : reset && next !== again ? t('The two passwords are not the same.')
-      : null
+    if (mode === 'forgot') {
+      if (!looksLikeEmail(n)) { setErr(t('Enter the e-mail address on your profile.')); return }
+      setBusy(true); setErr(null)
+      try { await passwordForgot(n); setMode('sent') }
+      catch (e) { setErr(e?.data?.code === 'mail-off' ? t('Password reset by e-mail is not set up on this server. Ask the owner to reset it.') : passwordError(e)) }
+      finally { setBusy(false) }
+      return
+    }
+    const bad = !n ? t('Enter your name or e-mail.') : !pw ? t('Enter your password.') : null
     if (bad) { setErr(bad); return }
     setBusy(true); setErr(null)
-    try { await signedIn(reset ? await passwordResetRedeem(n, code.trim(), next) : await passwordLogin(n, pw), close) }
+    try { await signedIn(await passwordLogin(n, pw), close) }
     catch (e) { setErr(passwordError(e)) }
     finally { setBusy(false) }
   }
+  if (mode === 'sent') return <>
+    <h3>{t('Check your e-mail')}</h3>
+    <div className="muted small" style={{ marginBottom: 16, lineHeight: 1.45 }}>
+      {t('If {0} is on a staff profile, a link to choose a new password is on its way. It works for an hour. Nothing there? Check spam, or try again in a couple of minutes.', name.trim())}</div>
+    <Button type="button" variant="primary" onClick={() => go('signin')}>{t('Back to sign in')}</Button>
+  </>
+  if (mode === 'forgot') return <>
+    <h3>{t('Forgot your password?')}</h3>
+    <div className="muted small" style={{ marginBottom: 14 }}>{mailOn
+      ? t('Enter the e-mail address on your profile and we’ll send you a link to choose a new password.')
+      : t('Password reset by e-mail is not set up on this server. Ask the owner to reset it.')}</div>
+    {mailOn && <form onSubmit={submit} noValidate>
+      <input ref={nameRef} className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder={t('E-mail address')} maxLength={254}
+        value={name} onChange={e => setName(e.target.value)} {...field} />
+      {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
+      <div style={{ height: 12 }} />
+      <Button type="submit" variant="primary" icon="envelope" disabled={busy}>{busy ? t('Sending…') : t('Email me a reset link')}</Button>
+    </form>}
+    <div style={{ height: 8 }} />
+    <Button type="button" variant="ghost" className="dim" onClick={() => go('signin')}>{t('Back to sign in')}</Button>
+  </>
   return <>
-    <h3>{reset ? t('Reset your password') : t('Sign in with password')}</h3>
-    <div className="muted small" style={{ marginBottom: 14 }}>{reset
-      ? t('Enter the code your admin gave you and choose a new password. It signs you out everywhere else.')
-      : t('Use your profile name (or the e-mail you added to it) and your password.')}</div>
+    <h3>{t('Sign in with password')}</h3>
+    <div className="muted small" style={{ marginBottom: 14 }}>{t('Use your profile name (or the e-mail you added to it) and your password.')}</div>
     <form onSubmit={submit} noValidate>
       {/* One field for both: the server looks an entry with an "@" up as an e-mail first. Not
           type="email", which would refuse a plain name. */}
       <input ref={nameRef} className="input" name="username" autoComplete="username" placeholder={t('Name or e-mail')} maxLength={254}
         value={name} onChange={e => setName(e.target.value)} {...field} />
       <div style={{ height: 10 }} />
-      {reset ? <>
-        <input className="input" name="reset-code" autoComplete="one-time-code" placeholder={t('Reset code')} maxLength={20}
-          value={code} onChange={e => setCode(e.target.value.toUpperCase())} {...field} style={codeStyle} />
-        <div style={{ height: 10 }} />
-        <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('New password')}
-          value={next} onChange={e => setNext(e.target.value)} />
-        <div style={{ height: 10 }} />
-        <input className="input" type="password" name="new-password-again" autoComplete="new-password" placeholder={t('Repeat the password')}
-          value={again} onChange={e => setAgain(e.target.value)} />
-        <div className="dim small" style={{ marginTop: 6 }}>{t('At least {0} characters. A few unrelated words make a good one.', MIN_PASSWORD)}</div>
-      </> : <input className="input" type="password" name="password" autoComplete="current-password" placeholder={t('Password')}
-        value={pw} onChange={e => setPw(e.target.value)} />}
+      <input className="input" type="password" name="password" autoComplete="current-password" placeholder={t('Password')}
+        value={pw} onChange={e => setPw(e.target.value)} />
+      <div className="pw-forgot"><button type="button" className="linkbtn" onClick={() => go('forgot')}>{t('Forgot your password?')}</button></div>
       {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
       <div style={{ height: 12 }} />
-      <Button type="submit" variant="primary" disabled={busy}>{reset ? t('Set password & sign in') : t('Sign in')}</Button>
+      <Button type="submit" variant="primary" disabled={busy}>{t('Sign in')}</Button>
     </form>
-    <div style={{ height: 8 }} />
-    <Button type="button" variant="ghost" className="dim" onClick={() => { setErr(null); setMode(reset ? 'signin' : 'reset') }}>
-      {reset ? t('Sign in with password') : t('Have a reset code from your admin?')}</Button>
-    {onPasskey && !reset && webauthnOK() && <>
+    {onPasskey && webauthnOK() && <>
       <div style={{ height: 8 }} />
       <Button type="button" icon="fingerprint" onClick={() => { close(); onPasskey() }}>{t('Sign in with passkey')}</Button>
     </>}
+  </>
+}
+
+/* The page the e-mailed link opens (#/reset?e=<e-mail>&c=<code>): a new password, twice, and
+   signed in. The code is the link's; nobody types it. */
+export function ResetPasswordForm({ email, code, done }) {
+  const [next, setNext] = useState('')
+  const [again, setAgain] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  const submit = async ev => {
+    ev.preventDefault()
+    if (busy) return
+    const bad = length(next) < MIN_PASSWORD ? t('Use at least {0} characters.', MIN_PASSWORD)
+      : next !== again ? t('The two passwords are not the same.') : null
+    if (bad) { setErr(bad); return }
+    setBusy(true); setErr(null)
+    try { await signedIn(await passwordResetRedeem(email, code, next), done) }
+    catch (e) { setErr(e?.data?.code === 'reset-invalid' ? t('This link has expired or was already used. Ask for a new one from the sign-in page.') : passwordError(e)) }
+    finally { setBusy(false) }
+  }
+  return <>
+    <h3>{t('Choose a new password')}</h3>
+    <div className="muted small" style={{ marginBottom: 14 }}>{t('For {0}. It signs you out everywhere else.', email)}</div>
+    <form onSubmit={submit} noValidate>
+      <input type="text" name="username" autoComplete="username" value={email} readOnly hidden />
+      <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('New password')} autoFocus
+        value={next} onChange={e => setNext(e.target.value)} />
+      <div style={{ height: 10 }} />
+      <input className="input" type="password" name="new-password-again" autoComplete="new-password" placeholder={t('Repeat the password')}
+        value={again} onChange={e => setAgain(e.target.value)} />
+      <div className="dim small" style={{ marginTop: 6 }}>{t('At least {0} characters. A few unrelated words make a good one.', MIN_PASSWORD)}</div>
+      {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
+      <div style={{ height: 12 }} />
+      <Button type="submit" variant="primary" disabled={busy}>{t('Set password & sign in')}</Button>
+    </form>
+    <div style={{ height: 8 }} />
+    <Button type="button" variant="ghost" className="dim" onClick={() => done(false)}>{t('Back to sign in')}</Button>
   </>
 }
 export const openPasswordSignIn = onPasskey => ui().openSheet(close => <PasswordSignInSheet close={close} onPasskey={onPasskey} />)
@@ -155,6 +202,8 @@ export const openPasswordSignIn = onPasskey => ui().openSheet(close => <Password
 /* The password half of creating a profile. Name and invite code are the caller's state, so
    switching between passkey and password on the sign-up sheet keeps what was typed. */
 export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, setCode }) {
+  // Klora: with the web sign-in for staff only, the code is a staff invite (GET /api/config).
+  const staff = useStore(s => !!s.config?.staff_only)
   const [email, setEmail] = useState('')
   const [pw, setPw] = useState('')
   const [again, setAgain] = useState('')
@@ -191,9 +240,9 @@ export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, s
     <div className="dim small" style={{ marginTop: 6 }}>{t('Lets you sign in with it instead of your name. Nothing is ever sent to it.')}</div>
     {inviteOnly && <>
       <div style={{ height: 10 }} />
-      <input className="input" placeholder={t('Invite code')} maxLength={40} value={code}
+      <input className="input" placeholder={staff ? t('Staff invite code') : t('Invite code')} aria-label={staff ? t('Staff invite code') : t('Invite code')} maxLength={40} value={code}
         onChange={e => setCode(e.target.value.toUpperCase())} style={codeStyle} />
-      <div className="dim small" style={{ marginTop: 6 }}>{t('This app is invite-only. Enter the code you were given.')}</div>
+      <div className="dim small" style={{ marginTop: 6 }}>{staff ? t('New staff profiles need an invite code from Klora staff.') : t('This app is invite-only. Enter the code you were given.')}</div>
     </>}
     <div style={{ height: 10 }} />
     <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('Password')}

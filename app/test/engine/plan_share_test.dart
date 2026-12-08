@@ -445,6 +445,9 @@ void main() {
     });
   });
 
+  // A routine's warm-up (warm-up exercises flagged `wu`) and a day's block travelling through a
+  // plan file: test/engine/warmup_test.dart and test/engine/blocks_test.dart.
+
   // skipped: speed.test.js "prints a plan in the profile's speed unit" and plan-print.test.js —
   // planPrintHTML is the HTML print view, not ported (DOM/web-only).
   // skipped: workout-media.test.js 'a routine saved from the workout, and a plan file built from

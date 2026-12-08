@@ -9,14 +9,19 @@ import { t, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
 import { supersetUnits, moveRoutineEntry, cleanupSg, exLine, defaultConfig } from '../lib/history.js'
 import { Thumb } from '../components/Media.jsx'
 import { glyphPicker, exercisePicker, exConfigSheet, confirmSheet, supersetSheet } from '../sheets.jsx'
+import { supersetColors } from '../lib/superset-colors.js'
 import { supersetMeta, setSupersetMeta } from '../lib/superset-meta.js'
 import { fmtRest } from '../lib/duration.js'
 import Icon from '../components/Icon.jsx'
 import { glyphOf } from '../lib/glyphs.js'
-import { Button, Row, SelectRow, Switch } from '../components/ui.jsx'
+import { Button, Row, SelectRow, Switch, BackButton } from '../components/ui.jsx'
 import SwipeRow from '../components/SwipeRow.jsx'
 import { workoutControls } from '../lib/workout-controls.js'
-import { copyRoutine, deleteRoutine, replaceSlotExercise } from '../lib/routines.js'
+import { copyRoutine, deleteRoutine, replaceSlotExercise, routineDays, toggleRoutineDay, setRoutineWeekday } from '../lib/routines.js'
+import { DAYS, DAYN, weekOrder, weekStartOf } from '../lib/format.js'
+import { warmupFirst, warmupInsertAt, asWarmupConfig, isWarmupExercise } from '../lib/warmup.js'
+import { blocksOf, blockOfRoutine, moveIntoBlock, takeOutOfBlock } from '../lib/blocks.js'
+import { Dropdown } from '../components/Pickers.jsx'
 import { planPrintHTML, printPlan } from '../lib/plan-share.js'
 import { markEntryUndone } from '../lib/sync-merge.js'
 import { MOBILE, printHtml } from '../lib/mobile.js'
@@ -369,12 +374,15 @@ export default function RoutineEdit() {
   const update = useStore(s => s.update)
   const toast = useUI(s => s.toast)
   const r = S.routines.find(x => x.id === id)
+  // Klora staff train each day on one weekday (lib/routines.js setRoutineWeekday).
+  const staff = !!useStore(s => s.user)?.admin
   useEffect(() => { if (!r) nav('/plan') }, [!!r])
   // Editing here has no explicit "save" — every field change persists immediately. A single
   // auto-backup on the way out (not per keystroke) covers the whole editing session, deletion
   // included: this still unmounts after the delete button navigates away.
   useEffect(() => () => useStore.getState().autoBackupNow(), [])
-  const edit = fn => update(s => { fn(s.routines.find(x => x.id === id).ex) })
+  // Every edit ends with the warm-up exercises back on top (lib/warmup.js), whatever moved.
+  const edit = fn => update(s => { const ex = s.routines.find(x => x.id === id).ex; fn(ex); warmupFirst(ex) })
   const reorder = useRoutineReorder(r, r?.ex || [], (sourceIndex, targetSlot) => {
     edit(exercises => { reorderRoutineUnit(exercises, sourceIndex, targetSlot) })
   })
@@ -444,13 +452,24 @@ export default function RoutineEdit() {
       exConfigSheet(ex, null, cfg => edit(x => { x.push({ id: ex.id, ...cfg }) }), null, r)
     }
   })
+  // Klora: a warm-up exercise goes in after the last one, its sets all warm-up sets.
+  const addWarmup = () => exercisePicker((ex, quick) => {
+    const put = cfg => edit(x => { x.splice(warmupInsertAt(x), 0, asWarmupConfig({ id: ex.id, ...cfg })) })
+    if (quick) {
+      put(defaultConfig(ex.id))
+      toast(t('“{0}” added to the warm-up', exerciseNameText(ex)))
+    } else exConfigSheet(ex, null, put, null, r)
+  }, { title: t('Add a warm-up exercise') })
+  const warmCount = warmupInsertAt(r.ex)
 
   const units = supersetUnits(r.ex)
   const unitFirst = new Set(units.filter(u => u.length > 1).map(u => u[0]))
   // Each superset gets a letter and each member its place in the round (A1, A2, B1…), so the
   // order you do them in reads off the list (#293).
+  // Each superset also wears its own rack colour (Klora, lib/superset-colors.js).
+  const ssColors = supersetColors(r.ex)
   const ssPos = new Map()
-  units.filter(u => u.length > 1).forEach((u, k) => u.forEach((idx, n) => ssPos.set(idx, String.fromCharCode(65 + (k % 26)) + (n + 1))))
+  ssColors.groups.forEach(g => g.indices.forEach((idx, n) => ssPos.set(idx, g.letter + (n + 1))))
   const unitOf = new Map(units.flatMap(u => u.map(idx => [idx, u])))
   const editSuperset = i => {
     const sg = r.ex[i]?.sg
@@ -461,16 +480,44 @@ export default function RoutineEdit() {
   const profile = activeProfile(S)
   const missingCount = profile ? r.ex.filter(e => !exAvailable(S, exOr(e.id))).length : 0
   const swipe = workoutControls(S).swipeSets
+  const onDays = routineDays(S, id)
+  // Klora: the block this day is in (lib/blocks.js), and where Back goes.
+  const inBlock = blockOfRoutine(S.routines, id)
+  const back = inBlock ? '/plan/b/' + inBlock.block.id : '/plan'
+  const allBlocks = blocksOf(S.routines).blocks
+  const setBlock = v => update(s => { if (v) moveIntoBlock(s, id, v); else takeOutOfBlock(s, id) })
 
   return <div className="narrow">
+    <BackButton label={inBlock ? inBlock.block.name : t('My plan')} onClick={() => nav(back)} />
     <div className="hdr">
-      <button className="iconbtn" onClick={() => nav('/plan')} aria-label={t('Plan')}><Icon name="chevronLeft" /></button>
-      <div style={{ flex: 1, margin: '0 12px' }}>
+      <div style={{ flex: 1, marginInlineEnd: 12 }}>
         <input className="input" defaultValue={r.name} style={{ fontWeight: 600, fontSize: 20, letterSpacing: '-.021em' }}
           onChange={e => update(s => { s.routines.find(x => x.id === id).name = e.target.value.trim() || t('Routine') })} />
       </div>
       <button className="iconbtn" aria-label={t('Pick an icon')} onClick={() => glyphPicker(r.emoji, g => update(s => { s.routines.find(x => x.id === id).emoji = g }))}><Icon name={glyphOf(r.emoji)} /></button>
     </div>
+
+    {/* Klora: a routine is one session, the workout for one day; this row says which days of
+        the week it is on (S.week, the same days Schedule shows). */}
+    {inBlock && <button type="button" className="re-crumb" onClick={() => nav(back)}>
+      <span className="bl-n">{inBlock.index + 1}</span>{t('Day {0} of {1} in {2}', inBlock.index + 1, inBlock.block.days.length, inBlock.block.name)}
+    </button>}
+    <div className="re-days">
+      <div className="re-days-h"><b>{staff ? t('Weekday') : t('Weekdays')}</b><span>{staff ? t('This day is one workout. Pick the weekday you train it.') : t('This day is one workout. Pick the weekdays you train it.')}</span></div>
+      <div className="re-days-row" role="group" aria-label={t('Days')}>
+        {weekOrder(weekStartOf(S)).map(d => {
+          const on = onDays.includes(d)
+          return <button key={d} type="button" className={'re-day' + (on ? ' on' : '')} aria-pressed={on} aria-label={t(DAYN[d])}
+            onClick={() => update(s => { (staff ? setRoutineWeekday : toggleRoutineDay)(s, id, d) })}>{t(DAYS[d])}</button>
+        })}
+      </div>
+      {!onDays.length && <div className="re-days-f">{t('Not on any weekday yet. You can still start it any time from Start workout.')}</div>}
+    </div>
+    {allBlocks.length > 0 && <div className="re-block-pick">
+      <span>{t('Block')}</span>
+      <Dropdown label={t('Block')} value={inBlock?.block.id || ''} onChange={setBlock}
+        options={[...allBlocks.map(b => ({ value: b.id, label: b.name })), { value: '', label: t('Not in a block') }]} />
+    </div>}
 
     <div className="sect-b" style={{ marginBottom: 16 }}>
       <SelectRow icon="chartLine" title={t('Progression')} sheetTitle={t('Progression')}
@@ -507,7 +554,10 @@ export default function RoutineEdit() {
         had to be scrolled to the bottom before anything could be added. */}
     <div className="row between plan-sec-h routine-ex-h">
       <h4 className="sec">{t('Exercises')}</h4>
-      <Button size="sm" variant="tinted" icon="plus" onClick={addExercise}>{t('Add exercise')}</Button>
+      <div className="row" style={{ gap: 6 }}>
+        <Button size="sm" variant="tinted" icon="sunrise" onClick={addWarmup}>{t('Add warm-up')}</Button>
+        <Button size="sm" variant="tinted" icon="plus" onClick={addExercise}>{t('Add exercise')}</Button>
+      </div>
     </div>
     {r.ex.length ? <div ref={reorder.listRef} onClickCapture={reorder.onClickCapture}
       className={'list routine-list' + (reorder.drag ? ' is-reordering' : '')}>{r.ex.map((e, i) => {
@@ -525,8 +575,9 @@ export default function RoutineEdit() {
       // to take it out. The row itself is no button (it holds the link and Move buttons, which a
       // screen reader would lose inside one): the name is, a real <button> a click bubbles up
       // from. The long press treats it as the row (data-row-open, useRoutineReorder).
-      const item = <div className={'item' + (inSS.has(i) ? ' in-ss' : '')} onClick={() => {
-          exConfigSheet(ex, e, cfg => edit(x => { x[i] = { id: x[i].id, sg: x[i].sg, ...(x[i].sg ? { sgName: x[i].sgName, sgRest: x[i].sgRest } : {}), ...cfg }; cleanupSg(x) }), removeHere, r, null, () => replace(i))
+      const ssc = ssColors.at(i)
+      const item = <div className={'item' + (inSS.has(i) ? ' in-ss' : '') + (ssc ? ' ssg' : '') + (e.wu ? ' is-wu' : '')} data-ss={ssc?.tier} onClick={() => {
+          exConfigSheet(ex, e, cfg => edit(x => { x[i] = { id: x[i].id, sg: x[i].sg, ...(x[i].sg ? { sgName: x[i].sgName, sgRest: x[i].sgRest } : {}), ...cfg, ...(x[i].wu ? { wu: true } : {}) }; cleanupSg(x) }), removeHere, r, null, () => replace(i))
         }}>
           {/* Shown on pointer devices only (index.css .routine-grip); the Move buttons and the
               long press stay the way in for a keyboard and a finger. */}
@@ -547,10 +598,14 @@ export default function RoutineEdit() {
       return <div key={i} data-routine-row data-ex-index={i}
         className={'routine-drag-row' + (isDragging ? ' is-dragging' : '')}
         style={isDragging ? { transform: `translate3d(0, ${reorder.drag.deltaY}px, 0)` } : undefined}>
+        {/* The warm-up block on top, then the workout (lib/warmup.js keeps them in that order). */}
+        {i === 0 && isWarmupExercise(e) && <div className="re-block wu">{t('Warm-up')}<span>{t('Warm-up sets only. They don’t count toward progression or records.')}</span></div>}
+        {i === warmCount && warmCount > 0 && <div className="re-block">{t('Workout')}</div>}
         {unitFirst.has(i) && (() => {
           const meta = supersetMeta(r.ex, unitOf.get(i))
-          return <button type="button" className="ss-label ss-label-btn" onClick={() => editSuperset(i)} title={t('Name and rest of this superset')}>
-            <Icon name="link" /><span className="ss-label-name">{meta.name || t('Superset')}</span>
+          const g = ssColors.at(i)
+          return <button type="button" className={'ss-label ss-label-btn' + (g ? ' ssg' : '')} data-ss={g?.tier} onClick={() => editSuperset(i)} title={t('Name and rest of this superset')}>
+            <span className="ss-tag"><Icon name="link" />{t('Superset')} {g?.letter}</span>{meta.name && <span className="ss-label-name">{meta.name}</span>}
             {meta.rest > 0 && <span className="dim">· {t('{0} rest after each round', fmtRest(meta.rest))}</span>}
             <Icon name="pencil" />
           </button>
@@ -584,18 +639,19 @@ export default function RoutineEdit() {
     <div className="small dim row" style={{ margin: '10px 2px', gap: 5 }}><Icon name="link" style={{ fontSize: 13 }} />{t('Tap the link button on an exercise to superset it with the one above. You’ll do them back-to-back.')}</div>
     <Button onClick={() => {
       const copy = copyRoutine(r, t('Copy'))
-      update(s => { s.routines.push(copy) })
+      update(s => { s.routines.splice(s.routines.findIndex(x => x.id === id) + 1, 0, copy) })
       nav('/plan/r/' + copy.id)
-    }}>{t('Copy routine')}</Button>
+    }}>{inBlock ? t('Duplicate day') : t('Copy routine')}</Button>
     <div style={{ height: 10 }} />
     <Button disabled={!r.ex.length} onClick={printRoutine}>{t('Print / Save as PDF')}</Button>
     <div style={{ height: 10 }} />
     <Button variant="danger" onClick={() => confirmSheet({
-      title: t('Delete routine?'), message: t('“{0}” and its exercises will be removed.', r.name), confirmText: t('Delete'), danger: true,
+      title: inBlock ? t('Delete this day?') : t('Delete routine?'), message: t('“{0}” and its exercises will be removed.', r.name), confirmText: t('Delete'), danger: true,
       onConfirm: () => {
+        const to = inBlock && inBlock.block.days.length > 1 ? back : '/plan'
         update(s => { deleteRoutine(s, id) })
-        nav('/plan')
+        nav(to)
       }
-    })}>{t('Delete routine')}</Button>
+    })}>{inBlock ? t('Delete day') : t('Delete routine')}</Button>
   </div>
 }

@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { passwordError, PasswordSignInSheet, PasswordRegisterForm, PasswordRow, PasswordSheet, EmailSheet, looksLikeEmail } from './PasswordAuth.jsx'
+import { passwordError, PasswordSignInSheet, ResetPasswordForm, PasswordRegisterForm, PasswordRow, PasswordSheet, EmailSheet, looksLikeEmail } from './PasswordAuth.jsx'
 import { normalizeEmail } from '../../../api/password.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => {
   state.passwordLogin = vi.fn()
   state.passwordRegister = vi.fn()
   state.passwordResetRedeem = vi.fn()
+  state.passwordForgot = vi.fn(async () => ({ ok: true }))
+  state.config = { password_login: true, password_mail: true }
   state.passkeyAssertion = vi.fn(async () => ({ cid: 'c1', credential: { id: 'k1' } }))
   state.api = vi.fn(async (path, init) => {
     state.calls.push({ path, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null })
@@ -29,7 +31,7 @@ const mocks = vi.hoisted(() => {
     return a ?? {}
   })
   state.snapshot = () => ({
-    S: {}, config: { password_login: true },
+    S: {}, config: state.config,
     setUser: state.setUser, adoptProfile: state.adoptProfile, pushState: state.pushState, pullState: state.pullState,
   })
   return state
@@ -52,6 +54,7 @@ vi.mock('../lib/api.js', () => ({
   passwordLogin: (...a) => mocks.passwordLogin(...a),
   passwordRegister: (...a) => mocks.passwordRegister(...a),
   passwordResetRedeem: (...a) => mocks.passwordResetRedeem(...a),
+  passwordForgot: (...a) => mocks.passwordForgot(...a),
 }))
 vi.mock('../sheets.jsx', () => ({ askAddDeviceData: vi.fn() }))
 
@@ -81,6 +84,7 @@ const click = async (host, text) => { act(() => button(host, text).click()); awa
 
 beforeEach(() => {
   mocks.webauthn = true
+  mocks.config = { password_login: true, password_mail: true }
   mocks.hasData = false
   mocks.sheets.length = 0
   mocks.answers = {}
@@ -136,29 +140,27 @@ describe('PasswordSignInSheet', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
-  it('redeems a reset code with a new password; a too-short or mistyped one is caught before any request', async () => {
-    mocks.passwordResetRedeem.mockResolvedValue({ id: 'u1', name: 'Ana' })
+  it('forgot password: asks for the e-mail and sends a link, with no reset code to type', async () => {
     const host = mount(<PasswordSignInSheet close={() => {}} />)
-    act(() => button(host, 'Have a reset code from your admin?').click())
-    expect(host.querySelector('h3').textContent).toBe('Reset your password')
-    type(byPlaceholder(host, 'Name or e-mail'), 'Ana')
-    type(byPlaceholder(host, 'Reset code'), 'k7wq-2mzp-4hxa')
-    type(byPlaceholder(host, 'New password'), 'short')
+    act(() => button(host, 'Forgot your password?').click())
+    expect(host.querySelector('h3').textContent).toBe('Forgot your password?')
+    expect(byPlaceholder(host, 'Reset code')).toBeFalsy()
+    type(byPlaceholder(host, 'E-mail address'), 'ana')
     await submit(host)
-    expect(alertText(host)).toBe('Use at least 8 characters.')
-    expect(mocks.passwordResetRedeem).not.toHaveBeenCalled()
-    // A typo would only show at the next sign-in, and cost another code from the admin.
-    const again = byPlaceholder(host, 'Repeat the password')
-    expect(again.getAttribute('autocomplete')).toBe('new-password')
-    type(byPlaceholder(host, 'New password'), 'a brand new passphrase')
-    type(again, 'a brand new passphrse')
+    expect(alertText(host)).toBe('Enter the e-mail address on your profile.')
+    expect(mocks.passwordForgot).not.toHaveBeenCalled()
+    type(byPlaceholder(host, 'E-mail address'), 'ana@example.com')
     await submit(host)
-    expect(alertText(host)).toBe('The two passwords are not the same.')
-    expect(mocks.passwordResetRedeem).not.toHaveBeenCalled()
-    type(again, 'a brand new passphrase')
-    await submit(host)
-    expect(mocks.passwordResetRedeem).toHaveBeenCalledWith('Ana', 'K7WQ-2MZP-4HXA', 'a brand new passphrase')
-    expect(mocks.setUser).toHaveBeenCalled()
+    expect(mocks.passwordForgot).toHaveBeenCalledWith('ana@example.com')
+    expect(host.querySelector('h3').textContent).toBe('Check your e-mail')
+  })
+
+  it('forgot password without e-mail set up says to ask the owner', () => {
+    mocks.config = { password_login: true }
+    const host = mount(<PasswordSignInSheet close={() => {}} />)
+    act(() => button(host, 'Forgot your password?').click())
+    expect(host.textContent).toContain('Ask the owner to reset it')
+    expect(host.querySelector('form')).toBeNull()
   })
 
   it('the one field takes an e-mail as well as a name, long enough for either, and sends it as typed', async () => {
@@ -179,16 +181,23 @@ describe('PasswordSignInSheet', () => {
     expect(mocks.setUser).toHaveBeenCalledWith({ id: 'u1', name: 'Ana' }, { adopt: true })
   })
 
-  it('a reset code is redeemed with the e-mail too', async () => {
+  it('the e-mailed link sets a new password: too short or mistyped is caught before any request', async () => {
     mocks.passwordResetRedeem.mockResolvedValue({ id: 'u1', name: 'Ana' })
-    const host = mount(<PasswordSignInSheet close={() => {}} />)
-    act(() => button(host, 'Have a reset code from your admin?').click())
-    type(byPlaceholder(host, 'Name or e-mail'), 'ana@example.com')
-    type(byPlaceholder(host, 'Reset code'), 'K7WQ-2MZP-4HXA')
+    const done = vi.fn()
+    const host = mount(<ResetPasswordForm email="ana@example.com" code="K7WQ-2MZP-4HXA" done={done} />)
+    type(byPlaceholder(host, 'New password'), 'short')
+    await submit(host)
+    expect(alertText(host)).toBe('Use at least 8 characters.')
     type(byPlaceholder(host, 'New password'), 'a brand new passphrase')
+    type(byPlaceholder(host, 'Repeat the password'), 'a brand new passphrse')
+    await submit(host)
+    expect(alertText(host)).toBe('The two passwords are not the same.')
+    expect(mocks.passwordResetRedeem).not.toHaveBeenCalled()
     type(byPlaceholder(host, 'Repeat the password'), 'a brand new passphrase')
     await submit(host)
     expect(mocks.passwordResetRedeem).toHaveBeenCalledWith('ana@example.com', 'K7WQ-2MZP-4HXA', 'a brand new passphrase')
+    expect(mocks.setUser).toHaveBeenCalled()
+    expect(done).toHaveBeenCalled()
   })
 
   it('offers the passkey only when the caller hands one over and this browser can make one', () => {

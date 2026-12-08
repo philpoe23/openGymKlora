@@ -49,6 +49,11 @@ dependencies:
   # video_player has no Windows implementation of its own; this one plays the demos in the
   # Windows desktop build used during development. Android and iOS don't use it.
   video_player_win: ^3.3.2
+  # "Continue with Google" on the sign-in screen (v7 API: GoogleSignIn.instance.initialize, then
+  # authenticate()). Client ids: lib/config.dart; setup: docs/GOOGLE_SIGN_IN.md.
+  google_sign_in: ^7.2.0
+  # Opens the trainer's exercise video links in the browser or the YouTube app.
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:

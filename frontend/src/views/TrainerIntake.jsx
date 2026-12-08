@@ -37,8 +37,8 @@ const meds = m => m?.yes ? 'On medication' + (m.details ? ': ' + m.details : '')
 
 export default function Intake({ intake, name }) {
   if (!intake) return <div className="tr-empty">
-    <h3>No forms yet</h3>
-    <p style={{ margin: 0 }}>{name || 'They'} fill in the consultation and health check when they first sign in to the app. Their answers land here.</p>
+    <h3>No onboarding forms yet</h3>
+    <p style={{ margin: '0 auto' }}>{name || 'They'} fill in the consultation and health check when they first sign in to the app. Their answers land here.</p>
   </div>
   const a = intake.answers || {}, s = intake.assessment || {}
   const ab = a.about || {}, em = a.emergency || {}, h = a.health || {}, g = a.goals || {}, t = a.training || {}, act = a.activity || {}

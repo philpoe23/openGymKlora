@@ -231,6 +231,31 @@ class KChip extends StatelessWidget {
   }
 }
 
+/// The peach "Warm-up" pill above a warm-up exercise's name (engine/warmup.dart; the web's
+/// `.wu-tag`): a solid peach fill with its ink and a sunrise.
+class KWarmupTag extends StatelessWidget {
+  const KWarmupTag({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 2, 10, 2),
+      decoration: BoxDecoration(color: K.rackPeach, borderRadius: BorderRadius.circular(K.radiusPill)),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.wb_twilight_rounded, size: 13, color: K.rackPeachInk),
+          SizedBox(width: 5),
+          Text(
+            'Warm-up',
+            style: TextStyle(fontFamily: K.font, fontSize: 12, fontWeight: FontWeight.w600, color: K.rackPeachInk, height: 1.3),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// A quick-reply chip (`.chip.nocap`): a slab pill with a rim, pressable.
 class KActionChip extends StatelessWidget {
   const KActionChip(this.label, {super.key, required this.onTap});

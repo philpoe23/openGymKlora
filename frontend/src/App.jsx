@@ -33,6 +33,7 @@ import Home from './views/Home.jsx'
 import CheckIn from './views/CheckIn.jsx'
 import Plan from './views/Plan.jsx'
 import RoutineEdit from './views/RoutineEdit.jsx'
+import BlockEdit from './views/BlockEdit.jsx'
 import Workout from './views/Workout.jsx'
 import Stats from './views/Stats.jsx'
 import History from './views/History.jsx'
@@ -45,6 +46,7 @@ import Admin from './views/Admin.jsx'
 import Trainer, { TrainerClient } from './views/Trainer.jsx'
 import Coaching from './views/Coaching.jsx'
 import Programs, { ProgramEdit } from './views/Programs.jsx'
+import Forms, { FormEdit } from './views/Forms.jsx'
 import CoachChat from './views/CoachChat.jsx'
 import Measurements from './views/Measurements.jsx'
 import CoachIntake from './views/CoachIntake.jsx'
@@ -186,6 +188,12 @@ function Shell() {
     document.body.classList.toggle('no-tabbar', inWorkout)
     return () => document.body.classList.remove('no-tabbar')
   }, [inWorkout])
+  // Klora staff work at a computer: their pages use the window's width (klora.css body.staff).
+  const staff = !!user?.admin
+  useEffect(() => {
+    document.body.classList.toggle('staff', staff)
+    return () => document.body.classList.remove('staff')
+  }, [staff])
   // The chat owns the bottom of the screen as well: its composer sits where the tabs would be.
   // The first-launch card has no tabs either: they changed the route behind it.
   const noTabs = inWorkout || loc.pathname === '/coach' || needsMobileOnboarding
@@ -213,6 +221,7 @@ function Shell() {
               {S.checkIn !== false && <Route path="/checkin" element={<CheckIn />} />}
               <Route path="/plan" element={<Plan />} />
               <Route path="/plan/r/:id" element={<RoutineEdit />} />
+              <Route path="/plan/b/:id" element={<BlockEdit />} />
               <Route path="/workout" element={<Workout />} />
               <Route path="/stats" element={<Stats />} />
               <Route path="/history" element={<History />} />
@@ -235,6 +244,8 @@ function Shell() {
               <Route path="/trainer" element={user?.admin ? <Trainer /> : <Navigate to="/home" replace />} />
               <Route path="/trainer/programs" element={user?.admin ? <Programs /> : <Navigate to="/home" replace />} />
               <Route path="/trainer/program/:pid" element={user?.admin ? <ProgramEdit /> : <Navigate to="/home" replace />} />
+              <Route path="/trainer/forms" element={user?.admin ? <Forms /> : <Navigate to="/home" replace />} />
+              <Route path="/trainer/forms/:fid" element={user?.admin ? <FormEdit /> : <Navigate to="/home" replace />} />
               <Route path="/trainer/:id" element={user?.admin ? <TrainerClient /> : <Navigate to="/home" replace />} />
               <Route path="/coaching" element={user && !user.admin ? <Coaching /> : <Navigate to="/home" replace />} />
               <Route path="*" element={<Navigate to="/home" replace />} />

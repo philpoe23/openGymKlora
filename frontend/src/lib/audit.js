@@ -51,6 +51,10 @@ const LABELS = {
   'auth.link.fail': 'Adding a device with a code failed',
   // The owner's proof (current password or a passkey) for one of the changes below was refused.
   'auth.proof.fail': 'Confirming a change failed',
+  // Klora: Sign in with Google, offered in the phone app (api/google.js).
+  'auth.google.ok': 'Signed in with Google',
+  'auth.google.fail': 'Google sign-in failed',
+  'auth.password.forgot': 'Asked for a password reset e-mail',
   // The password throttle paused an address; `msg` says for what (password, signup).
   'auth.throttled': 'Too many failed attempts from one address',
   'admin.user.disable': 'Disabled an account',
@@ -63,6 +67,11 @@ const LABELS = {
   // FIRST_USER_ADMIN=1: the first profile on a fresh instance is made admin as it signs up.
   'admin.first-user': 'Became admin as the first profile',
   'admin.denied': 'Blocked from the admin dashboard',
+  // Klora bookings: slots opened by the trainer, a client booking or cancelling one.
+  'trainer.slots': 'Opened booking slots',
+  'trainer.howto': 'Changed an exercise’s How to',
+  'client.book': 'Booked a slot',
+  'client.unbook': 'Cancelled a booking',
   // Photos and videos of custom exercises: "Reset everything" clearing a profile's files, and the
   // upload or clean-up throttle pausing a profile (`msg` says which).
   'media.sweep': 'Cleared unused photos and videos',
@@ -91,8 +100,12 @@ const REASONS = {
   'email-taken': 'another profile already uses that e-mail',
   'step-up-failed': 'the passkey confirming the change was rejected',
   'reset-invalid': 'wrong or expired reset code',
+  'no-match': 'no staff profile with that e-mail (no mail sent)',
   'link-invalid': 'wrong, used or expired device code',
   'passkey-limit': 'the profile already has as many passkeys as it can hold',
+  // Klora: the web is for staff, the phone app for clients (STAFF_ONLY_WEB).
+  'staff-only': 'a client tried to sign in on the staff-only website',
+  'staff-account': 'a staff profile tried to sign in on the client app',
   // What an `auth.throttled` pause was for.
   'password': 'wrong passwords or reset codes',
   'signup': 'wrong invite codes on password signup',
@@ -102,7 +115,7 @@ const REASONS = {
   'upload': 'photo and video uploads',
   'sweep': 'clearing unused photos and videos'
 }
-export const auditReason = msg => REASONS[msg] || (msg ? String(msg) : '')
+export const auditReason = msg => REASONS[msg] || (/^mail-failed: /.test(msg || '') ? 'the e-mail could not be sent (' + msg.slice(13) + ')' : msg ? String(msg) : '')
 
 // What an `auth.proof.fail` was confirming (the server's `act`).
 const ACTS = {

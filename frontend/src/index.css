@@ -1502,7 +1502,9 @@ body.no-tabbar #timer.working{box-shadow:inset 0 var(--hair) 0 var(--acc),0 -10p
   max-height:90vh;max-height:min(90vh,calc(100dvh - var(--sat) - 8px - var(--native-kb,0px)));
   overflow-y:auto;scroll-padding-bottom:calc(20px + var(--sab));
   animation:sheetup .34s var(--ease);
-  overscroll-behavior:contain;touch-action:pan-y;will-change:transform;
+  /* No will-change:transform: it keeps the sheet a GPU layer for good, and on a Windows screen
+     at 125%/150% its text is drawn as a scaled bitmap and looks fuzzy. The drag works without it. */
+  overscroll-behavior:contain;touch-action:pan-y;
 }
 .sheet:has(.picker-search){
   bottom:max(var(--picker-keyboard-bottom,0px),var(--native-kb,0px));

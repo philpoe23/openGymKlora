@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
+import '../../engine/blocks.dart' show blockDayTitle;
 import '../../engine/history.dart' show lastBW;
 import '../../engine/js.dart';
 import '../screens/home.dart' show logBodyWeight;
@@ -33,7 +34,7 @@ Future<bool> startWorkoutFlow(BuildContext context, {List<String>? routineIds}) 
       final choices = [
         for (final r in asList(store.S['routines']))
           if (asList(at(r, 'ex')).isNotEmpty)
-            (id: jsString(at(r, 'id')), name: jsString(or(at(r, 'name'), 'Routine')), count: asList(at(r, 'ex')).length),
+            (id: jsString(at(r, 'id')), name: blockDayTitle(store.S['routines'], r), count: asList(at(r, 'ex')).length),
       ];
       if (choices.isEmpty) {
         ids = const [];

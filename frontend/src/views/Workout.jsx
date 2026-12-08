@@ -22,6 +22,7 @@ import Media from '../components/Media.jsx'
 import WorkoutScrollAnchor from '../components/WorkoutScrollAnchor.jsx'
 import WorkoutChips from '../components/WorkoutChips.jsx'
 import { supersetMeta } from '../lib/superset-meta.js'
+import { supersetColors } from '../lib/superset-colors.js'
 import WorkoutThumb, { hasWorkoutMedia } from '../components/WorkoutThumb.jsx'
 import { workoutSettingsSheet } from '../components/WorkoutSettingsSheet.jsx'
 import { durationSheet } from '../components/DurationWheel.jsx'
@@ -632,7 +633,10 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
     {!dense && !thumb && <Media ex={ex} key={entry.id} compact={compact} minimizable />}
     <div className="row between exhd" style={{ marginBottom: 6 }}>
       {thumb && <WorkoutThumb ex={ex} onExpand={() => update(s => { s.gifSize = 'full' })} />}
-      <div style={{ flex: 1, minWidth: 0, fontSize: (compact || dense) ? 17 : 20, fontWeight: 600, letterSpacing: '-.02em', lineHeight: 1.2 }} className={exerciseNameClass(ex)}>{exerciseNameFor(ex)}</div>
+      <div style={{ flex: 1, minWidth: 0, fontSize: (compact || dense) ? 17 : 20, fontWeight: 600, letterSpacing: '-.02em', lineHeight: 1.2 }} className={exerciseNameClass(ex)}>
+        {/* Klora: a warm-up exercise (lib/warmup.js) says so above its name. */}
+        {entry.wu && <span className="wu-tag"><Icon name="sunrise" />{t('Warm-up')}</span>}
+        {exerciseNameFor(ex)}</div>
       <div className="row" style={{ gap: 2, flex: 'none' }}>
         {entry.note && <button className="iconbtn" aria-label={t('Note')} title={t('Note')} style={{ color: 'var(--acc)' }}
           onClick={() => exerciseNoteSheet(entryIdx)}><Icon name="note" /></button>}
@@ -927,6 +931,16 @@ function ActiveWorkout() {
   // timed sets stays, since counting a hold is how its duration gets entered.
   const startRest = (A.backfill || editing) ? () => {} : liveRest
   const units = supersetUnits(A.entries)
+  // Klora: each superset its own rack colour and letter (lib/superset-colors.js).
+  const ssColors = supersetColors(A.entries)
+  const ssTag = u => { const g = ssColors.at(u[0]); return g ? { className: 'ss-card ssg', 'data-ss': g.tier } : { className: 'ss-card' } }
+  const ssHead = (u, unpairIdx) => {
+    const g = ssColors.at(u[0])
+    return <div className="ss-hd" style={{ justifyContent: 'space-between' }}>
+      <span className="row" style={{ gap: 6 }}>{g ? <span className="ss-tag"><Icon name="link" />{g.letter}</span> : <Icon name="link" />}{ssTitle(u)}</span>
+      <Button size="xs" variant="ghost" icon="link" title={t('Unpair')} onClick={() => unpairAt(unpairIdx)}>{t('Unpair')}</Button>
+    </div>
+  }
   const cur = Number.isInteger(A.cur)
     ? Math.min(Math.max(A.cur, 0), Math.max(0, A.entries.length - 1))
     : 0
@@ -1957,11 +1971,8 @@ function ActiveWorkout() {
                 <span className="tag acc nocap"><Icon name="check" />{t('{0} sets', A.entries[idx].sets.length)}</span>
               </span>)}
             </button> : multi ? (
-              <div className="ss-card">
-                <div className="ss-hd" style={{ justifyContent: 'space-between' }}>
-                  <span className="row" style={{ gap: 5 }}><Icon name="link" />{ssTitle(u)}</span>
-                  <Button size="xs" variant="ghost" icon="link" title={t('Unpair')} onClick={() => unpairAt(u[0])}>{t('Unpair')}</Button>
-                </div>
+              <div {...ssTag(u)}>
+                {ssHead(u, u[0])}
                 {u.map((idx, k) => {
                   const entry = A.entries[idx]
                   return <div key={idx} ref={el => bindExRef(entry, el)} className="ss-ex" data-exidx={idx}>
@@ -1997,11 +2008,8 @@ function ActiveWorkout() {
           const adjacent = units[unitIdx + direction] || []
           if (!adjacent.length) return null
           return adjacent.length > 1 ? (
-            <div className="ss-card">
-              <div className="ss-hd" style={{ justifyContent: 'space-between' }}>
-                <span className="row" style={{ gap: 5 }}><Icon name="link" />{ssTitle(adjacent)}</span>
-                <Button size="xs" variant="ghost" icon="link" title={t('Unpair')} onClick={() => unpairAt(adjacent[0])}>{t('Unpair')}</Button>
-              </div>
+            <div {...ssTag(adjacent)}>
+              {ssHead(adjacent, adjacent[0])}
               {adjacent.map((idx, k) => <div key={idx} className="ss-ex" data-exidx={idx}>
                 {k > 0 && <div className="ss-amp">+</div>}
                 <ExerciseBlock entryIdx={idx} compact {...blockProps(idx)} />
@@ -2018,11 +2026,8 @@ function ActiveWorkout() {
           onPairPrev={onPairPrev} onPairNext={onPairNext} onUnpair={() => unpairAt(cur)}
           {...blockProps(cur)} />
       ) : isSuperset ? (
-        <div className="ss-card">
-          <div className="ss-hd" style={{ justifyContent: 'space-between' }}>
-            <span className="row" style={{ gap: 5 }}><Icon name="link" />{ssTitle(unit)}</span>
-            <Button size="xs" variant="ghost" icon="link" title={t('Unpair')} onClick={() => unpairAt(cur)}>{t('Unpair')}</Button>
-          </div>
+        <div {...ssTag(unit)}>
+          {ssHead(unit, cur)}
           {unit.map((idx, k) => {
             const entry = A.entries[idx]
             return <div key={idx} ref={el => bindExRef(entry, el)} className="ss-ex" data-exidx={idx}>

@@ -271,7 +271,7 @@ class _IntakeScreenState extends State<IntakeScreen> {
             alignment: Alignment.topCenter,
             child: _error == null
                 ? const SizedBox(width: double.infinity)
-                : Padding(padding: const EdgeInsets.only(bottom: 10), child: _ErrorLine(_error!)),
+                : Padding(padding: const EdgeInsets.only(bottom: 10), child: ErrorLine(_error!)),
           ),
           Row(
             children: [
@@ -407,7 +407,7 @@ class _IntakeScreenState extends State<IntakeScreen> {
       _card([
         _text('Full name', 'about.name', hint: 'First and last name', caps: TextCapitalization.words, autofill: AutofillHints.name),
         _label('Date of birth'),
-        _PickerField(
+        PickerField(
           key: const ValueKey('intake-about.dob'),
           icon: Icons.cake_rounded,
           text: dob.isEmpty ? '' : '${_fmtDob(dob)}${age == null ? '' : ' · $age years'}',
@@ -464,7 +464,7 @@ class _IntakeScreenState extends State<IntakeScreen> {
             children: [
               Text('${i + 1}. ${kStage1[i]}', style: _qStyle()),
               const SizedBox(height: 12),
-              _YesNo(key: ValueKey('intake-stage1.$i'), value: _get('stage1.$i') as bool?, onChanged: (v) => _set('stage1.$i', v)),
+              YesNoField(key: ValueKey('intake-stage1.$i'), value: _get('stage1.$i') as bool?, onChanged: (v) => _set('stage1.$i', v)),
             ],
           ),
         ),
@@ -659,7 +659,7 @@ class _IntakeScreenState extends State<IntakeScreen> {
     const SizedBox(height: 14),
     Text('Are you taking medication for it?', style: _qStyle()),
     const SizedBox(height: 10),
-    _YesNo(key: ValueKey('intake-$path'), value: _get('$path.yes') as bool?, onChanged: (v) => _set('$path.yes', v)),
+    YesNoField(key: ValueKey('intake-$path'), value: _get('$path.yes') as bool?, onChanged: (v) => _set('$path.yes', v)),
     if (_get('$path.yes') == true) ...[const SizedBox(height: 10), _bare('$path.details', 'Which one?')],
   ];
 
@@ -674,7 +674,7 @@ class _IntakeScreenState extends State<IntakeScreen> {
           children: [
             Text(question, style: _qStyle()),
             const SizedBox(height: 12),
-            _YesNo(key: ValueKey('intake-$path'), value: _get('$path.yes') as bool?, onChanged: (v) => _set('$path.yes', v)),
+            YesNoField(key: ValueKey('intake-$path'), value: _get('$path.yes') as bool?, onChanged: (v) => _set('$path.yes', v)),
             if (yes && details != null) ...[const SizedBox(height: 12), _bare('$path.details', details, lines: 2)],
             if (yes && extra != null) ...[const SizedBox(height: 12), ...extra()],
           ],
@@ -779,9 +779,9 @@ class _IntakeScreenState extends State<IntakeScreen> {
         ),
       ),
       const SizedBox(height: 12),
-      _Tick(key: const ValueKey('intake-consent.agreed'), value: _get('consent.agreed') == true, onChanged: (v) => _set('consent.agreed', v), text: 'I have read this agreement, understand it, and accept it.'),
-      _Tick(key: const ValueKey('intake-consent.adult'), value: _get('consent.adult') == true, onChanged: (v) => _set('consent.adult', v), text: 'I am 18 years or older.'),
-      _Tick(
+      TickRow(key: const ValueKey('intake-consent.agreed'), value: _get('consent.agreed') == true, onChanged: (v) => _set('consent.agreed', v), text: 'I have read this agreement, understand it, and accept it.'),
+      TickRow(key: const ValueKey('intake-consent.adult'), value: _get('consent.adult') == true, onChanged: (v) => _set('consent.adult', v), text: 'I am 18 years or older.'),
+      TickRow(
         key: const ValueKey('intake-consent.accurate'),
         value: _get('consent.accurate') == true,
         onChanged: (v) => _set('consent.accurate', v),
@@ -867,8 +867,11 @@ class _IntakeScreenState extends State<IntakeScreen> {
 
 /* ------------------------------------------------------------------ pieces */
 
-class _YesNo extends StatelessWidget {
-  const _YesNo({super.key, required this.value, required this.onChanged});
+// Public: the trainer's own forms (screens/form.dart) are drawn with the same pieces.
+
+/// A Yes / No answer: the segmented pill, nothing picked until tapped.
+class YesNoField extends StatelessWidget {
+  const YesNoField({super.key, required this.value, required this.onChanged});
   final bool? value;
   final ValueChanged<bool?> onChanged;
 
@@ -880,8 +883,9 @@ class _YesNo extends StatelessWidget {
   );
 }
 
-class _Tick extends StatelessWidget {
-  const _Tick({super.key, required this.value, required this.onChanged, required this.text});
+/// A tick box with its text, the whole row tappable.
+class TickRow extends StatelessWidget {
+  const TickRow({super.key, required this.value, required this.onChanged, required this.text});
   final bool value;
   final ValueChanged<bool> onChanged;
   final String text;
@@ -918,8 +922,9 @@ class _Tick extends StatelessWidget {
   }
 }
 
-class _PickerField extends StatelessWidget {
-  const _PickerField({super.key, required this.icon, required this.text, required this.hint, required this.onTap});
+/// A field that opens a picker (a date) on tap, drawn like a text field.
+class PickerField extends StatelessWidget {
+  const PickerField({super.key, required this.icon, required this.text, required this.hint, required this.onTap});
   final IconData icon;
   final String text;
   final String hint;
@@ -976,8 +981,9 @@ class _Notice extends StatelessWidget {
   }
 }
 
-class _ErrorLine extends StatelessWidget {
-  const _ErrorLine(this.text);
+/// A line saying what went wrong, in the error colour, read out as it appears.
+class ErrorLine extends StatelessWidget {
+  const ErrorLine(this.text, {super.key});
   final String text;
 
   @override

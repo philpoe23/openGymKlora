@@ -109,3 +109,17 @@ test('programs are saved by id, newest first, and deleted', () => {
   assert.equal(row.bundle, undefined);
   assert.deepEqual([row.days, row.exercises, row.assigned, row.dayNames[0]], [1, 2, 3, 'Lower A']);
 });
+
+test('a program keeps whose draft it is and says how many weeks it runs', () => {
+  const lib = { programs: [] };
+  const bundle = { ...plan, routines: [{ ...plan.routines[0], blockId: 'b1', blockWeeks: 6 }] };
+  T.saveProgram(lib, { id: 'p1', name: 'Cut', bundle, forClient: 'u_1' }, 'admin');
+  assert.equal(lib.programs[0].forClient, 'u_1');
+  // A save that leaves it out keeps it; an empty one clears it.
+  T.saveProgram(lib, { id: 'p1', name: 'Cut', bundle }, 'admin');
+  assert.equal(lib.programs[0].forClient, 'u_1');
+  assert.deepEqual([T.programSummary(lib.programs[0]).weeks, T.programSummary(lib.programs[0]).forClient], [6, 'u_1']);
+  T.saveProgram(lib, { id: 'p1', name: 'Cut', bundle, forClient: '' }, 'admin');
+  assert.equal(lib.programs[0].forClient, undefined);
+  assert.equal(T.programSummary({ ...lib.programs[0], bundle: plan }).weeks, null);
+});

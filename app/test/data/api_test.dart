@@ -141,9 +141,72 @@ void main() {
     await api.clientTraining(read: true);
     await api.acceptAssignment('a1');
     await api.sendMessage('hi');
+    await api.setGoal({'kind': 'reps', 'ex': 'pullup', 'r': 15});
+    await api.deleteGoal('g1');
     expect(seen[0].url.toString(), 'https://x/api/client/training?read=1');
     expect(jsonDecode(seen[1].body), {'assignmentId': 'a1'});
     expect(jsonDecode(seen[2].body), {'text': 'hi'});
+    expect('${seen[3].method} ${seen[3].url.path}', 'POST /api/client/goal');
+    expect(jsonDecode(seen[3].body), {
+      'goal': {'kind': 'reps', 'ex': 'pullup', 'r': 15},
+    });
+    expect('${seen[4].method} ${seen[4].url.path}', 'POST /api/client/goal/delete');
+    expect(jsonDecode(seen[4].body), {'goalId': 'g1'});
+  });
+
+  test('a refused goal carries the server’s message', () async {
+    final api = Api('https://x', token: 't', client: MockClient((req) async => json(403, {'error': 'your trainer set this goal'})));
+    await expectLater(
+      api.setGoal({'id': 'g1', 'kind': 'reps', 'ex': 'pullup', 'r': 15}),
+      throwsA(isA<ApiError>().having((e) => e.status, 'status', 403).having((e) => e.message, 'message', 'your trainer set this goal')),
+    );
+  });
+
+  test('the trainer’s forms: listed, and answered', () async {
+    final seen = <http.Request>[];
+    final api = Api('https://x', token: 't', client: MockClient((req) async {
+      seen.add(req);
+      if (req.method == 'GET') {
+        return json(200, {
+          'forms': [
+            {'id': 'f1', 'title': 'Weekly check-in', 'description': '', 'fields': <dynamic>[], 'repeat': true, 'updated': 1, 'last': null},
+            'junk',
+            {'title': 'no id'},
+          ],
+        });
+      }
+      return json(200, {
+        'response': {'id': 'r1', 'formId': 'f1', 'at': 5, 'answers': {'q1': 7}},
+      });
+    }));
+    final forms = await api.forms();
+    expect(forms.map((f) => f['id']), ['f1']);
+    expect('${seen[0].method} ${seen[0].url.path}', 'GET /api/client/forms');
+    expect(seen[0].headers['Authorization'], 'Bearer t');
+
+    final r = await api.submitForm('f1', {'q1': 7, 'q2': ['a', 'b'], 'q3': true});
+    expect(r['response']['id'], 'r1');
+    expect('${seen[1].method} ${seen[1].url.path}', 'POST /api/client/form/submit');
+    expect(jsonDecode(seen[1].body), {
+      'formId': 'f1',
+      'answers': {'q1': 7, 'q2': ['a', 'b'], 'q3': true},
+    });
+  });
+
+  test('forms: an answer without a list is none; refusals carry the status and the server’s message', () async {
+    var status = 200;
+    final api = Api('https://x', token: 't', client: MockClient((req) async {
+      if (status == 200) return json(200, {'ok': true});
+      return json(status, {'error': status == 400 ? '“How did you sleep?” needs an answer' : 'not found'});
+    }));
+    expect(await api.forms(), isEmpty);
+    status = 404;
+    await expectLater(api.forms(), throwsA(isA<ApiError>().having((e) => e.status, 'status', 404)));
+    status = 400;
+    await expectLater(
+      api.submitForm('f1', {}),
+      throwsA(isA<ApiError>().having((e) => e.status, 'status', 400).having((e) => e.message, 'message', '“How did you sleep?” needs an answer')),
+    );
   });
 
   test('mediaUrl', () {
@@ -152,5 +215,102 @@ void main() {
     expect(api.mediaUrl(h), 'https://x/api/media/$h');
     expect(api.mediaUrl('/media/img/1.gif'), 'https://x/media/img/1.gif');
     expect(api.mediaUrl('https://cdn/y.gif'), 'https://cdn/y.gif');
+  });
+
+  test('loginGoogle posts the ID token (and an invite code only when given), no Bearer', () async {
+    final seen = <http.Request>[];
+    final api = Api('https://x', token: 'stale', client: MockClient((req) async {
+      seen.add(req);
+      return json(200, {'user': {'id': 'u1', 'name': 'Ana', 'admin': false}, 'token': 'tok', 'created': true});
+    }));
+    final r = await api.loginGoogle('id-token');
+    await api.loginGoogle('id-token', code: ' inv1 ');
+    await api.loginGoogle('id-token', code: '  ');
+    expect(seen[0].url.toString(), 'https://x/api/login/google');
+    expect(seen[0].method, 'POST');
+    expect(seen[0].headers.containsKey('Authorization'), isFalse);
+    expect(jsonDecode(seen[0].body), {'idToken': 'id-token'});
+    expect(jsonDecode(seen[1].body), {'idToken': 'id-token', 'code': 'inv1'});
+    expect(jsonDecode(seen[2].body), {'idToken': 'id-token'});
+    expect(r['token'], 'tok');
+    expect(r['created'], isTrue);
+  });
+
+  test('loginGoogle refusals carry the server codes', () async {
+    for (final (status, code) in [(404, 'google-off'), (401, 'google-invalid'), (403, 'staff-account'), (403, 'invite'), (503, 'busy')]) {
+      final api = Api('https://x', client: MockClient((req) async => json(status, {'error': 'no', 'code': code})));
+      await expectLater(
+          api.loginGoogle('t'), throwsA(isA<ApiError>().having((e) => e.status, 'status', status).having((e) => e.code, 'code', code)));
+    }
+  });
+
+  test('loginGoogle without a token in the answer is a bad-response', () async {
+    final api = Api('https://x', client: MockClient((req) async => json(200, {'user': {'id': 'u1'}})));
+    await expectLater(api.loginGoogle('t'), throwsA(isA<ApiError>().having((e) => e.code, 'code', 'bad-response')));
+  });
+
+  test('config is read without a session', () async {
+    late http.Request seen;
+    final api = Api('https://x', token: 't', client: MockClient((req) async {
+      seen = req;
+      return json(200, {'google_login': true});
+    }));
+    expect((await api.config())['google_login'], isTrue);
+    expect(seen.url.path, '/api/config');
+    expect(seen.headers.containsKey('Authorization'), isFalse);
+  });
+
+  test('exerciseVideos keeps only http(s) links, keyed by exercise id', () async {
+    late http.Request seen;
+    final api = Api('https://x', token: 't', client: MockClient((req) async {
+      seen = req;
+      return json(200, {
+        'videos': {'0025': 'https://youtu.be/abc', '0031': 'javascript:alert(1)', '0040': 42, '0050': 'http://vimeo.com/1'},
+      });
+    }));
+    final v = await api.exerciseVideos();
+    expect(seen.url.path, '/api/exercise-videos');
+    expect(seen.headers['Authorization'], 'Bearer t');
+    expect(v, {'0025': 'https://youtu.be/abc', '0050': 'http://vimeo.com/1'});
+  });
+
+  test('exerciseVideos: no map is no videos', () async {
+    final api = Api('https://x', token: 't', client: MockClient((req) async => json(200, {'videos': null})));
+    expect(await api.exerciseVideos(), isEmpty);
+  });
+
+  test('exerciseExtras carries the trainer’s own steps: non-blank strings, trimmed; nothing is none', () async {
+    final api = Api('https://x', token: 't', client: MockClient((req) async {
+      return json(200, {
+        'videos': {'0025': 'https://youtu.be/abc'},
+        'howto': {
+          '0025': ['  Feet flat. ', 'Brace.', '', 7, null, 'Press.'],
+          '0031': <String>[],
+          '0040': ['   '],
+          '0050': 'not a list',
+          'c_1': ['Her own move.'],
+        },
+      });
+    }));
+    final r = await api.exerciseExtras();
+    expect(r.videos, {'0025': 'https://youtu.be/abc'});
+    expect(r.howto, {
+      '0025': ['Feet flat.', 'Brace.', 'Press.'],
+      'c_1': ['Her own move.'],
+    });
+  });
+
+  test('exerciseExtras: a server from before the steps sends no howto', () async {
+    final api = Api('https://x', token: 't', client: MockClient((req) async => json(200, {'videos': {}})));
+    final r = await api.exerciseExtras();
+    expect(r.videos, isEmpty);
+    expect(r.howto, isEmpty);
+  });
+
+  test('howtoSteps: a list of steps, or null for none', () {
+    expect(Api.howtoSteps(['a', ' b ']), ['a', 'b']);
+    expect(Api.howtoSteps([]), isNull);
+    expect(Api.howtoSteps(null), isNull);
+    expect(Api.howtoSteps(['', 3]), isNull);
   });
 }

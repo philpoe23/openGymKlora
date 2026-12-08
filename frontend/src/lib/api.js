@@ -63,6 +63,13 @@ export async function api(path, opts) {
   return request(url, Object.assign({}, init, { headers }), ms)
 }
 
+// Where a request outside api() goes, and the headers it carries (the realtime stream in
+// lib/realtime.js reads a body api() would wait for the end of). Null on a phone with no server.
+export function apiEndpoint(path) {
+  if (MOBILE && !remoteBase) return null
+  return { url: remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path, headers: remoteHeaders() }
+}
+
 // One exchange, bounded by `ms`. No status on the timeout, like a fetch that failed outright: to
 // the store both mean the server could not be reached, and the device says it is offline instead
 // of waiting forever.
@@ -373,6 +380,7 @@ export function passkeyError(e, fallback) {
     case 'unknown-credential': return t('This server doesn’t know that passkey. Make a profile first.')
     case 'disabled': return t('This account has been disabled.')
     case 'challenge-expired': return t('That took a little too long. Give it another go.')
+    case 'staff-only': return t('This sign-in is for Klora staff. Clients, please use the Klora app.')
   }
   return e?.message || fallback
 }
@@ -419,6 +427,11 @@ export async function passwordLogin(name, password) {
 // otherwise ignore it without a word, which is the same thing.
 export async function passwordRegister(name, password, code, email) {
   return (await post('/api/register/password', { name, password, code: code || '', ...(email ? { email } : {}) })).user
+}
+// "Forgot your password?": the server e-mails a one-hour reset link when it has an SMTP server
+// (GET /api/config `password_mail`). The answer is the same whether or not the address is known.
+export async function passwordForgot(email) {
+  return post('/api/login/password-forgot', { email })
 }
 export async function passwordResetRedeem(name, code, next) {
   return (await post('/api/login/password-reset', { name, code, next })).user

@@ -8,6 +8,7 @@ import { api } from './api.js'
 import { buildPlanBundle, parsePlan } from './plan-share.js'
 import { uid } from './format.js'
 import { DEFAULT_GLYPH } from './glyphs.js'
+import { asOneBlock, blockRun, DEFAULT_BLOCK_WEEKS } from './blocks.js'
 
 const DAY = 86400000
 
@@ -78,6 +79,8 @@ export const trainerApi = {
   progress: id => api('/api/admin/user?id=' + encodeURIComponent(id)),
   addNote: (id, text) => post('/api/trainer/client/note', { id, text }),
   deleteNote: (id, noteId) => post('/api/trainer/client/note/delete', { id, noteId }),
+  setGoal: (id, goal) => post('/api/trainer/client/goal', { id, goal }),
+  deleteGoal: (id, goalId) => post('/api/trainer/client/goal/delete', { id, goalId }),
   assign: (id, { name, note, bundle, programId }) => post('/api/trainer/client/assign', { id, name, note, bundle, programId }),
   withdraw: (id, assignmentId) => post('/api/trainer/client/assign/withdraw', { id, assignmentId }),
   message: (id, text) => post('/api/trainer/client/message', { id, text }),
@@ -88,7 +91,7 @@ export const trainerApi = {
 export const programApi = {
   list: () => api('/api/trainer/programs'),
   get: id => api('/api/trainer/program?id=' + encodeURIComponent(id)),
-  save: ({ id, name, note, bundle }) => post('/api/trainer/program/save', { id, name, note, bundle }),
+  save: ({ id, name, note, bundle, forClient }) => post('/api/trainer/program/save', { id, name, note, bundle, forClient }),
   remove: id => post('/api/trainer/program/delete', { id })
 }
 
@@ -100,19 +103,27 @@ export const programApi = {
 
 export const newDay = n => ({ id: uid(), name: 'Day ' + n, emoji: DEFAULT_GLYPH, ex: [] })
 
-export const newProgram = () => ({ id: uid(), name: '', note: '', days: [newDay(1)] })
+// `weeks`: how long the block runs once the client has it (block-dates.js). `forClient`: the
+// client a program was started for from their page; until it is set for them it is their draft.
+export const newProgram = (forClient = null) => ({ id: uid(), name: '', note: '', weeks: DEFAULT_BLOCK_WEEKS, forClient, days: [newDay(1)] })
 
 /** The plan bundle for a draft: its days and the custom exercises they use, no week schedule. */
 export function programBundle(S, draft) {
-  const b = buildPlanBundle({ unit: S.unit, customEx: S.customEx, routines: draft.days, week: {} }, draft.name)
+  // Klora: a program's days arrive as one block (lib/blocks.js) named after the program.
+  const days = asOneBlock(draft.days.map(d => ({ ...d })), draft.name || 'Program', { weeks: draft.weeks })
+  const b = buildPlanBundle({ unit: S.unit, customEx: S.customEx, routines: days, week: {} }, draft.name)
   return { ...b, week: {} }
 }
 
 /** A stored program back into a draft, its weights in the trainer's unit. */
 export function programDraft(program, unit = 'kg') {
   const plan = parsePlan(program.bundle, unit)
-  return { id: program.id, name: program.name || '', note: program.note || '', days: plan.routines }
+  return { id: program.id, name: program.name || '', note: program.note || '', weeks: blockRun(plan.routines[0]).weeks, forClient: program.forClient || null, days: plan.routines }
 }
+
+/** A program's bundle with its block starting on `start` (YYYY-MM-DD) in the client's plan. */
+export const bundleStarting = (bundle, start) =>
+  ({ ...bundle, routines: bundle.routines.map(r => (r.blockId ? { ...r, blockStart: start } : r)) })
 
 /** A copy of one day, the exercises and their superset links kept, under a fresh id. */
 export function copyDay(day, name) {
@@ -128,7 +139,9 @@ export const programExercises = draft => draft.days.reduce((n, d) => n + d.ex.le
 export const clientApi = {
   training: (read = false) => api('/api/client/training' + (read ? '?read=1' : '')),
   message: text => post('/api/client/message', { text }),
-  accept: assignmentId => post('/api/client/assignment/accept', { assignmentId })
+  accept: assignmentId => post('/api/client/assignment/accept', { assignmentId }),
+  setGoal: goal => post('/api/client/goal', { goal }),
+  deleteGoal: goalId => post('/api/client/goal/delete', { goalId })
 }
 
 /**

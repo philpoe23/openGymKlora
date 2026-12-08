@@ -52,7 +52,7 @@ describe('routine order', () => {
     expect(host.querySelector('button[aria-label="Move up"]')).toBe(null)
     expect(host.querySelector('button[aria-label="Move down"]')).toBe(null)
     expect(handles()).toEqual([])
-    expect(rows()[1].querySelector('.ss').textContent).toBe('1 exercise · Mo')
+    expect(rows()[1].querySelector('.ss').textContent).toBe('Mo · 1 exercise')
   })
 
   it('Edit shows a handle and a delete button per row; tapping a row then opens nothing', () => {
@@ -135,13 +135,14 @@ describe('routine order', () => {
     expect(host.querySelector('.plan-minus')).toBeTruthy()
   })
 
-  it('New routine sits at the top and opens the editor on the new routine', () => {
+  it('New block sits at the top and opens the new block with its first day', () => {
     mount()
-    const add = button('New routine')
+    const add = button('New block')
     expect(add.compareDocumentPosition(rows()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     click(add)
     const created = useStore.getState().S.routines.at(-1)
-    expect(created.name).toBe('New routine')
-    expect(nav).toHaveBeenCalledWith('/plan/r/' + created.id)
+    expect(created.name).toBe('Day 1')
+    expect(created.blockName).toBe('New block')
+    expect(nav).toHaveBeenCalledWith('/plan/b/' + created.blockId)
   })
 })

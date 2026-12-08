@@ -13,6 +13,8 @@ import { t, tn, dateLocale, instrFor, instrTranslated, descFor, exerciseNameFor,
 import { nav, closeThenNav, navToWorkout } from './lib/nav.js'
 import { buildStarterPlan, starterPlanDays, starterPlanOptions } from './lib/starter.js'
 import Media, { Thumb } from './components/Media.jsx'
+import { VideoLinkButton } from './components/TrainerVideo.jsx'
+import { supersetColors } from './lib/superset-colors.js'
 import CustomMediaField from './components/CustomMediaField.jsx'
 import WorkoutMediaSection, { workoutMediaCount } from './components/WorkoutMedia.jsx'
 import { mediaOf, normalizeMediaRef, cleanUrl, workoutMediaOf } from './lib/media-refs.js'
@@ -33,7 +35,8 @@ import { exerciseMuscleSnapshot, loadOfWorkouts, MUSCLES, MUSCLE_NAME, muscleWei
 import { parseImport, mergeImport } from './lib/import-csv.js'
 import { importHevyData, HevyApiError, HEVY_DEV_SETTINGS, mergeHevyRoutines } from './lib/import-hevy.js'
 import { buildPlanBundle, parsePlan, mergePlan, printPlan, planPrintHTML } from './lib/plan-share.js'
-import { estimate1RM, best1RM, is1RMRecord, REP_CAP, formulaOf, FORMULA_NAMES } from './lib/onerm.js'
+import { estimate1RM, best1RM, is1RMRecord, REP_CAP, formulaOf, FORMULA_NAMES, estimateWorkings } from './lib/onerm.js'
+import { useExerciseHowto, saveExerciseHowto } from './store/useVideos.js'
 import { exerciseHistory } from './lib/exercise-history.js'
 import { isBellEx, dbLoadOf, dbLoadFor, withDbLoad, withMeaning, historyAs, entryDbLoad, currentDbLoad, isOneArm, ownedWeightsFor, dumbbellsOf, ownsDumbbells, withDumbbells, presetWeights, cleanWeights } from './lib/dumbbells.js'
 import { policyFor, defaultIncrement, POLICIES_FOR, POLICY_NAME, POLICY_DESC, MAX_BW_SETS, MAX_TRIPLE_SETS, weightIncrement } from './lib/progression.js'
@@ -939,6 +942,87 @@ function OneRM({ ex }) {
       : formulaOf(st) === 'weighted'
         ? t('A blend of seven formulas: calculated from one set, not a tested max.')
         : t('{0} formula: calculated from one set, not a tested max.', FORMULA_NAMES[formulaOf(st)])}</div>
+    <Workings w={w} r={r} formula={formulaOf(st)} unit={st.unit} />
+  </>
+}
+
+// The estimate written out, folded away until asked for: each formula with the numbers put in
+// and, for the blend, how much each one counts.
+function Workings({ w, r, formula, unit }) {
+  const [open, setOpen] = useState(false)
+  const wk = estimateWorkings(w, r, formula)
+  if (!wk) return null
+  return <div className="orm-work">
+    <button type="button" className="orm-work-t" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+      <Icon name="calculator" />{open ? t('Hide the working') : t('Show the working')}<Icon name={open ? 'chevronUp' : 'chevronDown'} />
+    </button>
+    {open && (wk.kind === 'measured'
+      ? <div className="small muted">{t('One rep is the measurement itself, so the estimate is the weight: {0} {1}.', fmtNum(wk.result), unit)}</div>
+      : <>
+        <div className="orm-rows">{wk.steps.map(s => <div key={s.name} className="orm-row">
+          <span className="orm-n">{s.name}{s.share != null && <span className="dim"> · {s.share}%</span>}</span>
+          <code className="orm-x">{s.expr}</code>
+          <b className="orm-v">= {fmtNum(s.value)}</b>
+        </div>)}</div>
+        <div className="small muted" style={{ marginTop: 8, lineHeight: 1.45 }}>{wk.kind === 'blend'
+          ? t('Each result counts by the share shown (formulas that drift at higher reps count less), averaged: {0} {1}.', fmtNum(wk.result), unit)
+          : t('Rounded to one decimal: {0} {1}.', fmtNum(wk.result), unit)}</div>
+      </>)}
+  </div>
+}
+
+// "How to", with the trainer's own steps in place of the catalogue's when she has written some,
+// and for her an Edit that saves them for every client.
+function HowTo({ ex }) {
+  useLang()
+  const mine = useExerciseHowto(ex.id)
+  const staff = !!useStore(s => s.user?.admin)
+  const base = instrFor(ex)
+  const steps = mine || base
+  const edit = () => ui().openSheet(close => <HowToEditor ex={ex} steps={steps} custom={!!mine} close={close} />)
+  if (!steps.length && !staff) return null
+  return <>
+    <div className="row between howto-h">
+      <h4 className="sec">{t('How to')}{!mine && getLang() !== 'en' && !instrTranslated(ex) && <span className="dim" style={{ textTransform: 'none', letterSpacing: 0 }}> · {t('instructions in English')}</span>}
+        {mine && <span className="dim" style={{ textTransform: 'none', letterSpacing: 0 }}> · {t('your steps')}</span>}</h4>
+      {staff && <Button size="sm" variant="tinted" icon="pencil" onClick={edit}>{steps.length ? t('Edit') : t('Add steps')}</Button>}
+    </div>
+    {steps.length ? <ol className="steps-list">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
+      : <div className="small muted">{t('No steps yet. Add your own and every client sees them.')}</div>}
+  </>
+}
+
+function HowToEditor({ ex, steps, custom, close }) {
+  const [rows, setRows] = useState(() => steps.length ? [...steps] : [''])
+  const [busy, setBusy] = useState(false)
+  const set = (i, v) => setRows(r => r.map((x, j) => j === i ? v : x))
+  const move = (i, d) => setRows(r => { const n = [...r]; const [m] = n.splice(i, 1); n.splice(i + d, 0, m); return n })
+  const save = list => {
+    setBusy(true)
+    saveExerciseHowto(ex.id, list)
+      .then(() => { toast(list.length ? t('Steps saved. Clients see them now') : t('Back to the original steps')); close() })
+      .catch(e => toast(e.message))
+      .finally(() => setBusy(false))
+  }
+  return <>
+    <h3>{t('How to: {0}', exerciseNameText(ex))}</h3>
+    <div className="muted small" style={{ marginBottom: 12 }}>{t('One step per box. Saved for every client.')}</div>
+    <div className="howto-edit">
+      {rows.map((s, i) => <div key={i} className="howto-row">
+        <span className="howto-n">{i + 1}</span>
+        <textarea className="input" rows={2} maxLength={400} value={s} placeholder={t('Describe this step')} onChange={e => set(i, e.target.value)} />
+        <div className="howto-ctl">
+          <button className="iconbtn sm" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('Move up')}><Icon name="chevronUp" /></button>
+          <button className="iconbtn sm" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label={t('Move down')}><Icon name="chevronDown" /></button>
+          <button className="iconbtn sm" onClick={() => setRows(r => r.length > 1 ? r.filter((_, j) => j !== i) : [''])} aria-label={t('Remove step')}><Icon name="trash" /></button>
+        </div>
+      </div>)}
+    </div>
+    <Button size="sm" variant="tinted" icon="plus" style={{ marginTop: 8 }} onClick={() => setRows(r => [...r, ''])}>{t('Add a step')}</Button>
+    <div style={{ height: 14 }} />
+    <Button variant="primary" icon="check" disabled={busy} onClick={() => save(rows.map(s => s.trim()).filter(Boolean))}>{t('Save steps')}</Button>
+    {custom && <><div style={{ height: 8 }} />
+      <Button variant="ghost" icon="reset" disabled={busy} onClick={() => save([])}>{t('Use the original steps')}</Button></>}
   </>
 }
 
@@ -990,6 +1074,7 @@ function ExerciseDetail({ ex, close }) {
       </button>
     </div>
     <Media ex={ex} />
+    <VideoLinkButton ex={ex} size="sm" />
     <div className="row" style={{ gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
       {detailTags(ex).map(tg => <span key={tg.key} className={'tag' + (tg.acc ? ' acc' : '')}>{tg.icon && <Icon name={tg.icon} />}{tg.label}</span>)}
     </div>
@@ -1016,7 +1101,7 @@ function ExerciseDetail({ ex, close }) {
         calculator would answer "your 1RM is 23 kg" about a number that gets smaller as you get
         stronger (issue #232). Cardio has none for the same kind of reason. */}
     {!isCardio(ex) && !isAssisted(ex) && <OneRM ex={ex} />}
-    {instrFor(ex).length > 0 &&<><h4 className="sec">{t('How to')}{getLang() !== 'en' && !instrTranslated(ex) && <span className="dim" style={{ textTransform: 'none', letterSpacing: 0 }}> · {t('instructions in English')}</span>}</h4><ol className="steps-list">{instrFor(ex).map((s, i) => <li key={i}>{s}</li>)}</ol></>}
+    <HowTo ex={ex} />
     {/* The catalogue is community-edited (catalogue/README.md): a wrong muscle, a clumsy step or a
         missing translation is one tap from an issue that already names the exercise. */}
     {!isCustomEx(ex) && !ex.missing && <a className="small dim exfix-link" target="_blank" rel="noopener"
@@ -1763,6 +1848,7 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
   return <>
     <h3 className={exerciseNameClass(ex)}>{exerciseNameFor(ex)}</h3>
     <Media ex={ex} />
+    <VideoLinkButton ex={ex} size="sm" />
     {/* The same tags the exercise detail sheet shows, secondaries included: choosing what goes
         into a plan is exactly when "what else does this hit" matters, and until now that was
         only visible from the Exercises tab, after the fact. Custom exercises and the newer
@@ -1812,11 +1898,22 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
         {PYRAMID_PRESETS.map((preset, k) => <button key={k} type="button" className="chip"
           onClick={() => setC(x => ({ ...x, pyramid: [...preset], pyramidRest: undefined, pyramidWeight: undefined }))}>{pyramidLabel(preset)}</button>)}
       </div>
-      {c.pyramid.map((p, i) => <div key={i} style={{ marginBottom: 10 }}>
-        <div className="row cfgrow" style={{ marginBottom: 4 }}>
-          {p === PYRAMID_MAX
-            ? <div className="small"><strong>{t('Set {0}', i + 1)}</strong> · {t('Max: as many reps as you can')}</div>
-            : <Stepper label={t('Set {0}', i + 1)} value={p} step={perSide ? 2 : 1} min={1} decimal={false} onChange={v => setPyramidAt(i, v)} />}
+      {/* Each set is its own card, its number and actions on top, so the rows never run together. */}
+      {c.pyramid.map((p, i) => <div key={i} className="pyr-set">
+        <div className="pyr-set-h">
+          <span className="pyr-set-n">{i + 1}</span>
+          <div className="pyr-set-t">
+            <strong>{t('Set {0}', i + 1)}</strong>
+            {p === PYRAMID_MAX && <span className="small"> · {t('Max: as many reps as you can')}</span>}
+          </div>
+          <Button size="sm" variant={p === PYRAMID_MAX ? 'primary' : 'plain'} aria-pressed={p === PYRAMID_MAX}
+            onClick={() => setPyramidAt(i, p === PYRAMID_MAX ? (c.reps || 10) : PYRAMID_MAX)}>{t('Max')}</Button>
+          {c.pyramid.length > 1 && <Button size="sm" icon="trash" aria-label={t('Remove set')} title={t('Remove set')}
+            onClick={() => setC(x => ({ ...x, pyramid: x.pyramid.filter((_, j) => j !== i), pyramidRest: x.pyramidRest?.filter((_, j) => j !== i), pyramidWeight: x.pyramidWeight?.filter((_, j) => j !== i) }))} />}
+        </div>
+        <div className="row cfgrow">
+          {p !== PYRAMID_MAX &&
+            <Stepper label={t('Reps')} value={p} step={perSide ? 2 : 1} min={1} decimal={false} onChange={v => setPyramidAt(i, v)} />}
           <Stepper label={t('Rest (s)')} value={(c.pyramidRest || [])[i] || 0} step={15} decimal={false}
             onChange={v => setC(x => {
               const rest = Array.from({ length: x.pyramid.length }, (_, j) => (x.pyramidRest || [])[j] || 0)
@@ -1825,7 +1922,7 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
             })} />
         </div>
         {/* Bodyweight work has its one "Added" load below instead. */}
-        {!bw && <div className="row cfgrow" style={{ marginBottom: 4 }}>
+        {!bw && <div className="row cfgrow">
           <Stepper label={t('Weight ({0})', st.unit)} value={(c.pyramidWeight || [])[i] || 0} step={2.5}
             onChange={v => setC(x => {
               const weight = Array.from({ length: x.pyramid.length }, (_, j) => (x.pyramidWeight || [])[j] || 0)
@@ -1833,12 +1930,6 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
               return { ...x, pyramidWeight: weight }
             })} />
         </div>}
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-          <Button size="sm" variant={p === PYRAMID_MAX ? 'primary' : 'plain'} aria-pressed={p === PYRAMID_MAX}
-            onClick={() => setPyramidAt(i, p === PYRAMID_MAX ? (c.reps || 10) : PYRAMID_MAX)}>{t('Max')}</Button>
-          {c.pyramid.length > 1 && <Button size="sm" icon="trash" aria-label={t('Remove set')} title={t('Remove set')}
-            onClick={() => setC(x => ({ ...x, pyramid: x.pyramid.filter((_, j) => j !== i), pyramidRest: x.pyramidRest?.filter((_, j) => j !== i), pyramidWeight: x.pyramidWeight?.filter((_, j) => j !== i) }))} />}
-        </div>
       </div>)}
       <Button size="sm" icon="plus" disabled={c.pyramid.length >= MAX_PYRAMID_SETS}
         onClick={() => setC(x => ({
@@ -2484,10 +2575,12 @@ function WorkoutDetail({ w, close }) {
   // Exercises done as a superset stay together under a "Superset" label and one bar, the way the
   // routine editor shows them (Discord: "supersets aren't shown at all"). Adjacent entries with
   // the same tag, as in the workout itself; a workout finished before the tag was kept has none.
+  const ssColors = supersetColors(w.entries)
   const entryRows = units => units.map(unit => {
     if (unit.length < 2) return entryRow(w.entries[unit[0]], unit[0])
-    return <div key={'ss' + unit[0]} className="wd-ss">
-      <div className="ss-label"><Icon name="link" />{t('Superset')}</div>
+    const g = ssColors.at(unit[0])
+    return <div key={'ss' + unit[0]} className={'wd-ss' + (g ? ' ssg' : '')} data-ss={g?.tier}>
+      <div className="ss-label">{g ? <span className="ss-tag"><Icon name="link" />{t('Superset')}</span> : <><Icon name="link" />{t('Superset')}</>}</div>
       {unit.map(i => entryRow(w.entries[i], i))}
     </div>
   })

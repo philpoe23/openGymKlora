@@ -18,6 +18,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../engine/js.dart';
+import 'bookings.dart';
 
 class ApiError implements Exception {
   /// HTTP status; 0 when no HTTP answer came back at all (network failure, timeout).
@@ -127,6 +128,25 @@ class Api {
     return r;
   }
 
+  /// POST /api/login/google `{idToken, code?}` → `{user, token, created}`. [idToken] is the ID
+  /// token Google issued on this phone; [code] an invite code, which only an invite-only server
+  /// asks for (403 `invite`) and only for a new account. Other refusals: 404 `google-off` (the
+  /// server has no Google client ids), 401 `google-invalid`, 403 `staff-account` / `disabled`,
+  /// 503 `busy` (the server could not reach Google).
+  Future<JMap> loginGoogle(String idToken, {String? code}) async {
+    final c = code?.trim();
+    final r = await _send('POST', '/api/login/google',
+        body: {'idToken': idToken, if (c != null && c.isNotEmpty) 'code': c}, auth: false);
+    if (r['token'] is! String || r['user'] is! Map) {
+      throw ApiError(200, 'bad-response', 'This server does not support Google sign-in yet.', r);
+    }
+    return r;
+  }
+
+  /// GET /api/config — the server's public switches (`google_login: true` when Google sign-in is
+  /// set up there). No session needed.
+  Future<JMap> config() => _send('GET', '/api/config', auth: false);
+
   /// GET /api/me → `{user}` (and `token` when the server renewed it, see [onToken]).
   Future<JMap> me() async {
     final r = await _send('GET', '/api/me');
@@ -198,6 +218,75 @@ class Api {
   /// POST /api/client/message `{text}` → `{message}`.
   Future<JMap> sendMessage(String text) => _send('POST', '/api/client/message', body: {'text': text});
 
+  /// POST /api/client/goal `{goal}` → `{goal}`: adds a PB goal, or replaces one of the client's
+  /// own by `goal.id` (engine/goals.dart). Refusals: 403 for a goal the trainer set, 400 for bad
+  /// input; the server's `error` is the [ApiError.message].
+  Future<JMap> setGoal(JMap goal) => _send('POST', '/api/client/goal', body: {'goal': goal});
+
+  /// POST /api/client/goal/delete `{goalId}` → `{ok: true}`. Refusals: 403 for a goal the trainer
+  /// set, 404 when it is gone.
+  Future<JMap> deleteGoal(String id) => _send('POST', '/api/client/goal/delete', body: {'goalId': id});
+
+  /// GET /api/client/forms → the trainer's published forms (api/forms.js `clientForms`): `{id,
+  /// title, description, fields, repeat, updated, last: null | {id, at, answers}}`, in her order.
+  /// Entries that are not a form with an id are dropped. A server from before the forms answers 404.
+  Future<List<JMap>> forms() async {
+    final r = await _send('GET', '/api/client/forms');
+    final list = r['forms'];
+    if (list is! List) return const [];
+    return [
+      for (final f in list)
+        if (f is Map && f['id'] is String) asMap(f),
+    ];
+  }
+
+  /// POST /api/client/form/submit `{formId, answers}` → `{response}`. Refusals: 400 naming a
+  /// required field left empty or a number out of range (the server's `error` is the
+  /// [ApiError.message]), 404 when the form was unpublished or deleted.
+  Future<JMap> submitForm(String formId, JMap answers) =>
+      _send('POST', '/api/client/form/submit', body: {'formId': formId, 'answers': answers});
+
+  /// GET /api/realtime — the server-sent-events stream (api/realtime.js), held open. The response
+  /// headers are waited for with [timeout]; the body is not, it is meant never to end. A 401
+  /// (signed out) or 404 (a server from before realtime) is an [ApiError]. See realtime.dart.
+  Future<http.StreamedResponse> openRealtime() async {
+    final req = http.Request('GET', Uri.parse('$baseUrl/api/realtime'));
+    req.headers['Accept'] = 'text/event-stream';
+    if (token != null) req.headers['Authorization'] = 'Bearer $token';
+    final http.StreamedResponse res;
+    try {
+      res = await _client.send(req).timeout(timeout);
+    } on TimeoutException {
+      throw const ApiError(0, 'timeout', 'The server did not answer in time.');
+    } catch (e) {
+      throw ApiError(0, 'network', 'Could not reach the server: $e');
+    }
+    if (res.statusCode != 200) {
+      unawaited(res.stream.drain<void>().catchError((_) {}));
+      throw ApiError(res.statusCode, res.statusCode == 401 ? 'auth' : 'http', 'HTTP ${res.statusCode}');
+    }
+    return res;
+  }
+
+  /* ------------------------------------------------------------------ bookings (bookings.dart) */
+
+  /// GET /api/client/bookings → the open slots ahead, this person's upcoming bookings and how many
+  /// they may hold at once.
+  Future<ClientBookings> clientBookings() async => ClientBookings.fromJson(await _send('GET', '/api/client/bookings'));
+
+  /// POST /api/client/bookings/book `{id}` → `{slot}`, the slot as booked (null when the answer
+  /// carries none). Refusals: 404 `missing`, 400 `past`, 409 `taken` (someone just booked it) or
+  /// `limit` (already holding the most bookings at once), 403 `staff`.
+  Future<BookingSlot?> book(String id) async {
+    final r = await _send('POST', '/api/client/bookings/book', body: {'id': id});
+    return BookingSlot.fromJson(r['slot']);
+  }
+
+  /// POST /api/client/bookings/cancel `{id}`. Refusals: 400 `past`, 404 (no such booking of theirs).
+  Future<void> cancelBooking(String id) async {
+    await _send('POST', '/api/client/bookings/cancel', body: {'id': id});
+  }
+
   /* ------------------------------------------------------------------ onboarding forms */
 
   /// GET /api/client/intake → `{intake: {answers, at} | null}`. A server from before the forms
@@ -207,6 +296,53 @@ class Api {
   /// POST /api/client/intake `{answers}` → `{intake, assessment}`. Something essential missing is
   /// a 400 `intake-incomplete` whose message says what.
   Future<JMap> sendIntake(JMap answers) => _send('POST', '/api/client/intake', body: {'answers': answers});
+
+  /* ------------------------------------------------------------------ the trainer's videos */
+
+  /// GET /api/exercise-videos → exercise id → the trainer's own video link, shown in place of the
+  /// built-in demo. Entries that are not an http(s) link are dropped.
+  Future<Map<String, String>> exerciseVideos() async => (await exerciseExtras()).videos;
+
+  /// GET /api/exercise-videos, all of it: `videos` (exercise id → the trainer's video link, see
+  /// [exerciseVideos]) and `howto` (exercise id → her own "How to" steps, shown in place of the
+  /// built-in ones). A server from before the steps sends no `howto`: none.
+  Future<({Map<String, String> videos, Map<String, List<String>> howto})> exerciseExtras() async {
+    final r = await _send('GET', '/api/exercise-videos');
+    final v = r['videos'];
+    final videos = <String, String>{};
+    if (v is Map) {
+      for (final e in v.entries) {
+        final url = e.value;
+        if (url is String && isWebLink(url)) videos['${e.key}'] = url;
+      }
+    }
+    final h = r['howto'];
+    final howto = <String, List<String>>{};
+    if (h is Map) {
+      for (final e in h.entries) {
+        final steps = howtoSteps(e.value);
+        if (steps != null) howto['${e.key}'] = steps;
+      }
+    }
+    return (videos: videos, howto: howto);
+  }
+
+  /// A list of "How to" steps as the server sends it: the non-blank strings, trimmed; null when
+  /// there are none (no steps is the built-in ones).
+  static List<String>? howtoSteps(dynamic raw) {
+    if (raw is! List) return null;
+    final out = [
+      for (final s in raw)
+        if (s is String && s.trim().isNotEmpty) s.trim(),
+    ];
+    return out.isEmpty ? null : List.unmodifiable(out);
+  }
+
+  /// An absolute http(s) address.
+  static bool isWebLink(String url) {
+    final u = Uri.tryParse(url.trim());
+    return u != null && (u.scheme == 'https' || u.scheme == 'http') && u.host.isNotEmpty;
+  }
 
   /* ------------------------------------------------------------------ media */
 

@@ -9,7 +9,7 @@ import { useState, useRef, useEffect } from 'react'
 import Icon from '../components/Icon.jsx'
 import { Button, Segmented } from '../components/ui.jsx'
 import { askAddDeviceData } from '../sheets.jsx'
-import { passwordOn, PasswordRegisterForm, openPasswordSignIn } from '../components/PasswordAuth.jsx'
+import { passwordOn, PasswordRegisterForm, openPasswordSignIn, PasswordSignInSheet, ResetPasswordForm } from '../components/PasswordAuth.jsx'
 import { openDeviceLinkRedeem } from '../components/Passkeys.jsx'
 import logoUrl from '../assets/klora-logo.png'
 
@@ -19,6 +19,9 @@ function RegisterSheet({ close }) {
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
   const inviteOnly = !!config?.invite_only
+  // Klora: STAFF_ONLY_WEB (GET /api/config `staff_only`). A web profile is a staff profile, and
+  // once there is any profile it takes a staff invite code; the very first one does not.
+  const staff = !!config?.staff_only
   // A password is offered only where the instance allows it (#118), and is the only choice in a
   // browser that cannot make a passkey. Where both work, the passkey stays the first one.
   const pwOn = passwordOn(config)
@@ -44,22 +47,26 @@ function RegisterSheet({ close }) {
       value={how} onChange={setHow} />
     <div style={{ height: 12 }} />
   </>
+  const title = staff ? t('Create a staff profile') : t('Create your profile')
+  const firstStaff = staff && !inviteOnly && <div className="muted small" style={{ marginBottom: 14 }}>{t('This is the first profile here, so it needs no invite code and becomes the owner.')}</div>
   if (pwOn && how === 'password') return <>
-    <h3>{t('Create your profile')}</h3>
+    <h3>{title}</h3>
     {choose}
     <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name and a password. You sign in with both.')}</div>
+    {firstStaff}
     <PasswordRegisterForm close={close} inviteOnly={inviteOnly} name={name} setName={setName} code={code} setCode={setCode} />
   </>
   return <>
-    <h3>{t('Create your profile')}</h3>
+    <h3>{title}</h3>
     {choose}
     <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name, then confirm with {0}. The passkey lives on your device, so no password needed.', bio())}</div>
+    {firstStaff}
     <input ref={ref} className="input" placeholder={t('Your name')} maxLength={40} value={name} onChange={e => setName(e.target.value)} />
     {inviteOnly && <>
       <div style={{ height: 10 }} />
-      <input className="input" placeholder={t('Invite code')} maxLength={40} value={code}
+      <input className="input" placeholder={staff ? t('Staff invite code') : t('Invite code')} aria-label={staff ? t('Staff invite code') : t('Invite code')} maxLength={40} value={code}
         onChange={e => setCode(e.target.value.toUpperCase())} style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
-      <div className="dim small" style={{ marginTop: 6 }}>{t('This app is invite-only. Enter the code you were given.')}</div>
+      <div className="dim small" style={{ marginTop: 6 }}>{staff ? t('New staff profiles need an invite code from Klora staff.') : t('This app is invite-only. Enter the code you were given.')}</div>
     </>}
     <div style={{ height: 12 }} />
     <Button variant="primary" onClick={go}>{t('Create passkey')}</Button>
@@ -71,21 +78,38 @@ export function KloraMark() {
   return <div className="kl-mark"><img src={logoUrl} alt="Klora" width="180" height="81" /></div>
 }
 
-function Intro() {
+function Intro({ staff }) {
   return <div>
     <KloraMark />
-    <h1 className="kl-hero">{t('Train with')} <em>Klora.</em></h1>
-    <p className="kl-lede">{t('Your sessions, your progress and your coach, in one place.')}</p>
+    {staff ? <>
+      <h1 className="kl-hero"><em>Klora</em> {t('staff sign-in')}</h1>
+      <p className="kl-lede">{t('For Klora trainers and staff. Clients, please sign in on the Klora app.')}</p>
+    </> : <>
+      <h1 className="kl-hero">{t('Train with')} <em>Klora.</em></h1>
+      <p className="kl-lede">{t('Your sessions, your progress and your coach, in one place.')}</p>
+    </>}
     <div className="kl-weights" aria-hidden="true">
       <span className="rk rk-rose" /><span className="rk rk-lilac" /><span className="rk rk-mint" /><span className="rk rk-butter" />
     </div>
   </div>
 }
 
+// The e-mailed reset link lands here signed out: #/reset?e=<e-mail>&c=<code>.
+const readResetLink = () => {
+  const m = /^#\/reset\?(.*)$/.exec(typeof location === 'undefined' ? '' : location.hash)
+  if (!m) return null
+  const q = new URLSearchParams(m[1])
+  return q.get('e') && q.get('c') ? { email: q.get('e'), code: q.get('c') } : null
+}
+
 export default function Login() {
   const { setUser, adoptProfile, setGuest } = useStore()
+  const [resetLink, setResetLink] = useState(readResetLink)
+  const leaveReset = () => { setResetLink(null); history.replaceState(null, '', location.pathname + location.search + '#/home') }
   const config = useStore(s => s.config)
-  const canGuest = guestAllowed(config)
+  // Klora: on a staff-only web sign-in there is no local, account-less way in either.
+  const staff = !!config?.staff_only
+  const canGuest = guestAllowed(config) && !staff
   const pwOn = passwordOn(config)
   const canJoin = webauthnOK() || pwOn
   const [mode, setMode] = useState('in')
@@ -109,9 +133,21 @@ export default function Login() {
     </div>
   )
 
-  const signInPanel = webauthnOK() ? <>
-    <h3>{t('Welcome back')}</h3>
-    <div className="muted small" style={{ marginBottom: 16 }}>{t('Sign in to pick up where you left off.')}</div>
+  // Klora staff: the password form first, on the page itself, then the passkey and a code from
+  // another device underneath.
+  const staffPanel = pwOn && <>
+    <PasswordSignInSheet close={() => {}} />
+    {webauthnOK() && <>
+      <div className="kl-or">{t('or')}</div>
+      <Button icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button>
+      <div style={{ height: 8 }} />
+      <Button variant="ghost" icon="qr" onClick={openDeviceLinkRedeem}>{t('Use a code from your other device')}</Button>
+    </>}
+  </>
+  const signInPanel = resetLink && pwOn ? <ResetPasswordForm email={resetLink.email} code={resetLink.code} done={leaveReset} />
+    : staff && staffPanel ? staffPanel : webauthnOK() ? <>
+    <h3>{staff ? t('Staff sign-in') : t('Welcome back')}</h3>
+    <div className="muted small" style={{ marginBottom: 16 }}>{staff ? t('Sign in with your staff profile.') : t('Sign in to pick up where you left off.')}</div>
     <Button variant="primary" icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button>
     {pwOn && <><div style={{ height: 10 }} /><Button icon="key" onClick={() => openPasswordSignIn()}>{t('Sign in with password')}</Button></>}
     {/* Already signed in on another device: a code from there gives this one a passkey of
@@ -132,15 +168,17 @@ export default function Login() {
 
   return (
     <div className="kl-login">
-      <Intro />
+      <Intro staff={staff} />
       <div>
         <div className="kl-panel">
-          {canJoin && <Segmented options={[{ value: 'in', label: t('Sign in') }, { value: 'join', label: t('Create new profile') }]} value={mode} onChange={setMode} />}
-          {mode === 'join' && canJoin ? <RegisterSheet close={() => setMode('in')} /> : signInPanel}
+          {/* Staff profiles are made from an invite (Admin → Invites), not from here; only the very
+              first profile on an empty instance, the owner's, is created on this page. */}
+          {canJoin && (!staff || !config?.invite_only) && <Segmented options={[{ value: 'in', label: t('Sign in') }, { value: 'join', label: staff ? t('New staff profile') : t('Create new profile') }]} value={mode} onChange={setMode} />}
+          {mode === 'join' && canJoin && (!staff || !config?.invite_only) ? <RegisterSheet close={() => setMode('in')} /> : signInPanel}
           {canGuest && <><div className="kl-or">{t('or')}</div>
             <Button variant="ghost" onClick={() => setGuest(true)}>{t('Continue without account')}</Button></>}
         </div>
-        <div className="kl-foot">{pwOn ? t('Passkeys use {0}. A password works too, where passkeys do not.', bio()) : t('Passkeys use {0}. No passwords to remember.', bio())}<br />{t('Each profile keeps its own plan, workouts & body weight.')}</div>
+        {!staff && <div className="kl-foot">{pwOn ? t('Passkeys use {0}. A password works too, where passkeys do not.', bio()) : t('Passkeys use {0}. No passwords to remember.', bio())}</div>}
       </div>
     </div>
   )

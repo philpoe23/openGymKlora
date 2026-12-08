@@ -10,7 +10,7 @@ import { MOBILE } from '../lib/mobile.js'
 import Icon from '../components/Icon.jsx'
 import QrCanvas from '../components/QrCanvas.jsx'
 import CameraScan from '../components/CameraScan.jsx'
-import { Button, TextField } from '../components/ui.jsx'
+import { Button, TextField, BackButton } from '../components/ui.jsx'
 import { confirmSheet } from '../sheets.jsx'
 
 // Move the card at `from` to sit at index `to`, returning a new array (the input is left alone).
@@ -69,8 +69,8 @@ export default function CheckIn() {
   }
 
   return <div className="narrow">
+    <BackButton label={t('Home')} onClick={() => nav('/home')} />
     <div className="hdr">
-      <button className="iconbtn" onClick={() => nav('/home')} aria-label={t('Home')}><Icon name="chevronLeft" /></button>
       <div style={{ flex: 1 }}>
         <h1 style={{ fontSize: 28 }}>{t('Check in')}</h1>
         <div className="sub">{cards.length ? t('Show this at the gym') : t('Add your gym card')}</div>

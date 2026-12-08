@@ -8,18 +8,23 @@ import 'history.dart';
 import 'js.dart';
 import 'plates.dart';
 import 'progression.dart';
+import 'warmup.dart';
 import 'workout_model.dart';
 
 /// Does the profile open planned sessions at last session's reps (Settings → During a workout)?
 bool startsFromLast(dynamic st) => at(st, 'startFrom') == 'last';
 
 /// One planned exercise, built the way a session builds it:
-/// `{ target, plan, sets, planned, carried? }`. [routine] is the one the exercise is planned in;
-/// [noProg] builds the routine's own numbers with no prescription.
-JMap buildPlannedEntry(dynamic stored, dynamic cfg, dynamic routine, {bool noProg = false}) {
+/// `{ target, plan, sets, planned, carried?, wu? }`. [routine] is the one the exercise is planned
+/// in; [noProg] builds the routine's own numbers with no prescription. A warm-up exercise
+/// (warmup.dart) builds that way too, with no ramp of its own, and every set it builds is a
+/// warm-up set.
+JMap buildPlannedEntry(dynamic stored, dynamic cfgIn, dynamic routine, {bool noProg = false}) {
+  final wu = isWarmupExercise(cfgIn);
+  final dynamic cfg = wu ? asWarmupConfig(cfgIn) : cfgIn;
   final meaning = dbLoadFor(stored, cfg);
   final st = historyAs(stored, at(cfg, 'id'), meaning);
-  final JMap plan = noProg ? {'policy': 'off', 'kind': 'off'} : nextPrescription(st, cfg, routine);
+  final JMap plan = noProg || wu ? {'policy': 'off', 'kind': 'off'} : nextPrescription(st, cfg, routine);
   final reps = modeOf(cfg) == 'reps';
   final num step = reps ? weightIncrement(cfg, at(st, 'unit')) : defaultIncrement(at(cfg, 'id'), at(st, 'unit'));
   final planReps = !startsFromLast(st);
@@ -32,7 +37,8 @@ JMap buildPlannedEntry(dynamic stored, dynamic cfg, dynamic routine, {bool noPro
     barFloor(st, at(cfg, 'id')),
   );
   final rows = truthy(backoffStep) ? applyBackoff(built, backoffStep) : built;
-  final sets = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg));
+  final made = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg));
+  final sets = wu ? warmupSetsOf(made) : made;
   final target = <String, dynamic>{...asMap(cfg)};
   if (meaning != 'as') target['dbLoad'] = meaning;
   if (plan['weight'] != null) target['weight'] = plan['weight'];
@@ -54,7 +60,7 @@ JMap buildPlannedEntry(dynamic stored, dynamic cfg, dynamic routine, {bool noPro
       plan['reps'] == null &&
       reps &&
       rows.any((s) => !isWarmupRow(s) && at(s, 'r') != at(cfg, 'reps'));
-  return {'target': target, 'plan': plan, 'sets': sets, 'planned': plannedOf(cfg), if (carried) 'carried': true};
+  return {'target': target, 'plan': plan, 'sets': sets, 'planned': plannedOf(cfg), if (carried) 'carried': true, if (wu) 'wu': true};
 }
 
 /// What an exercise's settings sheet opens with in a running session: the entry's target with
@@ -78,7 +84,8 @@ bool builtOutOfProgression(dynamic entry, dynamic routine) =>
     at(entry, 'noProg') == true && at(routine, 'excludeFromProgression') == true;
 
 /// A routine's session entries, as a bare list: `{ id, sg?, target, plan, sets, planned,
-/// carried?, noProg? }` each. Excluded routines stamp `noProg: true` on every entry.
+/// carried?, wu?, noProg? }` each. Excluded routines stamp `noProg: true` on every entry, a
+/// warm-up exercise on its own.
 List<dynamic> buildSessionEntries(dynamic st, dynamic r) {
   final noProg = at(r, 'excludeFromProgression') == true;
   return asList(truthy(r) ? at(r, 'ex') : const []).map<dynamic>((cfg) {
@@ -87,7 +94,7 @@ List<dynamic> buildSessionEntries(dynamic st, dynamic r) {
       'id': at(cfg, 'id'),
       if (cfg is Map && cfg.containsKey('sg')) 'sg': cfg['sg'],
       ...built,
-      if (noProg) 'noProg': true,
+      if (noProg || built['wu'] == true) 'noProg': true,
     };
   }).toList();
 }

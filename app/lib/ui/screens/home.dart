@@ -1,7 +1,8 @@
 // Home — what to do now and a quick glance (a port of the client parts of
 // frontend/src/views/Home.jsx and components/CoachingCard.jsx): today's session with its Start,
-// the coach's nudge, this week's tally and streak, body weight with a quick weigh-in, and the last
-// few workouts. Charts and the full history live in Stats / History.
+// the coach's nudge, this week's tally and streak, the trainer's forms (widgets/forms.dart), the PB
+// goals (widgets/goals.dart), body weight
+// with a quick weigh-in, and the last few workouts. Charts and the full history live in Stats / History.
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,18 +11,24 @@ import 'package:provider/provider.dart';
 import '../../data/store.dart';
 import '../../engine/format.dart'
     show DAYN, DAYS, MONTHS, MONTHS_LONG, fmtDate, fmtNum, isoOf, jsDay, startOfWeek, todayISO, weekStartOf;
+import '../../engine/greetings.dart' show lineOfTheDay;
+import '../../engine/blocks.dart' show blockDayTitle, dayTitle;
 import '../../engine/history.dart' show effectiveRoutineIds, effectiveRoutines, lastBW, nextTrainingDay, streakWeeks;
 import '../../engine/js.dart';
 import '../../engine/queue.dart' show queueOf, queueView, weekTally;
+import '../../engine/superset_groups.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../shell.dart';
 import '../widgets/common.dart';
 import '../widgets/exercise_db.dart';
+import '../widgets/forms.dart';
+import '../widgets/goals.dart';
 import '../widgets/section_header.dart';
 import '../widgets/sparkline.dart';
 import '../widgets/start_action.dart';
 import '../widgets/workout_tile.dart';
+import 'coach.dart' show WeekPickCard;
 import 'history.dart';
 import 'settings.dart';
 
@@ -98,6 +105,14 @@ class HomeScreen extends StatelessWidget {
                 tooltip: 'Settings',
                 onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
               ),
+              padding: const EdgeInsets.fromLTRB(kGutter, 16, kGutter, 0),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(kGutter, 10, kGutter, 18),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: DayLine(lineOfTheDay(now, jsString(store.user?['id'] ?? ''))),
+              ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: kGutter),
@@ -105,9 +120,12 @@ class HomeScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _TodayCard(S: S),
+                  const WeekPickCard(padding: EdgeInsets.only(top: 12)),
                   const _CoachNudge(),
                   const SizedBox(height: 12),
                   _WeekCard(S: S),
+                  const MyFormsCard(padding: EdgeInsets.only(top: 12)),
+                  const MyGoalsCard(padding: EdgeInsets.only(top: 12)),
                   if (S['showWeightCard'] != false) ...[const SizedBox(height: 12), _WeightCard(S: S, unit: unit)],
                   if (recent.isNotEmpty) ...[
                     KSectionHeader('Recent', action: 'See all', onAction: () => openHistory(context)),
@@ -121,6 +139,36 @@ class HomeScreen extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The line for the day under the greeting (engine/greetings.dart, the web's `.kl-greet`): a rose
+/// pill with a sparkle. The same line all day for a person, a new one tomorrow.
+class DayLine extends StatelessWidget {
+  const DayLine(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    const ink = K.rackRoseInk;
+    return Container(
+      key: const ValueKey('day-line'),
+      padding: const EdgeInsets.fromLTRB(10, 5, 12, 5),
+      decoration: glassBox(context, tint: K.rackRose, radius: BorderRadius.circular(K.radiusPill)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.auto_awesome_rounded, size: 14, color: ink),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              text,
+              style: const TextStyle(fontFamily: K.font, fontSize: 13.5, fontWeight: FontWeight.w600, color: ink, height: 1.3),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -173,7 +221,9 @@ class _TodayCard extends StatelessWidget {
       _ => 'TODAY · ${DAYS[jsDay(d)].toUpperCase()} ${d.day} ${MONTHS[d.month - 1].toUpperCase()}',
     };
 
-    final todayName = todayRoutines.map((r) => jsString(r['name'] ?? '')).join(' + ');
+    // Klora: a day of a block (engine/blocks.dart) reads "Day 2 · Pull", its block named in the meta.
+    final todayName = todayRoutines.map((r) => dayTitle(routines, r, fallback: '')).join(' + ');
+    final todayBlocks = {for (final r in todayRoutines) if (truthy(r['blockId'])) jsString(or(r['blockName'], 'Block'))};
     final title = switch (state) {
       _TodayState.live => truthy(active!['editingWorkoutId'])
           ? 'Editing ${jsString(active['name'] ?? 'workout')}'
@@ -187,6 +237,7 @@ class _TodayCard extends StatelessWidget {
     };
 
     final exercises = [for (final r in todayRoutines) ...asList(r['ex'])];
+    final groups = supersetGroups(exercises);
     Widget? body;
     switch (state) {
       case _TodayState.go:
@@ -195,6 +246,7 @@ class _TodayCard extends StatelessWidget {
         final qItems = asList(qv?['items']);
         final qDone = qItems.where((i) => at(i, 'state') == 'done').length;
         final meta = [
+          ...todayBlocks,
           '${exercises.length} ${exercises.length == 1 ? 'exercise' : 'exercises'}',
           '${fmtNum(sets)} ${sets == 1 ? 'set' : 'sets'}',
           if (qv != null && qItems.isNotEmpty) 'Session ${qDone + 1} of ${qItems.length}',
@@ -210,7 +262,11 @@ class _TodayCard extends StatelessWidget {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (var i = 0; i < exercises.length && i < max; i++) KChip(exName(exercises[i]), rackIndex: i),
+                  // A superset's members share their group's colour and letter, with the link icon.
+                  for (var i = 0; i < exercises.length && i < max; i++)
+                    groups[i] == null
+                        ? KChip(exName(exercises[i]), rackIndex: i)
+                        : KChip('${supersetLetter(groups[i]!)} · ${exName(exercises[i])}', rackIndex: groups[i]!, icon: Icons.link_rounded),
                   if (exercises.length > max) _MoreChip('+${exercises.length - max} more'),
                 ],
               ),
@@ -227,7 +283,7 @@ class _TodayCard extends StatelessWidget {
                   children: [
                     const TextSpan(text: 'Next up: '),
                     TextSpan(
-                      text: jsString(at(next['routine'], 'name') ?? 'Workout'),
+                      text: blockDayTitle(routines, next['routine'], fallback: 'Workout'),
                       style: TextStyle(fontFamily: K.font, fontWeight: FontWeight.w600, color: s.ink),
                     ),
                     TextSpan(text: ' on ${DAYN[(next['weekday'] as num).toInt()]}'),
@@ -238,7 +294,7 @@ class _TodayCard extends StatelessWidget {
         body = Text('Logged today. Nice work.', style: t.bodyMedium?.copyWith(color: s.inkSoft));
       case _TodayState.empty:
         body = Text(
-          'Your coach hasn’t sent a plan yet. Routines they assign show up here.',
+          'Your coach hasn’t sent a plan yet. The training blocks they assign show up here.',
           style: t.bodyMedium?.copyWith(color: s.inkSoft),
         );
       case _TodayState.live:
@@ -344,8 +400,9 @@ class _MoreChip extends StatelessWidget {
 
 /* ------------------------------------------------------------------ coach */
 
-/// The line to the coach (CoachingCard.jsx, client side): a new routine or message waiting, or
-/// simply who the coach is. Nothing at all when there is no coach or the server can't be reached.
+/// The line to the coach (CoachingCard.jsx, client side): new messages waiting, or simply who
+/// the coach is. (A program she set goes into the plan by itself; a week still to pick is
+/// [WeekPickCard], above.) Nothing at all when there is no coach or the server can't be reached.
 class _CoachNudge extends StatefulWidget {
   const _CoachNudge();
 
@@ -363,9 +420,14 @@ class _CoachNudgeState extends State<_CoachNudge> {
   }
 
   Future<void> _load() async {
+    final store = context.read<AppStore>();
+    // The trainer's forms are read with it ([MyFormsCard]); never throws.
+    store.refreshForms();
     try {
-      final d = await context.read<AppStore>().api?.clientTraining();
+      final d = await store.api?.clientTraining();
       if (mounted && d != null) setState(() => _d = d);
+      // The same read carries the PB goals ([MyGoalsCard]).
+      if (d != null) store.applyTraining(d);
     } catch (_) {
       /* quiet: the Coach tab is always there */
     }
@@ -377,13 +439,8 @@ class _CoachNudgeState extends State<_CoachNudge> {
     final trainer = d?['trainer'];
     final name = trainer is Map && trainer['name'] is String && (trainer['name'] as String).isNotEmpty ? trainer['name'] as String : null;
     if (d == null || name == null) return const SizedBox.shrink();
-    final fresh = asList(d['assignments']).where((a) => !truthy(at(a, 'accepted'))).length;
     final unread = d['unread'] is num ? (d['unread'] as num).toInt() : 0;
-    final title = fresh > 0
-        ? (fresh == 1 ? 'A new routine from your coach' : '$fresh new routines from your coach')
-        : unread > 0
-        ? (unread == 1 ? 'A new message' : '$unread new messages')
-        : 'Check in with your coach';
+    final title = unread > 0 ? (unread == 1 ? 'A new message' : '$unread new messages') : 'Check in with your coach';
     const ink = K.rackRoseInk;
     return Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -411,7 +468,7 @@ class _CoachNudgeState extends State<_CoachNudge> {
                 ],
               ),
             ),
-            if (fresh + unread > 0) ...[const KChip('New', hot: true), const SizedBox(width: 4)],
+            if (unread > 0) ...[const KChip('New', hot: true), const SizedBox(width: 4)],
             const Icon(Icons.chevron_right_rounded, color: ink),
           ],
         ),

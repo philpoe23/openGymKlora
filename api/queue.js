@@ -104,7 +104,21 @@ export function effectiveRoutineId(S, iso) {
   // The planner's weekday pointers stay hidden on a live queue day even when it has no session for
   // it (every remaining one pinned to another day): those sessions have their days.
   const live = queueLiveOn(S, iso);
-  return [].concat(S.week?.[wd] || []).find(id => S.routines?.some(r => r?.id === id) && !(live && S.queue.ids.includes(id))) || null;
+  return [].concat(S.week?.[wd] || []).find(id => S.routines?.some(r => r?.id === id && blockOn(r, iso)) && !(live && S.queue.ids.includes(id))) || null;
+}
+
+// Klora: a day of a block counts only while the block runs: not a draft, started, not over
+// (frontend lib/block-dates.js, where the fields are described).
+function blockOn(r, iso) {
+  if (!r.blockId) return true;
+  if (r.blockDraft === true) return false;
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(r.blockStart) ? r.blockStart : null;
+  if (start && iso < start) return false;
+  const weeks = Math.round(+r.blockWeeks);
+  if (!start || !(weeks >= 1)) return true;
+  const last = new Date(start + 'T12:00:00');
+  last.setDate(last.getDate() + Math.min(52, weeks) * 7 - 1);
+  return iso <= last.toISOString().slice(0, 10);
 }
 
 // Is `iso` a day the queue speaks for, with sessions still to do? (`today === iso` here, so

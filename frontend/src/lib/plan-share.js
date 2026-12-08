@@ -8,6 +8,7 @@
 //  2. A clean, printable page (Save as PDF) where a single exercise never splits across
 //     a page break — each exercise, and each routine that fits, stays in one place.
 
+import { runFields } from './block-dates.js'
 import { EXIDX, canonicalExId, isBodyweightEq } from './exercises.js'
 import { cleanUrl } from './media-refs.js'
 import { modeOf, exLine, MAX_PLANNED_WARMUPS } from './history.js'
@@ -96,6 +97,8 @@ function cleanEx(e) {
   if (e.bodyweight != null && e.bodyweight !== isBodyweightEq(e.id)) o.bodyweight = e.bodyweight
   // Reps work and timed holds (a per-side hold is an L and an R hold per set); never cardio.
   if (e.side && mode !== 'cardio') o.side = true
+  // Klora: a warm-up exercise (lib/warmup.js) stays one at the other end.
+  if (e.wu === true) o.wu = true
   // Progression settings travel with the plan — a shared Greyskull routine that arrives
   // without its rule is just a list of weights.
   if (e.prog) o.prog = e.prog
@@ -197,6 +200,8 @@ export function buildPlanBundle(S, name) {
     id: r.id, name: r.name, emoji: r.emoji,
     ...(r.prog ? { prog: r.prog } : {}),
     ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
+    // Klora: the block a day belongs to (lib/blocks.js) travels with it.
+    ...(r.blockId ? { blockId: String(r.blockId), blockName: String(r.blockName || ''), ...runFields(r) } : {}),
     ex: (r.ex || []).map(cleanEx)
   }))
   const usedIds = new Set(routines.flatMap(r => r.ex.map(e => e.id)))
@@ -295,6 +300,8 @@ export function mergePlan(s, bundle, { schedule } = {}) {
     s.customEx.push({ ...clean, id: nid, ...(clean.secondaries ? { sm: clean.secondaries } : {}), custom: true })
   })
   const ridMap = {}
+  // A block arrives under a fresh id, so it never joins a block of the same id already here.
+  const blockMap = {}
   source.routines.forEach(r => {
     const nid = uid()
     ridMap[r.id] = nid
@@ -304,6 +311,7 @@ export function mergePlan(s, bundle, { schedule } = {}) {
       emoji: r.emoji,
       ...(r.prog ? { prog: r.prog } : {}),
       ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
+      ...(r.blockId ? { blockId: (blockMap[r.blockId] ||= 'b' + uid()), blockName: String(r.blockName || '').slice(0, 60) || t('Block'), ...runFields(r) } : {}),
       ex: (r.ex || []).map(e => ({ ...e, id: exIdMap[e.id] || canonicalExId(e.id) }))
     })
   })

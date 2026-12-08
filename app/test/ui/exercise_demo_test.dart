@@ -31,9 +31,9 @@ void main() {
   });
   tearDown(() => debugExerciseSteps = null);
 
-  Future<AppStore> pump(WidgetTester tester, Widget Function(BuildContext) child, {bool signedIn = true}) async {
+  Future<AppStore> pump(WidgetTester tester, Widget Function(BuildContext) child, {bool signedIn = true, UiServer? server}) async {
     phone(tester);
-    final store = await makeStore(UiServer(), signedIn: signedIn);
+    final store = await makeStore(server ?? UiServer(), signedIn: signedIn);
     addTearDown(store.dispose);
     if (signedIn) await tester.runAsync(store.boot);
     await tester.pumpWidget(wrap(store, Scaffold(body: Builder(builder: child))));
@@ -79,6 +79,134 @@ void main() {
     expect(find.text('Press it back up.'), findsOneWidget);
     expect(find.text('3'), findsOneWidget);
     expect(find.textContaining('Also works: Triceps'), findsOneWidget);
+  });
+
+  group('the trainer’s own video', () {
+    final opened = <Uri>[];
+    setUp(() {
+      opened.clear();
+      openExternalLink = (u) async {
+        opened.add(u);
+        return true;
+      };
+    });
+
+    UiServer withVideo() => UiServer()..videos = {'0025': 'https://www.youtube.com/watch?v=klora'};
+
+    testWidgets('takes the demo’s place, and a tap opens the link outside the app', (tester) async {
+      await pump(tester, (_) => ExerciseDemo(ex: exById('0025')), server: withVideo());
+      expect(find.text('Watch Klora’s video'), findsOneWidget);
+      expect(find.text('youtube.com'), findsOneWidget);
+      expect(find.byKey(const ValueKey('demo-0025')), findsNothing);
+      expect(clips, isEmpty, reason: 'no clip streams under the trainer’s video');
+      await tester.tap(find.text('Watch Klora’s video'));
+      await tester.pump();
+      expect(opened.single.toString(), 'https://www.youtube.com/watch?v=klora');
+    });
+
+    testWidgets('on the workout card, the "How to" pill still opens the steps', (tester) async {
+      var howTo = 0;
+      await pump(tester, (_) => ExerciseDemo(ex: exById('0025'), height: 300, onTap: () => howTo++), server: withVideo());
+      await tester.tap(find.byKey(const ValueKey('trainer-video-howto-0025')));
+      await tester.pump();
+      expect(howTo, 1);
+      expect(opened, isEmpty);
+    });
+
+    testWidgets('a thumbnail is a play tile; the how-to sheet shows the card', (tester) async {
+      await pump(
+        tester,
+        (ctx) => Column(
+          children: [
+            SizedBox(width: 56, child: ExerciseDemo(ex: exById('0025'), height: 56, playable: false)),
+            TextButton(onPressed: () => showExerciseDetail(ctx, exById('0025')), child: const Text('open')),
+          ],
+        ),
+        server: withVideo(),
+      );
+      expect(find.byKey(const ValueKey('trainer-video-0025')), findsOneWidget);
+      expect(find.text('Watch Klora’s video'), findsNothing);
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Watch Klora’s video'), findsOneWidget);
+      expect(find.text('Lie flat on the bench.'), findsOneWidget);
+    });
+
+    testWidgets('a link the phone cannot open says so', (tester) async {
+      openExternalLink = (u) async => false;
+      await pump(tester, (_) => ExerciseDemo(ex: exById('0025')), server: withVideo());
+      await tester.tap(find.text('Watch Klora’s video'));
+      await tester.pump();
+      expect(find.textContaining('Couldn’t open the video'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+    });
+
+    testWidgets('an exercise without a link keeps its built-in demo', (tester) async {
+      await pump(tester, (_) => ExerciseDemo(ex: exById('0031')), server: withVideo());
+      expect(find.text('Watch Klora’s video'), findsNothing);
+      expect(find.byKey(const ValueKey('demo-0031')), findsOneWidget);
+    });
+  });
+
+  group('the trainer’s own steps', () {
+    UiServer withSteps() => UiServer()
+      ..videos = {}
+      ..howto = {
+        '0025': ['Plant your feet.', 'Squeeze the shoulder blades.'],
+      };
+
+    Widget opener(BuildContext ctx) =>
+        TextButton(onPressed: () => showExerciseDetail(ctx, exById('0025')), child: const Text('open'));
+
+    testWidgets('take the built-in steps’ place in the how-to sheet, labelled as hers', (tester) async {
+      await pump(tester, opener, server: withSteps());
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Plant your feet.'), findsOneWidget);
+      expect(find.text('Squeeze the shoulder blades.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('howto-mine')), findsOneWidget);
+      expect(find.text('Lie flat on the bench.'), findsNothing);
+      expect(find.byKey(const ValueKey('step-2')), findsNothing);
+    });
+
+    testWidgets('change live in an open sheet, and cleared go back to the built-in ones', (tester) async {
+      final store = await pump(tester, opener, server: UiServer()..videos = {});
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lie flat on the bench.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('howto-mine')), findsNothing);
+
+      store.applyHowto({
+        'id': '0025',
+        'steps': ['Her first step.'],
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Her first step.'), findsOneWidget);
+      expect(find.text('Lie flat on the bench.'), findsNothing);
+      expect(find.byKey(const ValueKey('howto-mine')), findsOneWidget);
+
+      store.applyHowto({'id': '0025', 'steps': null});
+      await tester.pumpAndSettle();
+      expect(find.text('Her first step.'), findsNothing);
+      expect(find.text('Lie flat on the bench.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('howto-mine')), findsNothing);
+    });
+
+    testWidgets('an exercise with no written steps shows hers', (tester) async {
+      await pump(
+        tester,
+        (ctx) => TextButton(onPressed: () => showExerciseDetail(ctx, exById('0031')), child: const Text('open')),
+        server: UiServer()
+          ..videos = {}
+          ..howto = {
+            '0031': ['Only hers.'],
+          },
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Only hers.'), findsOneWidget);
+      expect(find.textContaining('No written steps'), findsNothing);
+    });
   });
 
   test('the demo size follows S.gifSize, shared with the web app', () {

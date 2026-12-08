@@ -466,3 +466,500 @@ button.tr-weight:active{transform:translateY(1px) scale(.97)}
 @media (min-width:1000px){
   .pg-list{grid-template-columns:1fr 1fr}
 }
+
+/* ------------------------------------------------------------- supersets -- */
+/* Each superset of a list wears its own rack colour, in the order the groups appear
+   (lib/superset-colors.js): a bar down the edge of its members and a "Superset A" tag, so two
+   supersets next to each other never read as one. --ssb is the bar, a shade deeper than the
+   pastel on the light theme where a pastel bar on cream would vanish. */
+.ssg{--ssf:var(--rk-rose);--ssi:var(--rk-rose-ink)}
+.ssg[data-ss="1"]{--ssf:var(--rk-lilac);--ssi:var(--rk-lilac-ink)}
+.ssg[data-ss="2"]{--ssf:var(--rk-mint);--ssi:var(--rk-mint-ink)}
+.ssg[data-ss="3"]{--ssf:var(--rk-butter);--ssi:var(--rk-butter-ink)}
+.ssg[data-ss="4"]{--ssf:var(--rk-peach);--ssi:var(--rk-peach-ink)}
+.ssg[data-ss="5"]{--ssf:var(--rk-sky);--ssi:var(--rk-sky-ink)}
+.ssg{--ssb:var(--ssf)}
+:root[data-theme="light"] .ssg{--ssb:color-mix(in srgb,var(--ssf) 62%,var(--ssi))}
+.ss-tag{display:inline-flex;align-items:center;gap:4px;flex:none;padding:2px 9px;border-radius:99px;background:var(--ssf);color:var(--ssi);font-size:12px;font-weight:700;letter-spacing:.01em;line-height:1.5;white-space:nowrap}
+.ss-tag .icn{font-size:12px}
+.ssg .ss-pos{background:var(--ssf);color:var(--ssi)}
+.item.in-ss.ssg{box-shadow:inset 5px 0 0 var(--ssb),var(--shadow-rest)}
+.pg-ex.in-ss.ssg{box-shadow:inset 4px 0 0 var(--ssb)}
+.ss-label.ssg{color:var(--ssi)}
+:root[data-theme="dark"] .ss-label.ssg{color:var(--ssf)}
+.ss-card.ssg{box-shadow:inset 0 0 0 2px var(--ssb);background:color-mix(in srgb,var(--ssf) 12%,var(--surface))}
+:root[data-theme="dark"] .ss-card.ssg{background:color-mix(in srgb,var(--ssf) 7%,var(--surface))}
+.ss-card.ssg>.ss-hd{color:var(--label)}
+.wd-ss.ssg{box-shadow:inset 4px 0 0 var(--ssb)}
+.pg-ss-h{padding:8px 0 2px}
+[dir="rtl"] .item.in-ss.ssg{box-shadow:inset -5px 0 0 var(--ssb),var(--shadow-rest)}
+[dir="rtl"] .pg-ex.in-ss.ssg,[dir="rtl"] .wd-ss.ssg{box-shadow:inset -4px 0 0 var(--ssb)}
+/* A program preview: days, their exercises, the supersets coloured as in the editor. */
+.pp-day{margin-top:10px}
+.pp-day-t{font-weight:600;font-size:14.5px;margin-bottom:2px}
+.pp-ex{display:flex;align-items:center;gap:8px;padding:4px 0 4px 10px;font-size:14px;color:var(--label-2)}
+.pp-ex.ssg{box-shadow:inset 3px 0 0 var(--ssb)}
+.pp-ex .grow{flex:1;min-width:0}
+[dir="rtl"] .pp-ex.ssg{box-shadow:inset -3px 0 0 var(--ssb)}
+
+/* ------------------------------------------------------- trainer's video -- */
+/* Her own video of an exercise, in place of the built-in demo (components/TrainerVideo.jsx). */
+.kv-card{display:flex;align-items:center;gap:14px;width:100%;padding:16px;margin-bottom:12px;border:0;border-radius:var(--r-lg);
+  background:var(--rk-rose);color:var(--rk-rose-ink);text-align:start;text-decoration:none;font:inherit;cursor:pointer;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -4px 0 rgba(0,0,0,.06);min-height:96px}
+.kv-card.compact{min-height:0;padding:12px}
+.kv-card:active{transform:translateY(1px)}
+.kv-card>.icn{flex:none;font-size:18px;opacity:.8}
+.kv-play{flex:none;width:52px;height:52px;border-radius:99px;display:grid;place-items:center;background:var(--rk-rose-ink);color:var(--rk-rose);font-size:22px}
+.kv-card.compact .kv-play{width:40px;height:40px;font-size:17px}
+.kv-m{display:flex;flex-direction:column;min-width:0;flex:1}
+.kv-t{font-family:var(--font-display);font-weight:600;font-size:17px;line-height:1.25}
+.kv-s{font-size:13px;opacity:.8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kv-frame{display:block;position:relative;padding:0;aspect-ratio:16/9;min-height:0;background:#000;cursor:default}
+.kv-frame iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.kv-open{position:absolute;inset-inline-end:8px;bottom:8px;display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:99px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;text-decoration:none}
+.kv-staff{margin:-4px 0 10px}
+
+/* ------------------------------------------------------------ schedules -- */
+/* Sending a program: when it is trained (lib/schedule.js). */
+.sc-days{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.sc-day{display:flex;flex-direction:column;gap:6px}
+.sc-day-t{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14.5px;min-width:0}
+.sc-day-t>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-dot{width:10px;height:10px;border-radius:99px;flex:none;background:var(--tf)}
+.sc-week{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.sc-week button{min-height:34px;padding:0;border:0;border-radius:10px;background:var(--surface-2);color:var(--label-2);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+.sc-week button.on{background:var(--tf);color:var(--ti);box-shadow:inset 0 -2px 0 rgba(0,0,0,.08)}
+.sc-week button:disabled{opacity:.35;cursor:default}
+.sc-per{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+.sc-sum{font-size:13px;color:var(--label-2);margin-top:3px;line-height:1.4}
+.pt-sched{display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-size:14px;line-height:1.4;color:var(--label)}
+.pt-sched>.icn{flex:none;margin-top:2px;color:var(--acc)}
+.pt-preview{margin-top:8px}
+.pt-preview-t{display:inline-flex;align-items:center;gap:5px;background:none;border:0;padding:6px 0;color:var(--acc);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.pg-ss-h+.pg-ex{border-top-color:transparent}
+
+/* =========================================================================
+   Staff on the web: real buttons for back, the roster search, tabbed admin, and the full width
+   ========================================================================= */
+.btn.sm.back-btn{flex:none;width:auto;gap:4px;padding:8px 16px 8px 10px;background:var(--surface-2);color:var(--label);box-shadow:var(--shadow-rest)}
+.btn.sm.back-btn:hover{background:var(--surface-3)}
+.btn.sm.back-btn .icn{font-size:17px}
+.tr-search{display:flex;align-items:center;gap:8px;background:var(--surface);border-radius:999px;padding:4px 6px 4px 16px;margin-bottom:12px;box-shadow:var(--shadow-rest);color:var(--label-2)}
+.tr-search input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--label);font:inherit;font-size:16px;padding:8px 0}
+.tr-search input::-webkit-search-cancel-button{display:none}
+.tr-search:focus-within{box-shadow:inset 0 0 0 2px var(--acc),var(--shadow-rest)}
+.tr-search .iconbtn{width:32px;height:32px;font-size:14px}
+.adm-tabs{margin-bottom:16px}
+.bk-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+.bk-form label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--label-2);font-weight:600}
+.bk-form .bk-wide{grid-column:1/-1}
+.bk-field{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--label-2);font-weight:600;min-width:0}
+
+/* Pickers.jsx: the themed dropdown and date picker. */
+.pk{position:relative;min-width:0}
+.pk-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:start;cursor:pointer;color:var(--label);font-weight:500}
+.pk-btn .icn{flex:none;color:var(--label-2);font-size:15px;transition:transform var(--fast) var(--ease)}
+.pk-btn.open{box-shadow:inset 0 0 0 2px var(--acc)}
+.pk-btn.open .icn{color:var(--acc)}
+.pk-val{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-pop{position:absolute;z-index:30;top:calc(100% + 6px);left:0;min-width:100%;background:var(--bg-el);border-radius:18px;box-shadow:0 18px 40px -12px rgba(0,0,0,.45),0 0 0 1px var(--sep);padding:6px;animation:pkin .14s var(--ease)}
+@keyframes pkin{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.pk-list{list-style:none;margin:0;max-height:264px;overflow-y:auto;overscroll-behavior:contain}
+.pk-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:12px;font-size:15px;font-weight:500;color:var(--label);cursor:pointer;white-space:nowrap}
+.pk-list li.hi{background:var(--surface-2)}
+.pk-list li.sel{color:var(--acc);font-weight:700}
+.pk-list li .icn{font-size:14px}
+.pk-cal{width:296px;padding:12px}
+.pk-cal-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.pk-cal-h b{font-family:var(--font-display);font-weight:600;font-size:16px}
+.pk-cal-g{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center}
+.pk-dow{font-size:11px;font-weight:700;color:var(--label-3);padding:4px 0}
+.pk-day{height:36px;border:0;border-radius:12px;background:none;color:var(--label);font:inherit;font-size:14px;font-weight:500;font-variant-numeric:tabular-nums;cursor:pointer}
+.pk-day:hover:not(:disabled){background:var(--surface-2)}
+.pk-day.today{box-shadow:inset 0 0 0 1.5px var(--acc)}
+.pk-day.sel{background:var(--acc);color:var(--on-acc, #fff);font-weight:700}
+.pk-day:disabled{color:var(--label-4, var(--label-3));opacity:.45;cursor:default}
+.pk-cal-f{display:flex;justify-content:space-between;margin-top:8px;padding-top:8px;border-top:1px solid var(--sep)}
+.pk-link{background:none;border:0;font:inherit;font-size:14px;font-weight:600;color:var(--acc);cursor:pointer;padding:4px 6px}
+.pk-link:disabled{opacity:.4;cursor:default}
+.bk-day{margin:18px 0 8px;font-family:var(--font-display);font-weight:600;font-size:17px;letter-spacing:-.01em}
+.bk-list{display:flex;flex-direction:column;gap:8px}
+.bk-row{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"time kind" "m acts";align-items:center;gap:6px 12px;background:var(--surface);border-radius:20px;padding:12px 14px;box-shadow:var(--shadow-rest)}
+.bk-row>.bk-time{grid-area:time}.bk-row>.bk-m{grid-area:m}.bk-row>.bk-kind{grid-area:kind;justify-self:end}.bk-row>.bk-acts{grid-area:acts}
+.bk-row.open{box-shadow:inset 0 0 0 1.5px var(--sep),var(--shadow-rest);background:transparent}
+.bk-time{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bk-m{flex:1;min-width:0}
+.bk-who{font-weight:600}
+.bk-sub{font-size:13px;color:var(--label-2)}
+.bk-kind{flex:none;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:var(--rk-mint);color:var(--rk-mint-ink)}
+.bk-kind.consult{background:var(--rk-lilac);color:var(--rk-lilac-ink)}
+.bk-acts{display:flex;gap:6px;flex:none}
+/* Home: the line of the day under "Hi {name}", a tag in the rose tier. */
+.kl-greet{display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:5px 12px 5px 10px;border-radius:999px;background:var(--rk-rose);color:var(--rk-rose-ink);font-size:13.5px;font-weight:600;line-height:1.3;max-width:100%}
+.kl-greet .icn{flex:none;font-size:14px}
+
+/* Exercise sheet: the 1RM working, and How to with the trainer's own steps. */
+.orm-work{margin-top:10px}
+.orm-work-t{display:inline-flex;align-items:center;gap:6px;background:none;border:0;padding:4px 0;font:inherit;font-size:14px;font-weight:600;color:var(--acc);cursor:pointer}
+.orm-rows{display:flex;flex-direction:column;gap:6px;margin-top:6px;background:var(--surface);border-radius:16px;padding:10px 12px}
+.orm-row{display:grid;grid-template-columns:minmax(80px,auto) minmax(0,1fr) auto;gap:4px 10px;align-items:baseline;font-size:13px}
+.orm-n{font-weight:600}
+.orm-x{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:var(--label-2);overflow-wrap:anywhere}
+.orm-v{font-variant-numeric:tabular-nums;white-space:nowrap}
+.howto-h{align-items:center;gap:8px}
+.howto-h .sec{margin-bottom:6px}
+.howto-edit{display:flex;flex-direction:column;gap:8px}
+.howto-row{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:8px;align-items:start}
+.howto-n{font-weight:700;color:var(--acc);padding-top:10px;text-align:center}
+.howto-row textarea{resize:vertical;min-height:44px}
+.howto-ctl{display:flex;flex-direction:column;gap:2px}
+
+/* My plan (staff): the week card over the weekday list, and the builder sheet. */
+.wk-card{display:flex;flex-wrap:wrap;align-items:center;gap:14px 18px;background:var(--rk-rose);color:var(--rk-rose-ink);border-radius:28px;padding:18px 18px 18px 20px;margin:4px 0 18px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -5px 0 rgba(0,0,0,.05)}
+.wk-card-m{flex:1 1 260px;min-width:0}
+.wk-card h2{font-family:var(--font-display);font-weight:600;font-size:22px;letter-spacing:-.02em;line-height:1.1;margin:0;color:inherit}
+.wk-card p{font-size:14px;line-height:1.4;opacity:.85;margin:4px 0 0}
+.wk-card-a{display:flex;gap:8px;flex-wrap:wrap}
+.wk-card-a .btn{width:auto;flex:none;padding-inline:20px}
+.wk-card-a .btn.ghost{color:var(--rk-rose-ink)}
+.wk-days{display:flex;flex-direction:column;gap:10px}
+.wk-day{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px;align-items:start;padding:10px 0;border-top:1px solid var(--sep)}
+.wk-day:first-child{border-top:0}
+.wk-day-n{font-weight:600;padding-top:6px}
+.wk-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.wk-rest{font-size:13px;color:var(--label-3);padding-inline-start:4px}
+
+/* Bookings: phone = one column with the form behind a button; computer = form docked left. */
+.bk-formwrap:not(.on){display:none}
+.bk-filters{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:18px}
+.bk-filters .seg-inline{margin:0;flex:1 1 100%}
+.pw-forgot{display:flex;justify-content:flex-end;margin-top:6px}
+.pw-forgot .linkbtn{background:none;border:0;padding:4px 2px;font:inherit;font-size:14px;font-weight:600;color:var(--acc);cursor:pointer}
+.pw-forgot .linkbtn:hover{text-decoration:underline}
+.bk-main>section:first-of-type .bk-day{margin-top:20px}
+/* Home's two columns exist only on a staff computer (below); everywhere else they are not boxes
+   at all, and the cards stack exactly as they always have. */
+.home-desk,.home-main,.home-side{display:contents}
+
+/* Warm-up exercises (lib/warmup.js): the peach tier, warm before the work. */
+.re-block{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin:10px 4px 6px;font-family:var(--font-display);font-weight:600;font-size:15px;letter-spacing:-.01em;color:var(--label)}
+.re-block span{font-weight:400;font-size:12.5px;color:var(--label-2);letter-spacing:0}
+.routine-drag-row:first-child .re-block,.pg-ex-list>.re-block:first-child{margin-top:2px}
+.re-block.wu::before{content:"";width:10px;height:10px;border-radius:4px;background:var(--rk-peach-ink);align-self:center}
+.re-block:not(.wu)::before{content:"";width:10px;height:10px;border-radius:4px;background:var(--acc);align-self:center}
+.item.is-wu,.pg-ex.is-wu{background:color-mix(in srgb,var(--rk-peach) 40%,var(--surface))}
+.wu-tag{display:flex;align-items:center;gap:5px;width:max-content;margin-bottom:4px;padding:2px 10px 2px 8px;border-radius:999px;background:var(--rk-peach);color:var(--rk-peach-ink);font-size:12px;font-weight:600;letter-spacing:0}
+
+/* Blocks (lib/blocks.js): a block is a slab in its rack tier; its days are numbered rows. */
+.bl-list{display:flex;flex-direction:column;gap:14px;margin-bottom:18px}
+.bl-card{border-radius:26px;background:var(--surface);box-shadow:var(--shadow-rest);overflow:hidden}
+.bl-h{display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px 14px 18px;border:0;background:color-mix(in srgb,var(--tf) 70%,var(--surface));color:var(--ti);font:inherit;text-align:start;cursor:pointer}
+.bl-h-m{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bl-name{font-family:var(--font-display);font-weight:600;font-size:20px;letter-spacing:-.02em;line-height:1.15}
+.bl-sub{font-size:13px;opacity:.8}
+.bl-edit{display:inline-flex;align-items:center;gap:6px;flex:none;padding:7px 14px;border-radius:999px;background:rgba(255,255,255,.6);font-size:13px;font-weight:600}
+.bl-h:hover .bl-edit{background:rgba(255,255,255,.85)}
+.bl-days{list-style:none;margin:0;padding:6px}
+.bl-day{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:8px 10px;border:0;border-radius:18px;background:none;color:var(--label);font:inherit;text-align:start;cursor:pointer}
+.bl-day:hover{background:var(--surface-2,rgba(0,0,0,.03))}
+.bl-n{width:30px;height:30px;flex:none;border-radius:99px;display:grid;place-items:center;background:var(--tf,var(--rk-rose));color:var(--ti,var(--rk-rose-ink));font-family:var(--font-display);font-weight:600;font-size:15px;font-variant-numeric:tabular-nums;box-shadow:inset 0 -2px 0 rgba(0,0,0,.06)}
+.bl-dm{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.bl-dt{font-weight:600;font-size:16px}
+.bl-ds{font-size:13px;color:var(--label-2)}
+.bl-name-in{font-weight:600;font-size:20px;letter-spacing:-.021em}
+.bl-name-sub{margin:6px 2px 0}
+.bl-ed-days{list-style:none;margin:0 0 14px;padding:0;display:flex;flex-direction:column;gap:12px}
+.bl-ed-day{border-radius:24px;background:var(--surface);box-shadow:var(--shadow-rest);padding:10px 12px 12px}
+.bl-ed-top{display:flex;align-items:center;gap:4px;margin-bottom:10px}
+.bl-ed-name{flex:1;min-width:0;font-weight:600;font-size:17px;padding:7px 10px;margin-inline-start:6px}
+.bl-ed-top .iconbtn{width:34px;height:34px;flex:none;background:transparent}
+.bl-ed-top .iconbtn:disabled{opacity:.3}
+.bl-ed-week .re-day{min-height:40px;font-size:13px}
+.bl-ed-week .re-day.on{background:var(--tf);color:var(--ti)}
+.bl-ed-open{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin-top:10px;padding:10px 12px;border:0;border-radius:16px;background:color-mix(in srgb,var(--tf) 30%,var(--surface));color:var(--label-2);font:inherit;font-size:14px;cursor:pointer;text-align:start}
+.bl-ed-go{display:inline-flex;align-items:center;gap:4px;color:var(--ti);font-weight:600;white-space:nowrap}
+.bl-ed-open:hover{background:color-mix(in srgb,var(--tf) 50%,var(--surface))}
+.re-crumb{display:inline-flex;align-items:center;gap:8px;margin:0 0 14px;padding:4px 14px 4px 4px;border:0;border-radius:999px;background:color-mix(in srgb,var(--rk-rose) 45%,var(--surface));color:var(--rk-rose-ink);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.re-crumb .bl-n{width:26px;height:26px;font-size:13px}
+.re-block-pick{display:flex;align-items:center;gap:12px;margin:-6px 0 18px}
+.re-block-pick>span{font-size:15px;font-weight:600;margin-inline-start:4px}
+.re-block-pick .pk{flex:1;max-width:360px}
+
+/* The routine editor's Days row: which weekdays this one workout is on. */
+.re-days{margin:0 0 18px}
+.re-days-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:0 4px 8px}
+.re-days-h b{font-size:15px;font-weight:600}
+.re-days-h span{font-size:13px;color:var(--label-2)}
+.re-days-row{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.re-day{min-height:46px;border-radius:999px;border:1px solid var(--sep);background:var(--surface);color:var(--label-2);font:inherit;font-weight:600;font-size:14px;cursor:pointer;transition:background .15s ease,color .15s ease}
+.re-day:hover{border-color:var(--acc)}
+.re-day.on{background:var(--rk-rose);border-color:transparent;color:var(--rk-rose-ink)}
+.re-days-f{margin:8px 4px 0;font-size:13px;color:var(--label-2)}
+.plan-def{margin:-2px 4px 12px;font-size:13px;line-height:1.45;color:var(--label-2);max-width:68ch}
+
+/* Staff at a computer (body.staff, App.jsx). Two kinds of page, each composed for its job:
+   - the desks, every page on the tab bar (Home, My plan, Stats, Clients) plus Programs and
+     Admin (.narrow.wide, or no .narrow at all): the full 1240px canvas, one shared left edge so
+     moving between tabs never shifts the header, and the canvas filled with structure (columns,
+     a docked side panel, grids of cards) rather than one column with a gap beside it;
+   - the focus pages you drill into (Settings, a routine, the workout, a check-in): one 820px
+     column centred on the canvas, on the same axis as the floating tab bar. */
+@media (min-width:1000px){
+  body.staff #app{max-width:1320px;padding-left:40px;padding-right:40px}
+  body.staff .conn-row{max-width:1240px}
+  body.staff #app .narrow{max-width:820px;margin-left:auto;margin-right:auto}
+  body.staff #app .narrow.wide{max-width:1240px}
+
+  /* Home: the week and her clients lead on the left; the quick taps and her own numbers support
+     them on the right. Each column stacks on its own, so a tall card never opens a hole. */
+  body.staff .home-desk{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px;align-items:start}
+  body.staff .home-main,body.staff .home-side{display:flex;flex-direction:column;gap:14px;min-width:0}
+  body.staff .home-desk .card{margin:0}
+
+  /* My plan, Schedule: How you train and Build my week docked on the left like Bookings' form,
+     the days in the main column. */
+  body.staff .pl-layout{display:grid;grid-template-columns:380px minmax(0,1fr);gap:28px;align-items:start}
+  body.staff .pl-side{position:sticky;top:24px;min-width:0}
+  body.staff .pl-main{min-width:0}
+  body.staff .pl-side .wk-card{margin-bottom:0}
+  body.staff .pl-side .plan-empty{padding:28px 12px}
+  body.staff .pl-main>h4.sec:first-child,body.staff .pl-main>.rotation>.plan-sec-h:first-child{margin-top:0}
+  /* My plan, Routines: the routines as a grid of cards; Edit's drag list stays one column. */
+  body.staff .plan .bl-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:14px;align-items:start}
+  body.staff #app .plan .plan-routines:not(.is-editing){display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:10px}
+
+  /* The page's own controls keep their natural size instead of spanning the canvas. */
+  body.staff .wide>.seg,body.staff .wide .tr-tabs,body.staff .wide .adm-tabs{max-width:720px}
+  body.staff .wide .tr-search{max-width:440px}
+  body.staff .wide .adm-intro,body.staff .wide .adm-lead,body.staff .wide .tr-sentence{max-width:68ch}
+  body.staff .wide>.hdr{margin-bottom:18px}
+
+  /* Roster: client cards three up, the filter rack a band above them. */
+  body.staff .tr-roster .tr-list{grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
+  body.staff .tr-roster .tr-rack{gap:12px}
+
+  /* A client: the header and tabs sit on the left edge of the canvas; each tab sizes itself. */
+  body.staff .tr-client .tr-head{margin-bottom:18px}
+  body.staff .tr-pane-progress{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:14px;align-items:start}
+  body.staff .tr-pane-progress>.card{margin:0}
+  body.staff .tr-pane-checkins,body.staff .tr-pane-notes{max-width:820px}
+  body.staff .tr-pane-intake,body.staff .tr-pane-program{max-width:960px}
+
+  /* Programs: the library as a grid of cards. */
+  body.staff .pg-library .pg-list{grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px}
+  body.staff .pg-library>.btn{width:auto;padding-inline:24px}
+
+  /* Admin: the counts as a band, users two or three up, the cards at a working width. */
+  body.staff #app .adm .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:8px}
+
+  /* Bookings: the open-a-time form docked beside the diary. */
+  body.staff .bk-layout{display:grid;grid-template-columns:360px minmax(0,1fr);gap:28px;align-items:start}
+  body.staff .bk-side{position:sticky;top:24px}
+  body.staff .bk-formwrap{display:block}
+  body.staff .bk-toggle,body.staff .bk-done{display:none}
+  body.staff .bk-side .card{margin:0}
+  body.staff .bk-side .bk-form{grid-template-columns:1fr 1fr}
+  body.staff .bk-filters{margin-top:0}
+  body.staff .bk-list{display:flex}
+  body.staff .bk-filters .seg-inline{flex:0 1 auto;min-width:220px}
+  body.staff .bk-filters .seg-inline:last-child{min-width:340px}
+  body.staff .bk-row{grid-template-columns:196px minmax(0,1fr) auto auto;column-gap:18px;grid-template-areas:"time m kind acts";padding:12px 14px 12px 18px}
+}
+
+/* PB goals (components/Goals.jsx): each goal a row with its kind in a tile, the target in bold,
+   a bar for how far along it is and the best so far under it. A goal reached turns mint. */
+.goals-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.goals-h h2{margin:0}
+.goals-empty{margin:6px 0 2px;font-size:14px;color:var(--label-2);text-wrap:pretty}
+.goals-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.goal{display:flex;align-items:flex-start;gap:12px;width:100%;padding:10px 6px;border:0;border-radius:16px;background:none;color:var(--label);font:inherit;text-align:start}
+button.goal{cursor:pointer}
+@media (hover:hover){button.goal:hover{background:var(--surface-2,rgba(0,0,0,.035))}}
+.goal-i{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:13px;background:var(--rk-peach);color:var(--rk-peach-ink);font-size:19px}
+.goal.done .goal-i{background:var(--rk-mint);color:var(--rk-mint-ink)}
+.goal-m{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.goal-t{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.goal-ex{font-weight:600;font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:capitalize}
+.goal-t b{flex:none;font-family:var(--font-display);font-weight:600;font-size:15px;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.goal-bar{display:block;height:8px;border-radius:99px;background:color-mix(in srgb,var(--label-3) 40%,transparent);overflow:hidden}
+.goal-bar i{display:block;height:100%;border-radius:inherit;background:var(--rk-peach-ink);transition:transform var(--slow,.4s) var(--ease)}
+.goal.done .goal-bar i{background:var(--rk-mint-ink)}
+.goal-s{font-size:13px;color:var(--label-2);font-variant-numeric:tabular-nums}
+.goal-note{font-size:13px;color:var(--label-2);font-style:italic;text-wrap:pretty}
+.goal-go{flex:none;align-self:center;color:var(--label-3,var(--label-2))}
+
+.goal-ed{display:flex;flex-direction:column;gap:12px}
+.goal-ed h3{margin:0}
+.goal-ed-ex{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:start;cursor:pointer;font-weight:600;text-transform:capitalize}
+.goal-ed-ex .dim{font-weight:400;text-transform:none}
+.goal-ed-row{display:flex;align-items:flex-end;gap:10px}
+.goal-ed-row label{flex:1;display:flex;flex-direction:column;gap:5px;min-width:0}
+.goal-ed-row label>span{font-size:13px;color:var(--label-2)}
+.goal-ed-row .input{width:100%}
+.goal-ed-x{flex:none;padding-bottom:12px;color:var(--label-2);font-size:14px}
+.goal-ed-hint{margin:-2px 2px 0;font-size:13px;color:var(--label-2);text-wrap:pretty}
+.goal-ed-due{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.goal-ed-due>span{font-size:15px}
+.goal-ed-due-on{display:flex;align-items:center;gap:6px}
+
+/* Block runs (lib/block-dates.js): a draft is a dashed sketch, a running block a filled bar of
+   its weeks, a finished one mint. */
+.bl-state{align-self:flex-start;margin-bottom:4px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.01em;white-space:nowrap;background:rgba(255,255,255,.6)}
+.bl-state.draft{background:transparent;outline:1.5px dashed currentColor;outline-offset:-1.5px}
+.bl-state.live{background:var(--ti);color:var(--tf)}
+.bl-state.finished{background:var(--rk-mint);color:var(--rk-mint-ink)}
+.bl-card:has(.bl-state.draft) .bl-h{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--tf) 55%,var(--surface)) 0 10px,color-mix(in srgb,var(--tf) 40%,var(--surface)) 10px 20px)}
+.bl-run{display:flex;flex-direction:column;gap:12px;margin:0 0 16px;padding:16px 18px;border-radius:24px;background:var(--surface);box-shadow:var(--shadow-rest)}
+.bl-run.draft{background:transparent;box-shadow:none;outline:1.5px dashed var(--label-3);outline-offset:-1.5px}
+.bl-run-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.bl-run-state{display:inline-flex;align-items:center;gap:7px;font-family:var(--font-display);font-weight:600;font-size:22px;letter-spacing:-.02em}
+.bl-run-dates{font-size:14px;color:var(--label-2);font-variant-numeric:tabular-nums}
+.bl-run-bar{display:block;height:8px;border-radius:99px;background:color-mix(in srgb,var(--label-3) 40%,transparent);overflow:hidden}
+.bl-run-bar i{display:block;height:100%;border-radius:inherit;background:var(--rk-lilac-ink);transition:transform var(--slow,.4s) var(--ease)}
+/* The fill is full width, slid back by what is left: a transform, so it animates without layout. */
+[dir=rtl] .goal-bar i,[dir=rtl] .bl-run-bar i{scale:-1 1}
+.bl-run.finished .bl-run-bar i{background:var(--rk-mint-ink)}
+.bl-run-p{margin:0;font-size:14px;color:var(--label-2);text-wrap:pretty}
+.bl-run-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bl-run-row .stp,.pg-weeks .stp{flex:1 1 140px;max-width:240px}
+.bl-run-l{min-width:64px;font-size:15px;font-weight:600}
+.bl-run-u{font-size:15px;color:var(--label-2)}
+.bl-run-a{display:flex;gap:8px}
+.bl-run-a .btn{flex:1}
+.bl-run.draft .bl-run-a .btn{flex:none;min-width:200px}
+.bl-run-warn{display:flex;gap:8px;align-items:flex-start;margin-top:12px;padding:10px 12px;border-radius:14px;background:var(--rk-butter);color:var(--rk-butter-ink);font-size:14px;line-height:1.4}
+.bl-run-warn .icn{flex:none;margin-top:2px}
+.wk-draft{margin-inline-start:6px;padding:1px 7px;border-radius:99px;outline:1px dashed currentColor;font-size:11px;font-weight:700;opacity:.8}
+.pg-draft{display:inline-block;margin-inline-start:8px;padding:2px 9px;border-radius:99px;outline:1.5px dashed var(--label-3);outline-offset:-1.5px;color:var(--label-2);font-size:12px;font-weight:700;letter-spacing:.01em;vertical-align:3px}
+.pg-weeks{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 0;font-size:15px}
+.pg-start{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pg-drafts{background:transparent;box-shadow:none;outline:1.5px dashed var(--label-3);outline-offset:-1.5px}
+
+/* Back (components/ui.jsx BackButton): one bubble naming where it goes, on its own row above
+   the title. Settings' own back takes the same look. */
+.back-row{display:flex;margin:0 0 8px}
+.sp-back{gap:4px;padding:8px 16px 8px 10px;border-radius:999px;background:var(--surface-2);color:var(--label);font-size:14px;font-weight:600;box-shadow:var(--shadow-rest)}
+.sp-back:hover{background:var(--surface-3)}
+.sp-back .icn{font-size:17px}
+.chat-hdr .back-btn{margin-inline-end:4px}
+
+/* The block board (BlockEdit.jsx): the days side by side as columns in their rack tiers, scrolling
+   sideways past the screen's edge; an exercise on two days carries a butter flag on each. */
+.bl-top{display:grid;gap:14px;margin-bottom:16px}
+.bl-top .bl-run{margin:0}
+.bl-dup-sum{display:inline-flex;align-items:center;gap:5px;margin-inline-start:10px;padding:2px 10px;border-radius:99px;background:var(--rk-butter);color:var(--rk-butter-ink);font-size:12px;font-weight:700}
+.bl-dup-sum .icn{font-size:12px}
+.bl-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start;padding:4px 0 16px;margin:0 0 4px}
+.bl-col{min-width:0;display:flex;flex-direction:column;border-radius:24px;background:color-mix(in srgb,var(--tf) 30%,var(--surface));box-shadow:var(--shadow-rest);transition:box-shadow .15s ease,outline-color .15s ease;outline:2px solid transparent;outline-offset:-2px}
+.bl-col.over{outline-color:var(--ti)}
+.bl-col-h{display:flex;align-items:center;gap:8px;padding:12px 8px 6px 12px}
+.bl-col-name{flex:1;min-width:0;padding:6px 8px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--label);font:inherit;font-weight:600;font-size:17px}
+.bl-col-name:hover{border-color:var(--sep)}
+.bl-col-name:focus{outline:none;border-color:var(--ti);background:var(--surface)}
+.bl-col-h .iconbtn{flex:none;background:transparent}
+.bl-col-week{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;padding:2px 12px 10px}
+.bl-col-week button{min-height:30px;padding:0;border:1px solid color-mix(in srgb,var(--ti) 18%,transparent);border-radius:99px;background:var(--surface);color:var(--label-2);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.bl-col-week button:hover{border-color:var(--ti)}
+.bl-col-week button.on{background:var(--ti);border-color:var(--ti);color:var(--tf)}
+.bl-col-ex{list-style:none;margin:0;padding:0 8px;display:flex;flex-direction:column;gap:6px;min-height:56px}
+.bl-col-sec{margin:4px 6px 2px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--label-2)}
+.bl-ex{display:flex;flex-direction:column;gap:2px;width:100%;padding:10px 12px;border:0;border-radius:14px;background:var(--surface);color:var(--label);font:inherit;text-align:start;cursor:grab;box-shadow:0 1px 0 rgba(0,0,0,.04)}
+.bl-ex:hover{box-shadow:0 0 0 1px color-mix(in srgb,var(--ti) 35%,transparent)}
+.bl-ex:active{cursor:grabbing}
+.bl-ex.dragging{opacity:.4}
+.bl-ex.wu{background:color-mix(in srgb,var(--rk-peach) 40%,var(--surface))}
+.bl-ex.dup{box-shadow:inset 3px 0 0 var(--rk-butter-ink)}
+.bl-ex-t{font-weight:600;font-size:14px;line-height:1.25}
+.bl-ex-s{font-size:12px;color:var(--label-2)}
+.bl-ex-dup{display:inline-flex;align-items:center;gap:4px;width:max-content;margin-top:4px;padding:1px 8px;border-radius:99px;background:var(--rk-butter);color:var(--rk-butter-ink);font-size:11px;font-weight:700}
+.bl-ex-dup .icn{font-size:11px}
+.bl-ex.ss{box-shadow:inset 3px 0 0 var(--ssi)}
+.bl-ss-join{position:relative}
+.bl-ss-join::after{content:'';position:absolute;left:14px;bottom:-6px;width:3px;height:6px;background:var(--ssi,var(--label-3))}
+.bl-ex-ss{order:-1;display:inline-flex;align-items:center;gap:4px;width:max-content;margin-bottom:4px;padding:1px 8px;border-radius:99px;background:var(--ssf);color:var(--ssi);font-size:11px;font-weight:700}
+.bl-ex-ss .icn{font-size:11px}
+.bl-col-empty{padding:16px 8px;border:1.5px dashed color-mix(in srgb,var(--ti) 25%,transparent);border-radius:14px;text-align:center;font-size:13px;color:var(--label-2)}
+.bl-col-foot{display:flex;gap:6px;padding:10px 8px 10px}
+.bl-col-foot .btn{flex:1}
+.bl-col-add{align-self:stretch;min-height:160px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1.5px dashed var(--label-3);border-radius:24px;background:transparent;color:var(--label-2);font:inherit;font-weight:600;cursor:pointer}
+.bl-col-add:hover{border-color:var(--acc);color:var(--acc)}
+.bl-col-add .icn{font-size:22px}
+@media (min-width:1000px){
+  .bl-top{grid-template-columns:minmax(0,1fr) minmax(0,460px);align-items:start}
+}
+@media (max-width:900px){ .bl-board{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media (max-width:600px){ .bl-board{grid-template-columns:minmax(0,1fr)} .bl-col-add{min-height:72px;flex-direction:row} }
+/* A right-click menu (components/ContextMenu.jsx). */
+.ctx-menu{position:fixed;z-index:1000;min-width:220px;max-width:300px;padding:6px;border-radius:16px;background:var(--surface);box-shadow:var(--shadow-lift),0 0 0 1px color-mix(in srgb,var(--label) 8%,transparent);animation:ctx-in .12s ease-out}
+@keyframes ctx-in{from{opacity:0;transform:translateY(-4px) scale(.98)}}
+@media (prefers-reduced-motion:reduce){.ctx-menu{animation:none}}
+.ctx-item{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:transparent;color:var(--label);font:inherit;font-size:14px;text-align:start;cursor:pointer}
+.ctx-item .icn{flex:none;font-size:16px;color:var(--label-2)}
+.ctx-item:hover:not(:disabled),.ctx-item:focus-visible{outline:none;background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.ctx-item:disabled{opacity:.45;cursor:default}
+.ctx-item.danger,.ctx-item.danger .icn{color:var(--red,#c0392b)}
+.ctx-l{display:flex;flex-direction:column;min-width:0}
+.ctx-sub{font-size:12px;color:var(--label-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctx-sep{height:1px;margin:5px 8px;background:var(--sep)}
+/* A pyramid's sets in the exercise sheet (sheets.jsx): a card each, numbered, actions on top. */
+.pyr-set{display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:10px 12px 12px;border-radius:18px;background:var(--surface);box-shadow:var(--shadow-rest);border:1px solid color-mix(in srgb,var(--label) 6%,transparent)}
+.pyr-set-h{display:flex;align-items:center;gap:8px}
+.pyr-set-n{flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:99px;background:var(--rk-rose);color:var(--rk-rose-ink);font-size:13px;font-weight:700}
+.pyr-set-t{flex:1;min-width:0}
+.wk-card-st{display:inline-block;margin-bottom:6px;--tf:var(--rk-rose);--ti:var(--rk-rose-ink);color:var(--ti)}
+
+/* Forms (Forms.jsx): the trainer's own, as cards in her library; a question is a card she edits
+   in place; answers as a table to read and export. */
+.back-row.inline{margin:0}
+.fm-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.fm-card{position:relative}
+.fm-state{padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;letter-spacing:.01em}
+.fm-state.on{background:var(--rk-mint);color:var(--rk-mint-ink)}
+.fm-state.draft{outline:1.5px dashed var(--label-3);outline-offset:-1.5px;color:var(--label-2)}
+.fm-count{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:13px;font-weight:600;color:var(--label)}
+.fm-pub{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:20px;outline:1.5px dashed var(--label-3);outline-offset:-1.5px;margin-bottom:12px}
+.fm-pub.on{outline:0;background:var(--rk-mint);color:var(--rk-mint-ink)}
+.fm-pub-m{flex:1;display:flex;flex-direction:column;gap:2px}
+.fm-pub-m b{font-size:16px}
+.fm-pub-m span{font-size:13px;opacity:.85}
+.fm-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 2px 18px;font-size:15px}
+.fm-tabs{margin-bottom:14px}
+.fm-fields{list-style:none;margin:0 0 14px;padding:0;display:flex;flex-direction:column;gap:12px}
+.fm-field{display:flex;flex-direction:column;gap:8px;padding:12px 14px 14px;border-radius:22px;background:var(--surface);box-shadow:var(--shadow-rest)}
+.fm-field.heading{background:color-mix(in srgb,var(--rk-lilac) 45%,var(--surface))}
+.fm-field-h{display:flex;align-items:center;gap:2px}
+.fm-field-h .iconbtn{background:transparent}
+.fm-field-h .iconbtn:disabled{opacity:.3}
+.fm-kind{display:inline-flex;align-items:center;gap:6px;padding:5px 10px 5px 8px;border:0;border-radius:99px;background:var(--surface-2);color:var(--label);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.fm-kind .icn:last-child{font-size:12px;opacity:.6}
+.fm-label{font-weight:600;font-size:16px}
+.fm-label.heading{font-family:var(--font-display);font-size:19px}
+.fm-help{font-size:14px}
+.fm-opts{display:flex;flex-direction:column;gap:6px;padding-inline-start:4px}
+.fm-opt{display:flex;align-items:center;gap:8px}
+.fm-opt .input{flex:1;min-width:0;padding-block:8px}
+.fm-opt-dot{width:16px;height:16px;flex:none;border:2px solid var(--label-3);border-radius:99px}
+.fm-opt-dot.multi{border-radius:5px}
+.fm-opt-add{display:inline-flex;align-items:center;gap:6px;width:max-content;margin-inline-start:24px;padding:6px 10px;border:0;border-radius:99px;background:none;color:var(--acc);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.fm-range{display:flex;gap:10px}
+.fm-range label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--label-2);flex:1;max-width:160px}
+.fm-req{display:inline-flex;align-items:center;gap:10px;align-self:flex-end;font-size:14px;font-weight:600}
+.fm-export{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.fm-export>span{flex:1;font-size:14px;color:var(--label-2)}
+.fm-table-w{overflow-x:auto;border-radius:20px;background:var(--surface);box-shadow:var(--shadow-rest)}
+.fm-table{width:100%;border-collapse:collapse;font-size:14px}
+.fm-table th{padding:12px 14px;text-align:start;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--label-2);border-bottom:1px solid var(--sep);white-space:nowrap}
+.fm-table td{padding:12px 14px;border-bottom:1px solid var(--sep);vertical-align:top;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fm-table tr:last-child td{border-bottom:0}
+.fm-table tbody tr{cursor:pointer}
+.fm-table tbody tr:hover,.fm-table tbody tr:focus-visible{background:var(--surface-2);outline:none}
+.fm-who{font-weight:600}
+.fm-when{color:var(--label-2);font-variant-numeric:tabular-nums}
+.fm-resp{margin-top:14px}
+.fm-resp .tr-intake-a{white-space:pre-wrap}
+.fm-client summary{display:flex;align-items:baseline;justify-content:space-between;gap:10px;cursor:pointer;list-style:none}
+.fm-client summary::-webkit-details-marker{display:none}
+.fm-client-t{font-weight:600;font-size:16px}
+.fm-client[open] summary{margin-bottom:8px}
+.fm-field-h .grow{flex:1}

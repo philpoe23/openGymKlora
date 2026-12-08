@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { api } from '../lib/api.js'
@@ -8,7 +8,7 @@ import { auditCat, auditLine, fmtWhen } from '../lib/audit.js'
 import { workoutVolume, setsDone } from '../lib/history.js'
 import { confirmSheet } from '../sheets.jsx'
 import Icon from '../components/Icon.jsx'
-import { Button } from '../components/ui.jsx'
+import { Button, Segmented, BackButton } from '../components/ui.jsx'
 import AdminCoach from './AdminCoach.jsx'
 import '../admin.css'
 
@@ -37,7 +37,7 @@ function ResetCodeSheet({ name, email, code, expires, close }) {
   const copy = () => { navigator.clipboard?.writeText(code).catch(() => {}); toast('Copied') }
   return <>
     <h3>Reset code for {name}</h3>
-    <div className="adm-lead">Give them this code. They choose “Sign in with password” → “Have a reset code from your admin?”, enter their name <b>{name}</b>{email && <> (or their sign-in e-mail <b>{email}</b>)</>}, the code and a new password. It works once, until {new Date(expires).toLocaleString()}, and will not be shown again.</div>
+    <div className="adm-lead">Give them this code. They enter their name <b>{name}</b>{email && <> (or their sign-in e-mail <b>{email}</b>)</>}, the code and a new password. It works once, until {new Date(expires).toLocaleString()}, and will not be shown again.</div>
     <button className="adm-code" style={{ fontSize: 22, width: '100%', padding: '14px 0' }} onClick={copy} aria-label="copy code">{code}</button>
     <div style={{ height: 12 }} />
     <Button variant="primary" onClick={close}>Done</Button>
@@ -253,6 +253,7 @@ function AuditCard({ tick }) {
 
 export default function Admin() {
   const nav = useNavigate()
+  const loc = useLocation()
   const user = useStore(s => s.user)
   const openSheet = useUI(s => s.openSheet)
   const [users, setUsers] = useState(null)
@@ -260,6 +261,7 @@ export default function Admin() {
   const [invites, setInvites] = useState(null)
   const [inviteOnly, setInviteOnly] = useState(false)
   const [tick, setTick] = useState(0)          // the ↻ button; the activity log listens to it
+  const [tab, setTab] = useState('users')      // Users · Invites · AI Coach · Activity
 
   // A failed load, or an answer without a list, used to leave the page on "Loading…" for good —
   // with a toast every 15 seconds from the poll, or with nothing at all when the answer was
@@ -281,10 +283,11 @@ export default function Admin() {
   const activeCount = (users || []).filter(u => u.lastSync && Date.now() - u.lastSync < 7 * 86400000).length
   const disabledCount = (users || []).filter(u => u.disabled).length
 
-  return <div className="narrow">
+  return <div className="narrow wide adm">
+    {/* Opened from Settings or from Clients: the way back names whichever it was. */}
+    <BackButton label={loc.state?.from === 'clients' ? 'Clients' : 'Settings'} onClick={() => nav(loc.state?.from === 'clients' ? '/trainer' : '/settings')} />
     <div className="hdr">
-      <button className="iconbtn" onClick={() => nav('/settings/account')} aria-label="Back"><Icon name="chevronLeft" /></button>
-      <div style={{ flex: 1, marginInlineStart: 8 }}><h1 style={{ margin: 0 }}>Admin</h1>
+      <div style={{ flex: 1 }}><h1 style={{ margin: 0 }}>Admin</h1>
         <div className="sub">{users ? users.length + ' users · ' + activeCount + ' active this week' : usersErr ? 'Could not load' : 'Loading…'}</div></div>
       <button className="iconbtn" onClick={() => { loadUsers(); loadInvites(); setTick(n => n + 1) }} aria-label="refresh">↻</button>
     </div>
@@ -300,6 +303,14 @@ export default function Admin() {
       </div>
     </div>}
 
+    <Segmented className="adm-tabs" value={tab} onChange={setTab} options={[
+      { value: 'users', label: liveUsers.length ? `Users (${liveUsers.length} live)` : 'Users' },
+      { value: 'invites', label: 'Invites' },
+      { value: 'coach', label: 'AI Coach' },
+      { value: 'activity', label: 'Activity' }
+    ]} />
+
+    {tab === 'users' && <>
     <div className="tiles" style={{ marginBottom: 12 }}>
       <div className="tile"><div className="l">Users</div><div className="v">{users ? users.length : '–'}</div></div>
       <div className="tile"><div className="l">Training now</div><div className="v" style={{ color: liveUsers.length ? 'var(--acc)' : undefined }}>{users ? liveUsers.length : '–'}</div></div>
@@ -317,12 +328,6 @@ export default function Admin() {
       </div>)}
     </div>}
 
-    {/* The Coach setup. Renders nothing at all unless the instance offers the Coach, so an admin
-        page on a box that never enabled it is byte-for-byte the page it was before. */}
-    <AdminCoach />
-
-    <InvitesCard invites={invites} reload={loadInvites} inviteOnly={inviteOnly} />
-
     <div className="card">
       <h2 style={{ margin: 0 }}>Users</h2>
       <div className="adm-lead">Everyone with a profile on this instance. Tap one to see their activity, to disable the account (nothing is deleted) or to delete it with all their data for good.</div>
@@ -336,7 +341,11 @@ export default function Admin() {
         {users && !users.length && <div className="adm-empty">No users yet.</div>}
       </div>
     </div>
+    </>}
 
-    <div style={{ marginTop: 14 }}><AuditCard tick={tick} /></div>
+    {tab === 'invites' && <InvitesCard invites={invites} reload={loadInvites} inviteOnly={inviteOnly} />}
+    {/* The Coach setup: its own tab, so it is only fetched when looked at. */}
+    {tab === 'coach' && <AdminCoach />}
+    {tab === 'activity' && <AuditCard tick={tick} />}
   </div>
 }

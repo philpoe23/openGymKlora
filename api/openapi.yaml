@@ -2406,6 +2406,69 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/trainer/client/goal:
+    post:
+      tags: [admin]
+      operationId: trainerGoalSet
+      summary: 'Trainer: set or change a goal for a client'
+      description: Adds a PB goal, or replaces the one with the given goal id (any of the client's, their own included).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, goal]
+              properties:
+                id: { type: string }
+                goal: { type: object }
+      responses:
+        '200':
+          description: The goal as kept.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: Not a goal, or the client already has as many as they can keep.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No such client.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/trainer/client/goal/delete:
+    post:
+      tags: [admin]
+      operationId: trainerGoalDelete
+      summary: 'Trainer: delete a client''s goal'
+      description: Removes one goal.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, goalId]
+              properties:
+                id: { type: string }
+                goalId: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No such client or goal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/trainer/client/note:
     post:
       tags: [admin]
@@ -2619,7 +2682,10 @@ paths:
       tags: [admin]
       operationId: trainerProgramSave
       summary: 'Trainer: create or update a program'
-      description: Upserts by `id` (a new id creates one). `bundle` is a plan file holding the program days.
+      description: >-
+        Upserts by `id` (a new id creates one). `bundle` is a plan file holding the program days;
+        its days' `blockWeeks` is how many weeks the program's block runs. `forClient` marks it as a
+        draft for that client (empty clears it, left out keeps it); the list returns it with `weeks`.
       requestBody:
         required: true
         content:
@@ -2632,6 +2698,7 @@ paths:
                 name: { type: string }
                 note: { type: string }
                 bundle: { type: object }
+                forClient: { type: string, description: The client this program is a draft for. }
       responses:
         '200':
           description: OK.
@@ -2678,6 +2745,385 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/login/google:
+    post:
+      tags: [auth]
+      operationId: loginGoogle
+      summary: 'Client app: sign in with Google'
+      description: >-
+        Klora's client app sends the ID token Google gave it. Checked against Google's keys
+        and `GOOGLE_CLIENT_IDS`; 404 while that is unset. An unknown Google account becomes a
+        new client profile (an invite `code` only on an `INVITE_ONLY` instance), a profile with
+        the same e-mail is linked. Answers a Bearer `token`, never a cookie. Staff profiles are
+        refused (`staff-account`): they sign in on the web.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idToken]
+              properties:
+                idToken: { type: string }
+                code: { type: string }
+      responses:
+        '200':
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: object }
+                  token: { type: string }
+                  created: { type: boolean }
+        '401':
+          description: The token is not a valid Google ID token for this app (`google-invalid`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: A staff profile (`staff-account`), a disabled one, or a missing invite.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Google sign-in is not set up (`google-off`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Google's keys could not be fetched.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/exercise-videos:
+    get:
+      tags: [data]
+      operationId: exerciseVideos
+      summary: "The trainer's own video link per exercise"
+      description: '`{videos: {[exerciseId]: url}}`, shown in place of the built-in demo.'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/trainer/exercise-video:
+    post:
+      tags: [data]
+      operationId: trainerExerciseVideo
+      summary: 'Trainer: set or clear one exercise''s video link'
+      description: An empty `url` removes it. Open streams get a `videos` event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+                url: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: Not an http(s) link, or no exercise id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/bookings:
+    get:
+      tags: [data]
+      operationId: trainerBookings
+      summary: 'Trainer: booking slots from a week back'
+      description: 'Every slot with the booked clients name, and the limits.'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/bookings/slots:
+    post:
+      tags: [data]
+      operationId: trainerBookingSlots
+      summary: 'Trainer: open slots'
+      description: 'A gym session or consult at `start`, repeated on up to 12 more weeks. Open streams get a `bookings` event.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [start, minutes]
+              properties:
+                start: { type: string }
+                minutes: { type: integer }
+                kind: { type: string }
+                note: { type: string }
+                repeat: { type: integer }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: A time in the past or too far ahead, a length out of range, or too many slots.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/bookings/remove:
+    post:
+      tags: [data]
+      operationId: trainerBookingRemove
+      summary: 'Trainer: remove a slot'
+      description: 'Booked or not.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '404':
+          description: No such slot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/bookings/assign:
+    post:
+      tags: [data]
+      operationId: trainerBookingAssign
+      summary: 'Trainer: book a client in, or free a slot'
+      description: '`client` empty frees it.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+                client: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: The slot has started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: No such slot or client.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Someone else booked it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/client/bookings:
+    get:
+      tags: [data]
+      operationId: clientBookings
+      summary: 'Open slots ahead, and my bookings'
+      description: '`{open, mine, limit}`; never who else booked.'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/client/bookings/book:
+    post:
+      tags: [data]
+      operationId: clientBook
+      summary: 'Book an open slot'
+      description: ''
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: The slot has started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: The slot is gone.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Taken, or the booking limit is reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/client/bookings/cancel:
+    post:
+      tags: [data]
+      operationId: clientUnbook
+      summary: 'Cancel my booking'
+      description: 'Only before it starts.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: The slot has started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: No such booking.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/login/password-forgot:
+    post:
+      tags: [data]
+      operationId: passwordForgot
+      summary: 'Forgot password: e-mail a one-hour reset link'
+      description: 'Needs SMTP_* settings. The same answer whether or not a profile has the address. The link carries a code for `/api/login/password-reset`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: No e-mail address.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: E-mail is not set up on this server.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Too many requests from this address.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: The mail server refused or did not answer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/trainer/exercise-howto:
+    post:
+      tags: [data]
+      operationId: trainerExerciseHowto
+      summary: 'Trainer: set or reset one exercise''s How to steps'
+      description: No steps puts the catalogue's back. Open streams get a `howto` event; GET /api/exercise-videos returns them as `howto`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+                steps: { type: array, items: { type: string } }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: No exercise id, or too many.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/realtime:
+    get:
+      tags: [data]
+      operationId: realtime
+      summary: 'Event stream: check-ins as they are sent'
+      description: >-
+        Server-sent events (`text/event-stream`), in the manner of PocketBase realtime. The
+        stream opens with `connect` (`{clientId}`), the signal to re-read whatever is on screen:
+        events missed while offline are not replayed. Then `checkin` (`{client, message}`)
+        whenever a message lands in a trainer and client thread, sent to that client and to
+        every trainer. A comment line every 25 s keeps proxies from closing it. A profile may
+        hold 8 streams; a ninth closes its oldest. Cookie or `Authorization: Bearer`.
+      responses:
+        '200':
+          description: The event stream, held open.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/client/training:
     get:
       tags: [data]
@@ -2718,6 +3164,207 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/trainer/forms:
+    get:
+      tags: [admin]
+      operationId: trainerForms
+      summary: 'Trainer: her form library'
+      description: 'Every form she has built, drafts included, each with `responses`: how many answers it has had across all clients.'
+      responses:
+        '200':
+          description: `{ forms }`.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/form/save:
+    post:
+      tags: [admin]
+      operationId: trainerFormSave
+      summary: 'Trainer: create or update a form'
+      description: 'Upserts by `form.id`. A form has a title, a description, `fields` (each `{ id, type, label, help?, required?, options?, min?, max? }`, type one of short, long, number, date, choice, multi, yesno, scale, heading), `published` (clients see only published forms) and `repeat` (answered again and again, or once and updated).'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [form]
+              properties:
+                form: { type: object }
+      responses:
+        '200':
+          description: `{ form }` as kept.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: No title, or the library is full.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/form/delete:
+    post:
+      tags: [admin]
+      operationId: trainerFormDelete
+      summary: 'Trainer: delete a form'
+      description: 'Answers already sent stay in each client record.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        '200':
+          description: `{ ok: true }`.
+          content:
+            application/json:
+              schema: { type: object }
+        '404':
+          description: No such form.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/form/responses:
+    get:
+      tags: [admin]
+      operationId: trainerFormResponses
+      summary: 'Trainer: every answer to one form'
+      description: 'Newest first, each `{ id, formId, title, fields, answers, at, client: { id, name } }`; `fields` is the form as it was when that answer was sent.'
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: `{ form, responses }`.
+          content:
+            application/json:
+              schema: { type: object }
+        '404':
+          description: No such form.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/client/forms:
+    get:
+      tags: [data]
+      operationId: clientForms
+      summary: 'Client: the forms to fill in'
+      description: 'The trainers published forms, each with `last`: their latest answer to it, or null.'
+      responses:
+        '200':
+          description: `{ forms }`.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/client/form/submit:
+    post:
+      tags: [data]
+      operationId: clientFormSubmit
+      summary: 'Client: send an answered form'
+      description: 'Answers keyed by field id, kept to each fields kind. A one-off form replaces their earlier answer; a repeating one adds another.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [formId, answers]
+              properties:
+                formId: { type: string }
+                answers: { type: object }
+      responses:
+        '200':
+          description: `{ response }`.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: A required question is empty, or an answer is out of range.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: No such published form.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/client/goal:
+    post:
+      tags: [data]
+      operationId: clientGoalSet
+      summary: 'Client: set or change one of their own goals'
+      description: 'Adds a PB goal, or replaces one of their own by its id. A goal the trainer set is refused (403). Goal shape: kind lift (w, r, unit), reps (r), hold (sec) or cardio (km, optional min), on exercise ex; optional exName, due, note.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [goal]
+              properties:
+                goal: { type: object }
+      responses:
+        '200':
+          description: The goal as kept.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: Not a goal, or as many as they can keep.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: The trainer set that goal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/client/goal/delete:
+    post:
+      tags: [data]
+      operationId: clientGoalDelete
+      summary: 'Client: delete one of their own goals'
+      description: A goal the trainer set is refused (403).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [goalId]
+              properties:
+                goalId: { type: string }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: The trainer set that goal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: No such goal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/client/intake:
     get:
       tags: [data]

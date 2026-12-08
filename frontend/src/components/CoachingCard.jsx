@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { t } from '../lib/i18n.js'
 import { trainerApi, clientApi, sortRoster, rosterTotals, standing, tierMap } from '../lib/trainer.js'
 import { tappable } from '../lib/use-sheet-keyboard.js'
+import { useCheckins } from '../lib/use-realtime.js'
 import Icon from './Icon.jsx'
 import { Avatar } from '../views/Trainer.jsx'
 
@@ -12,11 +13,13 @@ import { Avatar } from '../views/Trainer.jsx'
 export default function CoachingCard({ admin }) {
   const nav = useNavigate()
   const [d, setD] = useState(null)
+  const [tick, setTick] = useState(0)
   useEffect(() => {
     let gone = false
     ;(admin ? trainerApi.clients() : clientApi.training()).then(v => { if (!gone) setD(v) }).catch(() => {})
     return () => { gone = true }
-  }, [admin])
+  }, [admin, tick])
+  useCheckins(() => setTick(n => n + 1))
   if (!d) return null
 
   if (admin) {

@@ -28,12 +28,15 @@ AppStore buildAppStore() => AppStore(
 /// Kept for callers that build their own store (tests): plugs the merge in after the fact.
 void wireEngine(AppStore s) => s.merge = engineMerge;
 
-/// The Coach tab's "Add to my plan" (Coaching.jsx `add`): the trainer's bundle is read in the
+/// How a program the trainer set goes into the plan (Coaching.jsx `add`; applied by
+/// AppStore.applyAssignments): the trainer's bundle is read in the
 /// profile's unit (lib/plan-share.js parsePlan) and merged as new routines (mergePlan, which edits
-/// the state in place). A file that is not a plan throws a [FormatException] whose text is the
-/// reason, before anything changes. Returns how many routines were added.
-AddPlan addPlanFor(AppStore store) => (JMap raw) async {
-  final bundle = parsePlan(raw, or(store.S['unit'], 'kg'));
-  store.update((s) => mergePlan(s, bundle));
+/// the state in place). With a `week` (the assignment's training week), that week replaces the
+/// person's (mergePlan schedule: true, which points it at the new routines). A file that is not a
+/// plan throws a [FormatException] whose text is the reason, before anything changes. Returns how
+/// many routines were added.
+AddPlan addPlanFor(AppStore store) => (JMap raw, {Map<String, List<String>>? week}) async {
+  final bundle = parsePlan(week == null ? raw : {...raw, 'week': week}, or(store.S['unit'], 'kg'));
+  store.update((s) => mergePlan(s, bundle, schedule: week != null));
   return bundle['routineCount'] as int;
 };

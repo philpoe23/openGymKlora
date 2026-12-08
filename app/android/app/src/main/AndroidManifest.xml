@@ -50,5 +50,13 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- The trainer's exercise videos open in the browser or the YouTube app (url_launcher). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
     </queries>
+    <!-- Google sign-in needs no entry here: Google recognises this app by its package name
+         (fit.klora.klora_app) and signing certificate's SHA-1, registered as an "Android" OAuth
+         client in the Google Cloud console. See docs/GOOGLE_SIGN_IN.md. -->
 </manifest>

@@ -2,7 +2,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:klora_app/data/store.dart';
 import 'package:klora_app/engine/exercises.dart' show CATALOGUE;
-import 'package:klora_app/engine/format.dart' show jsDay, todayISO;
+import 'package:klora_app/engine/format.dart' show fmtDate, isoOf, jsDay, todayISO;
+import 'package:klora_app/engine/block_dates.dart' show blockState;
 import 'package:klora_app/engine/js.dart';
 import 'package:klora_app/ui/screens/plan.dart';
 import 'package:klora_app/ui/shell.dart';
@@ -152,9 +153,99 @@ void main() {
     final store = await seeded(tester, (s) {});
     final (_, tabs) = await pumpPlan(tester, store);
     expect(find.text('No plan yet'), findsOneWidget);
-    expect(find.text('Your coach hasn’t sent a plan yet — routines they assign show up here.'), findsOneWidget);
+    expect(find.text('Your coach hasn’t sent a plan yet — the training blocks they assign show up here.'), findsOneWidget);
     await tester.tap(find.text('Go to Coach'));
     expect(tabs, [3]);
+  });
+
+  testWidgets('a block’s days stand under its name, numbered; a day’s warm-up is labelled', (tester) async {
+    final store = await seeded(tester, (s) {
+      s['routines'] = [
+        {
+          'id': 'b1d1',
+          'name': 'Push',
+          'blockId': 'b1',
+          'blockName': 'Summer cut',
+          'ex': [
+            {'id': '0289', 'sets': 1, 'reps': 12, 'weight': 10, 'wu': true},
+            {'id': '0025', 'sets': 3, 'reps': 5, 'weight': 60},
+          ],
+        },
+        {'id': 'old', 'name': 'Legs', 'ex': [{'id': '0043', 'sets': 5, 'reps': 5, 'weight': 100}]},
+        {'id': 'b1d2', 'name': 'Pull', 'blockId': 'b1', 'blockName': 'Summer cut', 'ex': <dynamic>[]},
+      ];
+      s['week'] = {'1': 'b1d1', '3': 'old'};
+    });
+    await pumpPlan(tester, store);
+
+    expect(find.text('SUMMER CUT'), findsOneWidget);
+    expect(find.text('ROUTINES'), findsOneWidget);
+    // Monday's row and its card; the block named on the row.
+    expect(find.text('Day 1 · Push'), findsNWidgets(2));
+    expect(find.text('Summer cut · 2 exercises'), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('routine-b1d2')), 200);
+    expect(find.text('Day 2 · Pull'), findsOneWidget);
+    expect(find.text('Legs'), findsNWidgets(2));
+
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('routine-b1d1')), -200);
+    await tester.tap(find.byKey(const ValueKey('routine-b1d1')));
+    await tester.pumpAndSettle();
+    expect(find.text('WARM-UP'), findsOneWidget);
+    expect(find.text('WORKOUT'), findsOneWidget);
+  });
+
+  testWidgets('each block says where it stands; a day of a block not on yet is off its weekday', (tester) async {
+    final now = DateTime.now();
+    String inDays(int n) => isoOf(DateTime(now.year, now.month, now.day + n, 12));
+    // Week 2 all this week: started on the Monday a week before this week's Monday.
+    final monday = weekDateOf(1, 1);
+    final liveStart = isoOf(DateTime(int.parse(monday.substring(0, 4)), int.parse(monday.substring(5, 7)), int.parse(monday.substring(8)) - 7, 12));
+    final liveLast = isoOf(DateTime(int.parse(liveStart.substring(0, 4)), int.parse(liveStart.substring(5, 7)), int.parse(liveStart.substring(8)) + 8 * 7 - 1, 12));
+    Map<String, dynamic> day(String id, String block, String name, Map<String, dynamic> run) =>
+        {'id': id, 'name': 'Day', 'blockId': block, 'blockName': name, 'ex': <dynamic>[], ...run};
+    final store = await seeded(tester, (s) {
+      s['routines'] = [
+        day('live', 'b1', 'Strength', {'blockWeeks': 8, 'blockStart': liveStart}),
+        day('draft', 'b2', 'Cut', {'blockDraft': true, 'blockWeeks': 6}),
+        day('soon', 'b3', 'Peak', {'blockWeeks': 4, 'blockStart': inDays(30)}),
+        day('over', 'b4', 'Base', {'blockWeeks': 2, 'blockStart': inDays(-100)}),
+        day('old', 'b5', 'Forever', {}),
+      ];
+      s['week'] = {'1': 'draft', '3': 'live', '5': ['over', 'soon']};
+    });
+    await pumpPlan(tester, store);
+
+    expect(find.text('Week 2 of 8'), findsOneWidget);
+    expect(find.text('1 day · 8 weeks · to ${fmtDate(liveLast)}'), findsOneWidget);
+    expect(find.text('Draft'), findsOneWidget);
+    expect(find.text('1 day · 6 weeks'), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('block-b5')), 200);
+    expect(find.text('Starts ${fmtDate(inDays(30))}'), findsOneWidget);
+    expect(find.text('Finished'), findsOneWidget);
+    expect(find.text('1 day · 2 weeks · ended ${fmtDate(inDays(-100 + 13))}'), findsOneWidget);
+    expect(find.text('On'), findsOneWidget);
+    expect(find.widgetWithText(BlockStatePill, 'On'), findsOneWidget);
+
+    // The week: Monday's draft day and Friday's two waiting days are not planned; Wednesday is.
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('day-1')), -200);
+    expect(find.descendant(of: find.byKey(const ValueKey('day-1')), matching: find.text('Rest day')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('day-1')), matching: find.text('1 day of a block not on yet')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('day-5')), matching: find.text('2 days of blocks not on yet')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('day-3')), matching: find.text('Day 1 · Day')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('day-3')), matching: find.text('Strength · 0 exercises')), findsOneWidget);
+  });
+
+  test('blockStateText and weekDateOf', () {
+    expect(blockStateText(blockState({'blockId': 'b', 'blockWeeks': 8, 'blockStart': '2026-12-07'}, '2026-12-21')), 'Week 3 of 8');
+    expect(blockStateText(blockState({'blockId': 'b', 'blockStart': '2026-12-07'}, '2026-12-21')), 'Week 3');
+    expect(blockStateText(blockState({'blockId': 'b', 'blockWeeks': 8, 'blockStart': '2027-01-12'}, '2026-12-21')), 'Starts 12 Jan');
+    expect(blockSubText(blockState({'blockId': 'b', 'blockWeeks': 8, 'blockStart': '2026-12-07'}, '2026-12-21'), 3), '3 days · 8 weeks · to 31 Jan');
+    // Monday 7 Dec 2026, weeks from Monday or Sunday.
+    final mon = DateTime(2026, 12, 7, 9);
+    expect(weekDateOf(1, 1, mon), '2026-12-07');
+    expect(weekDateOf(0, 1, mon), '2026-12-13');
+    expect(weekDateOf(0, 0, mon), '2026-12-06');
+    expect(weekDateOf(6, 0, mon), '2026-12-12');
   });
 
   group('swapSlot', () {
@@ -204,6 +295,13 @@ void main() {
       final out = swapSlot({'id': '0025', 'sets': 3, 'reps': 10, 'weight': 60, 'sg': 'x', 'note': 'n', 'restSec': 60}, run);
       expect(out, {'id': run, 'sets': 1, 'min': 20, 'speed': 8, 'sg': 'x', 'note': 'n', 'restSec': 60});
     });
+
+    test('a warm-up exercise stays one, cardio or not', () {
+      final run = _firstCardio();
+      expect(swapSlot({'id': '0025', 'sets': 1, 'reps': 10, 'wu': true}, run)['wu'], isTrue);
+      expect(swapSlot({'id': run, 'sets': 1, 'min': 5, 'wu': true}, '0025')['wu'], isTrue);
+      expect(swapSlot({'id': '0025', 'sets': 1, 'reps': 10, 'wu': true}, '0289')['wu'], isTrue);
+    });
   });
 
   test('dayRoutineIds reads one id or a list and skips routines that are gone', () {
@@ -217,6 +315,32 @@ void main() {
     expect(dayRoutineIds(S, 1), ['r1']);
     expect(dayRoutineIds(S, 2), ['r1', 'r2']);
     expect(dayRoutineIds(S, jsDay(DateTime(2026, 11, 15))), isEmpty);
+  });
+
+  testWidgets('each superset of a routine wears its own colour bar and letter', (tester) async {
+    final store = await seeded(tester, (s) {
+      s['routines'] = [
+        {
+          'id': 'r1',
+          'name': 'Push A',
+          'ex': [
+            {'id': '0025', 'sets': 3, 'reps': 5, 'weight': 60, 'sg': 'p'},
+            {'id': '0289', 'sets': 3, 'reps': 10, 'weight': 24, 'sg': 'p'},
+            {'id': '0043', 'sets': 3, 'reps': 5, 'weight': 100},
+            {'id': '0031', 'sets': 3, 'reps': 8, 'sg': 'q', 'sgName': 'Finisher'},
+            {'id': '0032', 'sets': 3, 'reps': 8, 'sg': 'q'},
+          ],
+        },
+      ];
+    });
+    await pumpPlan(tester, store);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('routine-r1')), 200);
+    await tester.tap(find.byKey(const ValueKey('routine-r1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Superset A'), findsOneWidget);
+    expect(find.text('Superset B · Finisher'), findsOneWidget);
+    expect(find.byKey(const ValueKey('superset-bar-0')), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('superset-bar-1')), findsNWidgets(2));
   });
 }
 

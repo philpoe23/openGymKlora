@@ -163,7 +163,7 @@ describe('StructuralBalance view', () => {
 
   it('the back chevron navigates to /stats', () => {
     const host = render()
-    act(() => host.querySelector('.iconbtn').click())
+    act(() => host.querySelector('.back-btn').click())
     expect(navSpy).toHaveBeenCalledWith('/stats')
   })
 

@@ -15,6 +15,7 @@ import '../../data/store.dart';
 import '../../engine/history.dart';
 import '../../engine/exercises.dart' show exById;
 import '../../engine/js.dart';
+import '../../engine/superset_groups.dart';
 import '../../engine/superset_meta.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -22,6 +23,7 @@ import '../widgets/common.dart';
 import '../widgets/exercise_db.dart';
 import '../widgets/exercise_media.dart';
 import '../widgets/exercise_picker.dart';
+import '../widgets/superset_band.dart';
 import '../workout/exercise_card.dart';
 import '../workout/rest_bar.dart';
 import '../workout/rest_timer.dart';
@@ -345,6 +347,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
           final A = store.S['active'];
           final entries = entriesOf(A);
           final units = supersetUnits(entries);
+          final groups = supersetGroups(entries);
           final cur = curOf(A);
           return KSheet(
             title: jsString(or(at(A, 'name'), 'Workout')),
@@ -364,7 +367,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                           done: asList(at(entries[idx], 'sets')).where((x) => truthy(at(x, 'done'))).length,
                           total: asList(at(entries[idx], 'sets')).length,
                           current: unit.contains(cur),
-                          linked: unit.length > 1,
+                          group: unit.length > 1 ? groups[idx] : null,
                           onTap: () {
                             Navigator.pop(ctx);
                             _goTo(unit[0]);
@@ -584,14 +587,14 @@ class _UnitPageState extends State<_UnitPage> {
     final s = surfacesOf(context);
     final entries = entriesOf(S['active']);
     final multi = unit.length > 1;
+    final group = multi ? supersetGroups(entries)[unit[0]] : null;
     String? title;
+    String name = '';
     if (multi) {
       final m = supersetMeta(entries, unit, onTarget: true);
-      final name = jsString(m['name']);
+      name = jsString(m['name']);
       final rest = toNum(m['rest']);
-      title = rest > 0
-          ? '${name.isEmpty ? 'Superset' : name} · back-to-back, ${fmtRest(rest)} rest after each round'
-          : '${name.isEmpty ? 'Superset' : name} · do these back-to-back, rest when done';
+      title = rest > 0 ? 'Back-to-back, ${fmtRest(rest)} rest after each round' : 'Do these back-to-back, rest when done';
     }
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
@@ -601,34 +604,51 @@ class _UnitPageState extends State<_UnitPage> {
           style: TextStyle(fontFamily: K.font, fontSize: 13, fontWeight: FontWeight.w600, letterSpacing: 0.4, color: s.inkSoft),
         ),
         if (title != null) ...[
-          const SizedBox(height: 6),
-          Row(
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Icon(Icons.link_rounded, size: 18, color: s.accent),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(fontFamily: K.font, fontSize: 14, fontWeight: FontWeight.w600, color: s.accent),
+              if (group != null) SupersetTag(group, label: name) else Icon(Icons.link_rounded, size: 18, color: s.accent),
+              Text(
+                title,
+                style: TextStyle(
+                  fontFamily: K.font,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: group != null ? s.ink : s.accent,
                 ),
               ),
             ],
           ),
         ],
         const SizedBox(height: 10),
-        for (final (k, idx) in unit.indexed) ...[
-          if (k > 0) const SizedBox(height: 22),
-          KeyedSubtree(
-            key: _cards.putIfAbsent(idx, GlobalKey.new),
-            child: ExerciseCard(
-              key: ValueKey('card-$idx-${at(entries[idx], 'id')}'),
-              S: S,
-              idx: idx,
-              actions: actionsFor(idx),
-              compact: multi,
+        SupersetBar(
+          group: group,
+          width: 4,
+          child: Padding(
+            padding: EdgeInsets.only(left: group == null ? 0 : 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (k, idx) in unit.indexed) ...[
+                  if (k > 0) const SizedBox(height: 22),
+                  KeyedSubtree(
+                    key: _cards.putIfAbsent(idx, GlobalKey.new),
+                    child: ExerciseCard(
+                      key: ValueKey('card-$idx-${at(entries[idx], 'id')}'),
+                      S: S,
+                      idx: idx,
+                      actions: actionsFor(idx),
+                      compact: multi,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
-        ],
+        ),
       ],
     );
   }
@@ -803,20 +823,26 @@ class _OverviewRow extends StatelessWidget {
     required this.done,
     required this.total,
     required this.current,
-    required this.linked,
+    required this.group,
     required this.onTap,
   });
   final String number;
   final String name;
   final int done, total;
-  final bool current, linked;
+  final bool current;
+
+  /// Its superset group (engine/superset_groups.dart); null outside a superset.
+  final int? group;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final s = surfacesOf(context);
     final finished = total > 0 && done == total;
-    return Material(
+    return SupersetBar(
+      group: group,
+      width: 4,
+      child: Material(
       color: current ? s.accent.withValues(alpha: 0.10) : Colors.transparent,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
@@ -854,10 +880,10 @@ class _OverviewRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (linked)
+                if (group != null)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: Icon(Icons.link_rounded, size: 16, color: s.inkSoft),
+                    child: Icon(Icons.link_rounded, size: 16, color: supersetColors(group!).$2),
                   ),
                 Text(
                   '$done/$total',
@@ -867,6 +893,7 @@ class _OverviewRow extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

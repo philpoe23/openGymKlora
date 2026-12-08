@@ -8,6 +8,7 @@ import 'dart:math' as math;
 
 import 'backoff.dart';
 import 'bar.dart';
+import 'block_dates.dart';
 import 'dumbbells.dart';
 import 'exercises.dart';
 import 'format.dart';
@@ -414,7 +415,11 @@ List<dynamic> effectiveRoutineIds(dynamic S, dynamic iso, [String? today]) {
   final d = isoNoon(iso);
   final wdRaw = at(at(S, 'week'), d == null ? 'NaN' : '${jsDay(d)}');
   final wdList = truthy(wdRaw) ? (wdRaw is List ? wdRaw : [wdRaw]) : const [];
-  final weekday = wdList.where((id) => routines.any((r) => at(r, 'id') == id)).toList();
+  // Klora: a day of a block that is a draft, not started yet, or over is not on (block_dates.dart).
+  final weekday = wdList.where((id) {
+    final r = jsFind(routines, (x) => at(x, 'id') == id);
+    return r != null && routineOnSchedule(r, jsString(iso));
+  }).toList();
   final q = pin == 'open' ? ov : queueNext(S, jsString(iso), today);
   final own = truthy(q) || queueLiveOn(S, jsString(iso), today)
       ? weekday.where((id) => !asList(at(at(S, 'queue'), 'ids')).contains(id)).toList()

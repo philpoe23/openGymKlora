@@ -501,3 +501,11 @@ export function Button({ variant = 'plain', size, icon, trailingIcon, children, 
     </button>
   )
 }
+
+/** Klora: the one back button every drilled-in page has, a bubble naming where it goes back to
+ *  ("My plan", "Stats", a client's name). On its own row, above the page's title. */
+export function BackButton({ label, onClick, className = '' }) {
+  return <div className={'back-row ' + className}>
+    <Button size="sm" className="back-btn" icon="chevronLeft" onClick={onClick}>{label}</Button>
+  </div>
+}
