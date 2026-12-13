@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass_liquid_navbar/glass_liquid_navbar.dart';
 import 'package:klora_app/ui/screens/home.dart';
@@ -6,6 +9,7 @@ import 'package:klora_app/ui/screens/settings.dart';
 import 'package:klora_app/ui/screens/workout.dart';
 import 'package:klora_app/ui/shell.dart';
 import 'package:klora_app/ui/widgets/common.dart';
+import 'package:klora_app/ui/widgets/start_action.dart';
 
 import 'ui_harness.dart';
 
@@ -35,43 +39,39 @@ void main() {
     expect(find.widgetWithText(KHeader, 'Coach'), findsOneWidget);
   });
 
-  testWidgets('Start reads Start with no session, and the running clock with one', (tester) async {
+  testWidgets('every tab tap ticks the haptics, and the bar is no wider than it needs', (tester) async {
     phone(tester);
     final store = await makeStore(UiServer());
     addTearDown(store.dispose);
+    final haptics = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') haptics.add('${call.arguments}');
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
     await tester.pumpWidget(wrap(store, const Shell()));
     await tester.pump();
 
-    expect(find.text('Start'), findsOneWidget);
-    expect(find.text('Resume'), findsNothing);
+    expect(find.byKey(const ValueKey('start-pill')), findsNothing);
+    final bar = tester.getRect(find.descendant(of: find.byType(LiquidGlassNavbar), matching: find.byType(ClipRRect)).first);
+    expect(bar.width, lessThanOrEqualTo(300.5));
 
-    final start = DateTime.now().subtract(const Duration(seconds: 65)).millisecondsSinceEpoch;
-    store.update((s) => s['active'] = {'start': start, 'routineId': 'r1'});
-    await tester.pump();
-
-    expect(find.text('Start'), findsNothing);
-    expect(find.text('Resume'), findsOneWidget);
-    final clock = find.byWidgetPredicate((w) => w is Text && RegExp(r'^1:\d\d$').hasMatch(w.data ?? ''));
-    expect(clock, findsOneWidget);
-
-    // Over an hour it reads h:mm:ss.
-    final long = DateTime.now().subtract(const Duration(hours: 1, minutes: 2, seconds: 3)).millisecondsSinceEpoch;
-    store.update((s) => s['active'] = {'start': long});
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.byWidgetPredicate((w) => w is Text && RegExp(r'^1:02:0\d$').hasMatch(w.data ?? '')), findsOneWidget);
-
-    // Unmount before the test ends so the ticking clock is cancelled.
-    await tester.pumpWidget(const SizedBox());
+    for (final tab in ['Plan', 'Stats', 'Coach', 'Home']) {
+      await tester.tap(find.descendant(of: find.byType(LiquidGlassNavbar), matching: find.text(tab)));
+      await tester.pumpAndSettle();
+    }
+    expect(haptics, hasLength(4));
   });
 
-  testWidgets('Start opens the workout screen', (tester) async {
+  testWidgets('a start from a tab opens the workout screen', (tester) async {
     phone(tester);
     final store = await makeStore(UiServer());
     addTearDown(store.dispose);
+    store.update((s) => s['active'] = {'start': DateTime.now().millisecondsSinceEpoch, 'entries': <dynamic>[]});
     await tester.pumpWidget(wrap(store, const Shell()));
     await tester.pump();
 
-    await tester.tap(find.byKey(const ValueKey('start-pill')));
+    unawaited(startWorkout(tester.element(find.byType(HomeScreen))));
     await tester.pumpAndSettle();
     expect(find.byType(WorkoutScreen), findsOneWidget);
   });
@@ -117,6 +117,7 @@ void main() {
     addTearDown(store.dispose);
     await tester.pumpWidget(wrap(store, const Shell(), mode: ThemeMode.dark));
     await tester.pump();
-    expect(find.text('Start'), findsOneWidget);
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.byKey(const ValueKey('day-line')), findsOneWidget);
   });
 }

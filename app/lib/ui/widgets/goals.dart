@@ -44,7 +44,7 @@ String _friendly(Object e) {
   return '$e';
 }
 
-/// "My goals" on Home: nothing until the server's goals are read (and nothing signed out).
+/// "My goals" on Home (nothing signed out).
 class MyGoalsCard extends StatelessWidget {
   const MyGoalsCard({super.key, this.padding = EdgeInsets.zero});
   final EdgeInsetsGeometry padding;
@@ -52,8 +52,10 @@ class MyGoalsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = context.watch<AppStore>();
-    final goals = store.goals;
-    if (!store.signedIn || goals == null) return const SizedBox.shrink();
+    // Shown as soon as there is a session, so there is always somewhere to set a goal; the list
+    // fills in once the server's goals are read.
+    if (!store.signedIn) return const SizedBox.shrink();
+    final goals = store.goals ?? const <JMap>[];
     final s = surfacesOf(context);
     final t = Theme.of(context).textTheme;
     final unit = store.S['unit'] == 'lb' ? 'lb' : 'kg';

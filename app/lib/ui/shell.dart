@@ -1,10 +1,10 @@
-// The signed-in app: four tabs under a floating glass navbar (Home · Plan · Stats · Coach), the
-// hot-rose Start/Resume pill floating centred above it, and a slim "Not synced" banner under the
-// status bar while the store cannot reach the server.
-
-import 'dart:async';
+// The signed-in app: four tabs under a floating glass navbar (Home · Plan · Stats · Coach), kept
+// compact in the middle of the screen and ticking the haptics on every tap, and a slim
+// "Not synced" banner under the status bar while the store cannot reach the server. A workout
+// starts or resumes from the tabs (Home's Today card, the Plan), not from a floating button.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:glass_liquid_navbar/glass_liquid_navbar.dart';
 import 'package:provider/provider.dart';
 
@@ -69,7 +69,7 @@ bool workoutRunning(dynamic active) =>
 class Shell extends StatefulWidget {
   const Shell({super.key, this.onStartWorkout, this.addPlan, this.coachBadge, this.initialIndex = 0});
 
-  /// Called by the Start/Resume pill. Defaults to [openWorkoutScreen].
+  /// Opens the workout screen once a session is ready. Defaults to [openWorkoutScreen].
   final StartWorkout? onStartWorkout;
 
   /// Puts the programs the trainer sets into the plan (the Coach tab applies them as they come).
@@ -91,7 +91,14 @@ class _ShellState extends State<Shell> {
 
   // Glass pill geometry: 64 high, floating 8 above the safe area (LiquidGlassNavbar lays itself out
   // as pillHeight + safeBottom + floatingOffset, padded bottomSafeAreaPadding above the inset).
-  static const _pillH = 64.0, _float = 8.0, _startGap = 12.0, _startH = 52.0;
+  // At most _navW wide, centred, so the four tabs sit close together on a wide phone too.
+  static const _pillH = 64.0, _float = 8.0, _navW = 300.0;
+
+  /// A tab tap: a light tick of the haptics, then the switch.
+  void _tapTab(int i) {
+    HapticFeedback.lightImpact();
+    if (i != _index) setState(() => _index = i);
+  }
 
   @override
   void dispose() {
@@ -111,7 +118,7 @@ class _ShellState extends State<Shell> {
 
   bool _starting = false;
 
-  /// The one way a workout starts ([StartAction] for the tabs, and the Start pill): a running
+  /// The one way a workout starts ([StartAction] for the tabs): a running
   /// session is resumed; otherwise the start flow builds one ([routineIds] null: today's plan, or
   /// a pick) and the workout screen opens on it.
   Future<void> _startRoutines(BuildContext _, {List<String>? routineIds}) async {
@@ -128,7 +135,7 @@ class _ShellState extends State<Shell> {
     await _start();
   }
 
-  LiquidGlassTheme _glass(bool dark) {
+  LiquidGlassTheme _glass(bool dark, double side) {
     final label = TextStyle(fontFamily: K.font, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.1);
     if (dark) {
       return LiquidGlassTheme.dark().copyWith(
@@ -140,6 +147,7 @@ class _ShellState extends State<Shell> {
         labelStyle: label,
         pillHeight: _pillH,
         iconSize: 24,
+        horizontalPadding: side,
         shadowColor: const Color(0xCC000000),
       );
     }
@@ -152,6 +160,7 @@ class _ShellState extends State<Shell> {
       labelStyle: label,
       pillHeight: _pillH,
       iconSize: 24,
+      horizontalPadding: side,
       shadowColor: const Color(0x66782850),
     );
   }
@@ -160,12 +169,12 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) {
     final store = context.watch<AppStore>();
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final glass = _glass(dark);
+    final width = MediaQuery.sizeOf(context).width;
+    final glass = _glass(dark, width > _navW + 40 ? (width - _navW) / 2 : 20);
     final safeBottom = MediaQuery.paddingOf(context).bottom;
     // The navbar's whole box is pillHeight + safeBottom + floatingOffset tall; its top is the glass's.
     final glassTop = safeBottom + _pillH + _float;
-    final startBottom = glassTop + _startGap;
-    final clearance = startBottom + _startH + 20;
+    final clearance = glassTop + 20;
     final banner = store.signedIn && (store.status == SyncStatus.offline || store.status == SyncStatus.error);
 
     final tabs = <Widget>[
@@ -186,9 +195,7 @@ class _ShellState extends State<Shell> {
             goTo: (i) => setState(() => _index = i),
             child: ShellInsets(
               bottom: clearance,
-              child: Stack(
-                children: [
-                  Column(
+              child: Column(
                     children: [
                       AnimatedSize(
                         duration: const Duration(milliseconds: 220),
@@ -208,28 +215,6 @@ class _ShellState extends State<Shell> {
                       ),
                     ],
                   ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: startBottom,
-                    child: Center(
-                      child: AnimatedSlide(
-                        offset: _workoutOpen ? const Offset(0, 0.6) : Offset.zero,
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        child: AnimatedOpacity(
-                          opacity: _workoutOpen ? 0 : 1,
-                          duration: const Duration(milliseconds: 180),
-                          child: IgnorePointer(
-                            ignoring: _workoutOpen,
-                            child: StartPill(active: store.S['active'], onTap: () => _startRoutines(context)),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ),
           ),
         ),
@@ -240,8 +225,9 @@ class _ShellState extends State<Shell> {
                 _NavIcon(icon: i == _index ? on : off, selected: i == _index, theme: glass, dot: dot);
             return LiquidGlassNavbar(
               currentIndex: _index,
-              onTap: (i) => setState(() => _index = i),
+              onTap: _tapTab,
               theme: glass,
+              enableHaptics: false,
               floatingOffset: _float,
               // The package declares LiquidNavItem.badge but 0.2.0 never draws it, so the dot is part
               // of the icon here.
@@ -298,115 +284,6 @@ class _NavIcon extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/* ------------------------------------------------------------------ Start / Resume */
-
-/// The hot-rose Start pill. With a session running it reads Resume and shows the session's clock,
-/// ticking each second.
-class StartPill extends StatefulWidget {
-  const StartPill({super.key, required this.active, required this.onTap});
-  final dynamic active;
-  final VoidCallback onTap;
-
-  @override
-  State<StartPill> createState() => _StartPillState();
-}
-
-class _StartPillState extends State<StartPill> {
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(StartPill old) {
-    super.didUpdateWidget(old);
-    _sync();
-  }
-
-  void _sync() {
-    final run = workoutRunning(widget.active);
-    if (run && _tick == null) {
-      _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
-    } else if (!run) {
-      _tick?.cancel();
-      _tick = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = surfacesOf(context);
-    final a = widget.active;
-    final running = workoutRunning(a);
-    final label = a is Map ? 'Resume' : 'Start';
-    String? clock;
-    if (running) {
-      final start = DateTime.fromMillisecondsSinceEpoch(((a as Map)['start'] as num).toInt());
-      clock = fmtElapsed(DateTime.now().difference(start));
-    }
-    final text = TextStyle(fontFamily: K.font, fontSize: 16, fontWeight: FontWeight.w600, color: s.onAccent, letterSpacing: -0.1);
-    return Semantics(
-      button: true,
-      label: running ? 'Resume workout, $clock' : label,
-      excludeSemantics: true,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(K.radiusPill),
-          boxShadow: [BoxShadow(color: s.accent.withValues(alpha: 0.55), blurRadius: 24, offset: const Offset(0, 12), spreadRadius: -10)],
-        ),
-        child: Material(
-          color: s.accent,
-          shape: const StadiumBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: const ValueKey('start-pill'),
-            onTap: widget.onTap,
-            child: Container(
-              height: 52,
-              padding: const EdgeInsets.fromLTRB(7, 0, 20, 0),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(color: s.onAccent.withValues(alpha: 0.22), shape: BoxShape.circle),
-                    child: Icon(Icons.play_arrow_rounded, color: s.onAccent, size: 26),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(label, style: text),
-                  if (clock != null) ...[
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: s.onAccent.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(K.radiusPill),
-                      ),
-                      child: Text(clock, style: text.copyWith(fontSize: 15, fontFeatures: const [FontFeature.tabularFigures()])),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

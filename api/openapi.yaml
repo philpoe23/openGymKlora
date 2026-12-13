@@ -2952,6 +2952,87 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /api/client/photos:
+    get:
+      tags: [data]
+      operationId: clientPhotos
+      summary: 'My progress photos'
+      description: '`{photos: [{id, d, t, note, mime, size}]}`, newest first.'
+      responses:
+        '200':
+          description: OK.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [data]
+      operationId: clientAddPhoto
+      summary: 'Add a progress photo'
+      description: 'The body is the image (JPEG, PNG or WebP, at most 4 MB); query `d` (YYYY-MM-DD) and `note` file it. 413 too large, 409 `full`, 400 not an image.'
+      parameters:
+        - { name: d, in: query, schema: { type: string } }
+        - { name: note, in: query, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: OK.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/client/photo:
+    get:
+      tags: [data]
+      operationId: clientPhoto
+      summary: 'One of my progress photos'
+      description: 'The image bytes.'
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/client/photos/delete:
+    post:
+      tags: [data]
+      operationId: clientDeletePhoto
+      summary: 'Delete a progress photo'
+      description: '`{id}`; 404 when there is no such photo.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [id], properties: { id: { type: string } } }
+      responses:
+        '200':
+          description: OK.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/trainer/client/photos:
+    get:
+      tags: [data]
+      operationId: trainerClientPhotos
+      summary: 'Trainer: progress photos of a client'
+      description: '`{photos}` of the client `id`.'
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/trainer/client/photo:
+    get:
+      tags: [data]
+      operationId: trainerClientPhoto
+      summary: 'Trainer: one progress photo of a client'
+      description: 'The image bytes of photo `id` of client `client`.'
+      parameters:
+        - { name: client, in: query, required: true, schema: { type: string } }
+        - { name: id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/client/bookings:
     get:
       tags: [data]

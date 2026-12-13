@@ -30,6 +30,7 @@ import '../widgets/start_action.dart';
 import '../widgets/workout_tile.dart';
 import 'coach.dart' show WeekPickCard;
 import 'history.dart';
+import 'photos.dart';
 import 'settings.dart';
 
 /// The Coach tab's index in the shell.
@@ -126,6 +127,7 @@ class HomeScreen extends StatelessWidget {
                   _WeekCard(S: S),
                   const MyFormsCard(padding: EdgeInsets.only(top: 12)),
                   const MyGoalsCard(padding: EdgeInsets.only(top: 12)),
+                  const ProgressPhotosCard(padding: EdgeInsets.only(top: 12)),
                   if (S['showWeightCard'] != false) ...[const SizedBox(height: 12), _WeightCard(S: S, unit: unit)],
                   if (recent.isNotEmpty) ...[
                     KSectionHeader('Recent', action: 'See all', onAction: () => openHistory(context)),
@@ -152,20 +154,27 @@ class DayLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const ink = K.rackRoseInk;
-    return Container(
+    final s = surfacesOf(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ink = dark ? s.ink : K.rackRoseInk;
+    // Liquid glass: a real backdrop blur, barely tinted, a bright rim and a specular sheen.
+    return KGlass(
       key: const ValueKey('day-line'),
-      padding: const EdgeInsets.fromLTRB(10, 5, 12, 5),
-      decoration: glassBox(context, tint: K.rackRose, radius: BorderRadius.circular(K.radiusPill)),
+      stadium: true,
+      tint: dark ? null : K.rackRose,
+      opacity: dark ? 0.32 : 0.28,
+      blur: 22,
+      lift: true,
+      padding: const EdgeInsets.fromLTRB(12, 8, 14, 8),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.auto_awesome_rounded, size: 14, color: ink),
-          const SizedBox(width: 6),
+          Icon(Icons.auto_awesome_rounded, size: 15, color: ink),
+          const SizedBox(width: 8),
           Flexible(
             child: Text(
               text,
-              style: const TextStyle(fontFamily: K.font, fontSize: 13.5, fontWeight: FontWeight.w600, color: ink, height: 1.3),
+              style: TextStyle(fontFamily: K.font, fontSize: 13.5, fontWeight: FontWeight.w600, color: ink, height: 1.3),
             ),
           ),
         ],
@@ -438,9 +447,10 @@ class _CoachNudgeState extends State<_CoachNudge> {
     final d = _d;
     final trainer = d?['trainer'];
     final name = trainer is Map && trainer['name'] is String && (trainer['name'] as String).isNotEmpty ? trainer['name'] as String : null;
-    if (d == null || name == null) return const SizedBox.shrink();
-    final unread = d['unread'] is num ? (d['unread'] as num).toInt() : 0;
-    final title = unread > 0 ? (unread == 1 ? 'A new message' : '$unread new messages') : 'Check in with your coach';
+    final unread = d?['unread'] is num ? (d!['unread'] as num).toInt() : 0;
+    // Only when the trainer has written: no standing "check in" card.
+    if (d == null || name == null || unread <= 0) return const SizedBox.shrink();
+    final title = unread == 1 ? 'A new message' : '$unread new messages';
     const ink = K.rackRoseInk;
     return Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -468,7 +478,8 @@ class _CoachNudgeState extends State<_CoachNudge> {
                 ],
               ),
             ),
-            if (unread > 0) ...[const KChip('New', hot: true), const SizedBox(width: 4)],
+            const KChip('New', hot: true),
+            const SizedBox(width: 4),
             const Icon(Icons.chevron_right_rounded, color: ink),
           ],
         ),

@@ -144,13 +144,15 @@ class SettingsScreen extends StatelessWidget {
                                 '${store.user?['name'] ?? 'Signed in'}',
                                 style: TextStyle(fontFamily: K.font, fontSize: 17, fontWeight: FontWeight.w600, color: s.ink),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                _host(store.server),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontFamily: K.font, fontSize: 13.5, color: s.inkSoft),
-                              ),
+                              if (store.user?['email'] is String && (store.user!['email'] as String).isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  store.user!['email'] as String,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontFamily: K.font, fontSize: 13.5, color: s.inkSoft),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -205,12 +207,6 @@ class SettingsScreen extends StatelessWidget {
       st['unitSet'] = <String, dynamic>{'at': now > high ? now : high + 1, 'convert': convert};
     });
     if (convert && store.signedIn) await store.push();
-  }
-
-  static String _host(String? server) {
-    if (server == null) return 'No server';
-    final u = Uri.tryParse(server);
-    return u == null || u.host.isEmpty ? server : u.host;
   }
 
   static Future<void> _signOut(BuildContext context, AppStore store) async {

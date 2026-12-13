@@ -92,13 +92,34 @@ clearance first). Clients can update their answers later from Settings → Healt
 
 ## 7. Backups
 
-Everything is in that `data/` folder (two kinds of JSON files plus `secret`). Back it up, for
+Everything is in that `data/` folder: the JSON files, `secret`, `uploads/` (custom exercise
+media) and `photos/` (clients' progress photos, one folder per client). Back it up, for
 example with a Coolify scheduled task or a nightly `tar czf klora-data-$(date +%F).tgz data/` on
 the server.
 
 ## Updating
 
-Push to `main` and press **Redeploy** in Coolify, or turn on **Auto Deploy** for the resource.
+Push to `main` and press **Redeploy** in Coolify, or turn on **Auto Deploy** for the resource
+(resource → **Configuration** → **General** → *Auto Deploy*, which needs the GitHub App source).
+
+The phone app and the server ship together: a new app build that talks to an old server shows
+"Couldn't load bookings / Booking isn't available on this server yet", an empty goals list that
+cannot save, and "Progress photos aren't available on this server yet". Redeploy the server
+whenever you install a new app build. To check the server is current, these should all answer
+**401** (the route exists, you just aren't signed in), never **404**:
+
+```bash
+for p in /api/client/bookings /api/client/forms /api/client/photos; do
+  curl -s -o /dev/null -w "$p %{http_code}\n" https://klora.emeraldapps.com.au$p
+done
+```
+
+A 404 means Coolify is still running an older build: open the resource's **Deployments** tab,
+check the last deployment's commit is the one you pushed, and press **Redeploy** (tick
+*Force rebuild without cache* if it keeps serving the old one).
+
+Progress photos go through the same 5 MB per-request limit nginx sets on `/api/`; the app shrinks
+every photo to about half a megabyte before it uploads, so nothing needs raising.
 
 ## Using another address
 

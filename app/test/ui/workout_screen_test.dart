@@ -1,4 +1,4 @@
-// The workout logger end to end: starting (a routine, the Start pill's chooser, the weigh-in),
+// The workout logger end to end: starting (a routine, the start chooser, the weigh-in),
 // the stepper and the number pad, ticking a set into the rest bar, Prev / Next, and Finish into
 // the summary with its PR and the coach check-in.
 import 'dart:async';
@@ -110,13 +110,13 @@ void main() {
       expect(device.calls, contains('permissions'));
       expect(device.awake, isTrue);
 
-      // Back out: the session keeps running, the pill reads Resume, and it opens the same one.
+      // Back out: the session keeps running, Home's Today card offers Resume, and it opens the same one.
       await tester.tap(find.byKey(const ValueKey('workout-close')));
       await tester.pumpAndSettle();
       expect(device.awake, isFalse);
-      expect(find.text('Resume'), findsOneWidget);
+      expect(find.text('Resume workout'), findsOneWidget);
       final id = A['id'];
-      await tester.tap(find.byKey(const ValueKey('start-pill')));
+      unawaited(startWorkout(tester.element(find.byType(HomeScreen))));
       await tester.pumpAndSettle();
       expect(active(store)['id'], id);
       expect(find.byType(WorkoutScreen), findsOneWidget);
@@ -155,7 +155,7 @@ void main() {
       await done(tester);
     });
 
-    testWidgets('the Start pill with nothing planned today offers the routines or freestyle', (tester) async {
+    testWidgets('a start with nothing planned today offers the routines or freestyle', (tester) async {
       phone(tester);
       final store = await makeStore(UiServer());
       addTearDown(store.dispose);
@@ -163,7 +163,7 @@ void main() {
       await tester.pumpWidget(wrap(store, const Shell()));
       await tester.pump();
 
-      await tester.tap(find.byKey(const ValueKey('start-pill')));
+      unawaited(startWorkout(tester.element(find.byType(HomeScreen))));
       await tester.pumpAndSettle();
       expect(find.text('Start a workout'), findsOneWidget);
       expect(store.S['active'], isNull);

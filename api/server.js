@@ -37,6 +37,7 @@ import { atomicWrite as durableWrite } from './durable.js';
 import * as training from './training.js';
 import * as intake from './intake.js';
 import * as bookings from './bookings.js';
+import { createPhotoStore, PHOTO_MAX_BYTES } from './photos.js';
 import * as forms from './forms.js';
 import { screen } from './screening.js';
 import { createHub } from './realtime.js';
@@ -192,6 +193,8 @@ const PROGRAMS = training.createProgramStore(DATA, (f, c) => atomicWrite(f, c, 0
 const VIDEOS = training.createVideoStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
 // The trainer's booking slots and who took them, one file for the instance (bookings.js).
 const BOOKINGS = bookings.createBookingStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+// Each client's progress photos, a folder per profile (photos.js).
+const PHOTOS = createPhotoStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
 // The trainer's own forms, one file for the instance (forms.js); answers live in each client's
 // training record.
 const FORMS = forms.createFormStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
@@ -815,6 +818,21 @@ function readBody(req) {
     // A browser hanging up mid-body — which is what pagehide does to an in-flight sync — is not
     // the caller getting a request wrong, it is nobody being left to answer. Marked so the
     // catch-all at the bottom says one line instead of a stack trace and a 500 into a dead socket.
+    req.on('error', e => reject(Object.assign(e, { clientGone: true })));
+  });
+}
+// The raw bytes of a body, at most `cap` of them (a progress photo). Past the cap: a 413, the rest
+// read and thrown away as readBody does.
+function readRaw(req, cap) {
+  return new Promise((resolve, reject) => {
+    let size = 0, over = false; const chunks = [];
+    req.on('data', d => {
+      size += d.length;
+      if (over) { if (size > 2 * cap) req.destroy(); return; }
+      if (size > cap) { over = true; chunks.length = 0; reject(new HttpError(413, 'photo too large')); return; }
+      chunks.push(d);
+    });
+    req.on('end', () => { if (!over) resolve(Buffer.concat(chunks)); });
     req.on('error', e => reject(Object.assign(e, { clientGone: true })));
   });
 }
@@ -1940,6 +1958,21 @@ async function sendMediaFile(res, f, hash) {
   catch { res.destroy(); }   // the client went away mid-download; nothing left to answer
 }
 
+async function sendPhoto(res, f) {
+  if (!f) return json(res, 404, { error: 'no such photo' });
+  res.writeHead(200, {
+    'Content-Type': f.mime,
+    'Content-Length': String(f.size),
+    'Cache-Control': 'private, max-age=86400, immutable',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Robots-Tag': 'noindex'
+  });
+  try { await pipeline(fs.createReadStream(f.path), res); }
+  catch { res.destroy(); }
+}
+
 const mediaRoutes = {
   // The raw bytes of one file, named by the sha256 the client computed. media.js checks the
   // hash, the magic bytes, the caps, the quota and the free disk; this route only adds the
@@ -2660,6 +2693,7 @@ const routes = {
     TRAINING.remove(u.id);
     { const lib = BOOKINGS.read(); if (bookings.dropClient(lib, u.id)) { BOOKINGS.save(lib); REALTIME.publish(() => true, 'bookings', {}); } }
     try { coachConfig.clearProfileAuth(u.id); } catch { /* nothing stored */ }
+    try { PHOTOS.removeUser(u.id); } catch (e) { console.error('photos: could not remove those of', u.id, e.message); }
     // Their photos and videos — the one place a profile's folder under uploads/ is removed.
     try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
     saveDb();
@@ -2984,6 +3018,60 @@ const routes = {
     BOOKINGS.save(lib);
     REALTIME.publish(() => true, 'bookings', {});
     json(res, 200, { ok: true });
+  },
+
+  /* ---------- progress photos (photos.js) ---------- */
+  'GET /api/client/photos': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    json(res, 200, { photos: PHOTOS.list(user.id) });
+  },
+
+  // The body is the image itself (JPEG, PNG or WebP); `?d=YYYY-MM-DD&note=` file it.
+  'POST /api/client/photos': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    req.allowSlowBody?.();
+    const q = new URL(req.url, 'http://x').searchParams;
+    const buf = await readRaw(req, PHOTO_MAX_BYTES);
+    const r = PHOTOS.add(user.id, buf, { d: q.get('d'), note: q.get('note') });
+    if (r === 'too-big') return json(res, 413, { error: 'photo too large', code: r });
+    if (r === 'full') return json(res, 409, { error: 'you have kept the most photos there is room for; delete some first', code: r });
+    if (typeof r === 'string') return json(res, 400, { error: 'send a JPEG, PNG or WebP photo', code: r });
+    audit(req, 'client.photo', { user, msg: r.d });
+    REALTIME.publish(x => x.id === user.id || isAdmin(x), 'photos', { client: user.id });
+    json(res, 200, { photo: r });
+  },
+
+  'GET /api/client/photo': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    await sendPhoto(res, PHOTOS.file(user.id, new URL(req.url, 'http://x').searchParams.get('id')));
+  },
+
+  'POST /api/client/photos/delete': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req);
+    if (!PHOTOS.remove(user.id, text(body.id))) return json(res, 404, { error: 'no such photo' });
+    REALTIME.publish(x => x.id === user.id || isAdmin(x), 'photos', { client: user.id });
+    json(res, 200, { ok: true });
+  },
+
+  // The trainer looks over a client's photos with them; she never adds or removes any.
+  'GET /api/trainer/client/photos': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const uid = new URL(req.url, 'http://x').searchParams.get('id');
+    if (!db.users.some(x => x.id === uid)) return json(res, 404, { error: 'no such user' });
+    json(res, 200, { photos: PHOTOS.list(uid) });
+  },
+
+  'GET /api/trainer/client/photo': async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const q = new URL(req.url, 'http://x').searchParams;
+    const uid = q.get('client');
+    if (!db.users.some(x => x.id === uid)) return json(res, 404, { error: 'no such user' });
+    await sendPhoto(res, PHOTOS.file(uid, q.get('id')));
   },
 
   'GET /api/client/bookings': async (req, res) => {

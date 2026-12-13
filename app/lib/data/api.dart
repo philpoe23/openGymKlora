@@ -19,6 +19,7 @@ import 'package:http/http.dart' as http;
 
 import '../engine/js.dart';
 import 'bookings.dart';
+import 'photos.dart';
 
 class ApiError implements Exception {
   /// HTTP status; 0 when no HTTP answer came back at all (network failure, timeout).
@@ -295,6 +296,33 @@ class Api {
     await _send('POST', '/api/client/bookings/cancel', body: {'id': id});
   }
 
+  /* ------------------------------------------------------------------ progress photos */
+
+  /// GET /api/client/photos → the person's progress photos, newest first.
+  Future<List<ProgressPhoto>> photos() async {
+    final r = await _send('GET', '/api/client/photos');
+    final list = r['photos'];
+    return list is List ? list.map(ProgressPhoto.fromJson).whereType<ProgressPhoto>().toList() : <ProgressPhoto>[];
+  }
+
+  /// POST /api/client/photos?d=&note= with the image itself as the body → the photo as stored.
+  /// Refusals: 413 (too large), 409 `full`, 400 (not a JPEG, PNG or WebP).
+  Future<ProgressPhoto> addPhoto(List<int> bytes, {required String day, String note = '', String mime = 'image/jpeg'}) async {
+    final q = Uri(queryParameters: {'d': day, if (note.trim().isNotEmpty) 'note': note.trim()}).query;
+    final r = await _send('POST', '/api/client/photos?$q', raw: bytes, rawType: mime, sendTimeout: const Duration(seconds: 90));
+    final p = ProgressPhoto.fromJson(r['photo']);
+    if (p == null) throw ApiError(200, 'bad-response', 'The server did not keep the photo.', r);
+    return p;
+  }
+
+  /// POST /api/client/photos/delete `{id}`.
+  Future<void> deletePhoto(String id) async {
+    await _send('POST', '/api/client/photos/delete', body: {'id': id});
+  }
+
+  /// The address of one photo's bytes (GET /api/client/photo?id=), to load with [authHeaders].
+  String photoUrl(String id) => '$baseUrl/api/client/photo?id=${Uri.encodeQueryComponent(id)}';
+
   /* ------------------------------------------------------------------ the trainer's videos */
 
   /// GET /api/exercise-videos → exercise id → the trainer's own video link, shown in place of the
@@ -355,10 +383,22 @@ class Api {
 
   /* ------------------------------------------------------------------ transport */
 
-  Future<JMap> _send(String method, String path, {Object? body, bool auth = true}) async {
+  Future<JMap> _send(
+    String method,
+    String path, {
+    Object? body,
+    bool auth = true,
+    List<int>? raw,
+    String? rawType,
+    Duration? sendTimeout,
+  }) async {
     final req = http.Request(method, Uri.parse('$baseUrl$path'));
     req.headers['Accept'] = 'application/json';
-    if (body != null) {
+    final timeout = sendTimeout ?? this.timeout;
+    if (raw != null) {
+      req.headers['Content-Type'] = rawType ?? 'application/octet-stream';
+      req.bodyBytes = raw;
+    } else if (body != null) {
       req.headers['Content-Type'] = 'application/json';
       req.body = jsonEncode(body);
     }

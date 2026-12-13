@@ -355,7 +355,7 @@ void main() {
       await tester.pumpAndSettle(const Duration(seconds: 4));
     });
 
-    testWidgets('no card signed out, or on a server without goals', (tester) async {
+    testWidgets('no card signed out', (tester) async {
       final store = await seeded(tester, (s) {});
       await pumpHome(tester, store);
       expect(find.byKey(const ValueKey('goals-card')), findsNothing);

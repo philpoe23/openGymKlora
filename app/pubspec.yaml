@@ -54,6 +54,8 @@ dependencies:
   google_sign_in: ^7.2.0
   # Opens the trainer's exercise video links in the browser or the YouTube app.
   url_launcher: ^6.3.3
+  # Progress photos (ui/screens/photos.dart): camera or library, shrunk to a JPEG on the phone.
+  image_picker: ^1.2.4
 
 dev_dependencies:
   flutter_test:
