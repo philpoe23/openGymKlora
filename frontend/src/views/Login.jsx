@@ -133,17 +133,9 @@ export default function Login() {
     </div>
   )
 
-  // Klora staff: the password form first, on the page itself, then the passkey and a code from
-  // another device underneath.
-  const staffPanel = pwOn && <>
-    <PasswordSignInSheet close={() => {}} />
-    {webauthnOK() && <>
-      <div className="kl-or">{t('or')}</div>
-      <Button icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button>
-      <div style={{ height: 8 }} />
-      <Button variant="ghost" icon="qr" onClick={openDeviceLinkRedeem}>{t('Use a code from your other device')}</Button>
-    </>}
-  </>
+  // Klora staff: the web is a staff sign-in and nothing else, so just the username and password
+  // fields on the page itself. No passkey, no device code, no new profile once one exists.
+  const staffPanel = pwOn && <PasswordSignInSheet staff close={() => {}} />
   const signInPanel = resetLink && pwOn ? <ResetPasswordForm email={resetLink.email} code={resetLink.code} done={leaveReset} />
     : staff && staffPanel ? staffPanel : webauthnOK() ? <>
     <h3>{staff ? t('Staff sign-in') : t('Welcome back')}</h3>

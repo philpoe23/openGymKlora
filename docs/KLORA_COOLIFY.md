@@ -42,6 +42,7 @@ In the resource's **Environment Variables**, add:
 | `RP_NAME` | `Klora Fitness` |
 | `PASSWORD_LOGIN` | `1` |
 | `FIRST_USER_ADMIN` | `1` (the first account created becomes the admin: make yours right after the first deploy) |
+| `STAFF_ONLY_WEB` | `1`, already the default in `docker-compose.yml`: the website shows only a staff username and password sign-in, and clients use the phone app. Set `0` to turn it off |
 | `WEB_PORT` | a free port on the server, e.g. `8087` (see below) |
 
 `PASSWORD_LOGIN=1` matters: the phone app signs in with a name and password, and without it the

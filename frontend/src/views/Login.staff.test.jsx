@@ -65,16 +65,19 @@ describe('Login on a staff-only web sign-in', () => {
     expect(page.textContent).toContain('Klora app')
     expect(buttons(page)).not.toContain('Continue without account')
   })
-  it('puts the password form first, then the passkey and a code from another device, and no sign-up', () => {
+  it('shows just the username and password, with no passkey, device code or sign-up', () => {
     mocks.config = { staff_only: true, invite_only: true, password_login: true }
     const page = mount(<Login />)
     expect(buttons(page)).not.toContain('New staff profile')
     const form = page.querySelector('form')
     expect(form.querySelector('input[name="username"]')).toBeTruthy()
     expect(form.querySelector('input[type="password"]')).toBeTruthy()
+    expect(form.querySelector('input[name="username"]').placeholder).toBe('Username or e-mail')
     const order = buttons(page)
-    expect(order.indexOf('Sign in')).toBeLessThan(order.indexOf('Sign in with passkey'))
-    expect(order.indexOf('Sign in with passkey')).toBeLessThan(order.indexOf('Use a code from your other device'))
+    expect(order).toContain('Sign in')
+    expect(order).not.toContain('Sign in with passkey')
+    expect(order).not.toContain('Use a code from your other device')
+    expect(order).not.toContain('Create new profile')
     expect(page.textContent).not.toContain('Each profile keeps')
     expect(page.textContent).not.toContain('Are you a client?')
   })

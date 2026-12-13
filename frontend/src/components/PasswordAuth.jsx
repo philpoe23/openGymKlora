@@ -87,7 +87,7 @@ const codeStyle = { letterSpacing: '.14em', fontWeight: 600, textAlign: 'center'
    for the e-mail address and the server mails a one-hour link (POST /api/login/password-forgot),
    which opens ResetPasswordForm below. `onPasskey`, when given, offers the passkey instead. The
    inputs carry the autocomplete names password managers look for, inside a real form. */
-export function PasswordSignInSheet({ close, onPasskey }) {
+export function PasswordSignInSheet({ close, onPasskey, staff = false }) {
   const mailOn = !!useStore(s => s.config)?.password_mail
   const [mode, setMode] = useState('signin')   // 'signin' | 'forgot' | 'sent'
   const [name, setName] = useState('')
@@ -138,12 +138,12 @@ export function PasswordSignInSheet({ close, onPasskey }) {
     <Button type="button" variant="ghost" className="dim" onClick={() => go('signin')}>{t('Back to sign in')}</Button>
   </>
   return <>
-    <h3>{t('Sign in with password')}</h3>
-    <div className="muted small" style={{ marginBottom: 14 }}>{t('Use your profile name (or the e-mail you added to it) and your password.')}</div>
+    <h3>{staff ? t('Staff sign-in') : t('Sign in with password')}</h3>
+    <div className="muted small" style={{ marginBottom: 14 }}>{staff ? t('Sign in with your staff username and password.') : t('Use your profile name (or the e-mail you added to it) and your password.')}</div>
     <form onSubmit={submit} noValidate>
       {/* One field for both: the server looks an entry with an "@" up as an e-mail first. Not
           type="email", which would refuse a plain name. */}
-      <input ref={nameRef} className="input" name="username" autoComplete="username" placeholder={t('Name or e-mail')} maxLength={254}
+      <input ref={nameRef} className="input" name="username" autoComplete="username" placeholder={staff ? t('Username or e-mail') : t('Name or e-mail')} maxLength={254}
         value={name} onChange={e => setName(e.target.value)} {...field} />
       <div style={{ height: 10 }} />
       <input className="input" type="password" name="password" autoComplete="current-password" placeholder={t('Password')}
