@@ -1,0 +1,57 @@
+/* The fake PocketBase's auth collections, as checked against v0.40.6 (docs/superpowers/specs/2026-12-14-pocketbase-auth-design.md, appendix). */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { startFakePocketBase } from './helpers/fake-pocketbase.js';
+
+async function su(pb) {
+  const r = await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) });
+  return (await r.json()).token;
+}
+const call = (pb, tok, method, p, body) => fetch(pb.url + p, { method, headers: { 'content-type': 'application/json', ...(tok ? { Authorization: tok } : {}) }, body: body && JSON.stringify(body) })
+  .then(async r => ({ status: r.status, body: await r.json().catch(() => null) }));
+const AUTH = { name: 'users', type: 'auth', fields: [
+  { name: 'id', type: 'text', primaryKey: true, system: true, required: true, pattern: '^[A-Za-z0-9_-]+$', min: 15, max: 32 },
+  { name: 'email', type: 'email', system: true },
+  { name: 'name', type: 'text' },
+  { name: 'legacyPw', type: 'text', hidden: true }
+], passwordAuth: { enabled: true, identityFields: ['email'] } };
+
+test('fake pocketbase: auth collection records, passwords, auth-with-password, rename', async t => {
+  const pb = await startFakePocketBase({ withStockUsers: false, authAsGuest: true });
+  t.after(() => pb.close());
+  const tok = await su(pb);
+  assert.equal((await call(pb, tok, 'POST', '/api/collections', AUTH)).status, 200);
+  const noPw = await call(pb, tok, 'POST', '/api/collections/users/records', { id: 'Ab-_cdEFgh123456', email: 'a@x.test' });
+  assert.equal(noPw.status, 400);
+  const badId = await call(pb, tok, 'POST', '/api/collections/users/records', { id: 'bad id!', email: 'a@x.test', password: 'pass-word-1', passwordConfirm: 'pass-word-1' });
+  assert.equal(badId.status, 400);
+  const a = await call(pb, tok, 'POST', '/api/collections/users/records', { id: 'Ab-_cdEFgh123456', email: 'a@x.test', password: 'pass-word-1', passwordConfirm: 'pass-word-1', legacyPw: 'h' });
+  assert.equal(a.status, 200);
+  assert.equal(a.body.id, 'Ab-_cdEFgh123456');
+  assert.ok(!('password' in a.body));
+  assert.equal(a.body.legacyPw, 'h');                                   // a superuser sees hidden fields
+  const dup = await call(pb, tok, 'POST', '/api/collections/users/records', { id: 'Other_123456789', email: 'a@x.test', password: 'pass-word-1', passwordConfirm: 'pass-word-1' });
+  assert.equal(dup.status, 400);
+  const ok = await call(pb, null, 'POST', '/api/collections/users/auth-with-password', { identity: 'a@x.test', password: 'pass-word-1' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.record.id, 'Ab-_cdEFgh123456');
+  assert.ok(!('legacyPw' in ok.body.record));                           // hidden from everyone else
+  assert.equal((await call(pb, null, 'POST', '/api/collections/users/auth-with-password', { identity: 'a@x.test', password: 'wrong-pass' })).status, 400);
+  assert.equal((await call(pb, tok, 'PATCH', '/api/collections/users/records/Ab-_cdEFgh123456', { password: 'new-pass-22', passwordConfirm: 'new-pass-22' })).status, 200);
+  assert.equal((await call(pb, null, 'POST', '/api/collections/users/auth-with-password', { identity: 'a@x.test', password: 'new-pass-22' })).status, 200);
+  assert.equal(pb.passwordOf('users', 'Ab-_cdEFgh123456'), 'new-pass-22');
+  assert.equal((await call(pb, tok, 'PATCH', '/api/collections/users', { name: 'users_pre_auth' })).status, 200);
+  assert.equal(pb.collection('users'), null);
+  assert.equal(pb.collection('users_pre_auth').type, 'auth');
+});
+
+test('fake pocketbase: emailOptional and authAsGuest switches', async t => {
+  const pb = await startFakePocketBase({ withStockUsers: false, emailOptional: false, authAsGuest: false });
+  t.after(() => pb.close());
+  const tok = await su(pb);
+  await call(pb, tok, 'POST', '/api/collections', AUTH);
+  assert.equal((await call(pb, tok, 'POST', '/api/collections/users/records', { id: 'NoMail_12345678', password: 'pass-word-1', passwordConfirm: 'pass-word-1' })).status, 400);
+  await call(pb, tok, 'POST', '/api/collections/users/records', { id: 'Ab-_cdEFgh123456', email: 'a@x.test', password: 'pass-word-1', passwordConfirm: 'pass-word-1' });
+  assert.equal((await call(pb, null, 'POST', '/api/collections/users/auth-with-password', { identity: 'a@x.test', password: 'pass-word-1' })).status, 403);
+  assert.equal((await call(pb, tok, 'POST', '/api/collections/users/auth-with-password', { identity: 'a@x.test', password: 'pass-word-1' })).status, 200);
+});

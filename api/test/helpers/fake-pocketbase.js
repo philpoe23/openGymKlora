@@ -13,6 +13,14 @@
  *   pb.down(true)                -> every connection is dropped (fetch throws), until down(false)
  *   pb.expireTokens()            -> every token handed out so far stops working
  *   pb.requests                  -> [{ method, path }] seen so far
+ *   pb.passwordOf(coll, id)      -> the plain password last set on an auth-collection record (test only)
+ *
+ * Auth collections (type 'auth') get the system fields, take a client `id` that fits the id
+ * field's pattern/min/max, need password + passwordConfirm, hash the password (never returned),
+ * hide `hidden` fields from everyone but a superuser, and answer auth-with-password. Options:
+ *   emailOptional (default true)  an empty e-mail is accepted, as on the real binary
+ *   authAsGuest   (default false) auth-with-password on a collection with a null authRule works
+ *                                 without a superuser token (real: guest 403, superuser 200)
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -43,8 +51,11 @@ function parseFilter(f) {
   return [m[1], m[2].replace(/\\(.)/g, '$1')];
 }
 
-export async function startFakePocketBase({ email = 'admin@example.com', password = 'pw-123456', withStockUsers = true } = {}) {
+const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+export async function startFakePocketBase({ email = 'admin@example.com', password = 'pw-123456', withStockUsers = true, emailOptional = true, authAsGuest = false } = {}) {
   const colls = new Map();          // name -> { schema, rows: Map id -> record, files: Map id -> { name, buf, type } }
+  const passwords = new Map();      // coll + '\0' + id -> { hash, plain }
   if (withStockUsers) colls.set('users', { schema: stockUsers(), rows: new Map(), files: new Map() });
   const tokens = new Set();
   const fileTokens = new Set();
@@ -81,7 +92,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
   /** Fills `rec` from `input` (a plain object; files as { name, buf, type }). Returns an error or null. */
   function assign(c, rec, input, creating) {
     for (const f of c.schema.fields) {
-      if (['id', 'created', 'updated'].includes(f.name) || f.type === 'autodate') continue;
+      if (['id', 'created', 'updated'].includes(f.name) || f.type === 'autodate' || f.type === 'password') continue;
       if (f.type === 'file') {
         const file = input[f.name];
         if (file && file.buf) {
@@ -124,6 +135,29 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
     return JSON.parse(buf.toString('utf8'));
   }
 
+  const idOk = (c, id) => {
+    const f = c.schema.fields.find(x => x.name === 'id') || {};
+    if (typeof id !== 'string') return false;
+    if (f.pattern && !new RegExp(f.pattern).test(id)) return false;
+    return id.length >= (f.min || 15) && id.length <= (f.max || 15);
+  };
+  function authChecks(c, rec, body, creating) {
+    const pw = body.password, pc = body.passwordConfirm;
+    if (creating && !pw) return { password: { code: 'validation_required', message: 'Cannot be blank.' } };
+    if (pw !== undefined) {
+      if (String(pw).length < 8) return { password: { code: 'validation_min_text_constraint', message: 'Must be at least 8 character(s).' } };
+      if (pw !== pc) return { passwordConfirm: { code: 'validation_values_mismatch', message: "Values don't match." } };
+    }
+    if (!rec.email && !emailOptional) return { email: { code: 'validation_required', message: 'Cannot be blank.' } };
+    if (rec.email) for (const o of c.rows.values()) if (o.id !== rec.id && o.email === rec.email) return { email: { code: 'validation_not_unique', message: 'Value must be unique.' } };
+    return null;
+  }
+  const strip = (c, rec, superuser) => {
+    const out = structuredClone(rec);
+    for (const f of c.schema.fields) if (f.type === 'password' || f.name === 'tokenKey' || (f.hidden && !superuser)) delete out[f.name];
+    return out;
+  };
+
   async function handle(req, res) {
     const url = new URL(req.url, 'http://fake');
     const p = url.pathname;
@@ -159,6 +193,16 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
       return send(res, 200, file.buf, file.type);
     }
 
+    if ((m = /^\/api\/collections\/([^/]+)\/auth-with-password$/.exec(p)) && method === 'POST' && m[1] !== '_superusers') {
+      const c = colls.get(m[1]);
+      if (!c || c.schema.type !== 'auth') return err(res, 404, 'Missing collection context.');
+      if (!authAsGuest && !authed) return err(res, 403, 'Only superusers can perform this action.');
+      const rec = [...c.rows.values()].find(r => r.email && r.email === String(body.identity || '').toLowerCase());
+      const stored = rec && passwords.get(c.schema.name + '\0' + rec.id);
+      if (!stored || stored.hash !== sha(body.password || '')) return err(res, 400, 'Failed to authenticate.');
+      return send(res, 200, { token: 'utok_' + rid(), record: { ...strip(c, rec, false), collectionName: c.schema.name } });
+    }
+
     if ((m = /^\/api\/collections\/([^/]+)\/records(?:\/([^/]+))?$/.exec(p))) {
       if (!authed) return err(res, 403, 'Only superusers can perform this action.');
       const c = colls.get(m[1]);
@@ -185,7 +229,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
           });
         }
         const total = items.length;
-        items = items.slice((page - 1) * perPage, page * perPage).map(r => structuredClone(r));
+        items = items.slice((page - 1) * perPage, page * perPage).map(r => strip(c, r, true));
         const fields = url.searchParams.get('fields');
         if (fields) {
           const want = fields.split(',').map(s => s.trim());
@@ -195,23 +239,26 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         return send(res, 200, { items, page, perPage, totalItems: skip ? -1 : total, totalPages: skip ? -1 : Math.ceil(total / perPage) });
       }
       if (method === 'POST' && !id) {
-        if (c.schema.type === 'auth') return err(res, 400, 'Failed to create record.', { password: { code: 'validation_required', message: 'Cannot be blank.' } });
-        const rec = { collectionId: 'pbc_' + c.schema.name, collectionName: c.schema.name, id: rid(), created: now(), updated: now() };
-        const bad = assign(c, rec, body, true);
+        const rec = { collectionId: 'pbc_' + c.schema.name, collectionName: c.schema.name, id: body.id !== undefined ? body.id : rid(), created: now(), updated: now() };
+        if (body.id !== undefined && !idOk(c, body.id)) return err(res, 400, 'Failed to create record.', { id: { code: 'validation_invalid_format', message: 'Invalid value format.' } });
+        if (c.rows.has(rec.id)) return err(res, 400, 'Failed to create record.', { id: { code: 'validation_pk_invalid', message: 'The record primary key is invalid or already exists.' } });
+        const bad = assign(c, rec, body, true) || (c.schema.type === 'auth' ? authChecks(c, rec, body, true) : null);
         if (bad) { c.files.delete(rec.id); return err(res, 400, 'Failed to create record.', bad); }
         c.rows.set(rec.id, rec);
-        return send(res, 200, rec);
+        if (c.schema.type === 'auth') passwords.set(c.schema.name + '\0' + rec.id, { hash: sha(body.password), plain: body.password });
+        return send(res, 200, strip(c, rec, true));
       }
       const rec = id && c.rows.get(id);
       if (!rec) return err(res, 404, "The requested resource wasn't found.");
-      if (method === 'GET') return send(res, 200, rec);
+      if (method === 'GET') return send(res, 200, strip(c, rec, true));
       if (method === 'PATCH') {
         const next = { ...rec, updated: now() };
         const oldFile = c.files.get(id);
-        const bad = assign(c, next, body, false);
+        const bad = assign(c, next, body, false) || (c.schema.type === 'auth' ? authChecks(c, next, body, false) : null);
         if (bad) { if (oldFile) c.files.set(id, oldFile); return err(res, 400, 'Failed to update record.', bad); }
         c.rows.set(id, next);
-        return send(res, 200, next);
+        if (c.schema.type === 'auth' && body.password !== undefined) passwords.set(c.schema.name + '\0' + id, { hash: sha(body.password), plain: body.password });
+        return send(res, 200, strip(c, next, true));
       }
       if (method === 'DELETE') { c.rows.delete(id); c.files.delete(id); return send(res, 204); }
       return err(res, 405, 'Method not allowed.');
@@ -223,9 +270,25 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
       if (method === 'GET' && name) { const c = colls.get(name); return c ? send(res, 200, c.schema) : err(res, 404, "The requested resource wasn't found."); }
       if (method === 'POST' && !name) {
         if (!body.name || colls.has(body.name)) return err(res, 400, 'An error occurred while validating the submitted data.', { name: { code: 'validation_collection_name_exists', message: 'Collection name must be unique (case insensitive).' } });
-        const schema = { id: 'pbc_' + body.name, type: 'base', system: false, ...structuredClone(body), fields: [{ name: 'id', type: 'text', primaryKey: true, system: true }, ...structuredClone(body.fields || [])] };
+        const sys = body.type === 'auth' ? ['password:password', 'tokenKey:text', 'email:email', 'emailVisibility:bool', 'verified:bool'] : [];
+        const given = structuredClone(body.fields || []);
+        const idField = given.find(f => f.name === 'id') || { name: 'id', type: 'text', primaryKey: true, system: true };
+        const rest = given.filter(f => f.name !== 'id');
+        for (const s of sys) { const [name, type] = s.split(':'); if (!rest.some(f => f.name === name)) rest.push({ name, type, system: true }); }
+        const schema = { id: 'pbc_' + body.name, type: body.type || 'base', system: false, ...structuredClone(body), fields: [idField, ...rest] };
         colls.set(body.name, { schema, rows: new Map(), files: new Map() });
         return send(res, 200, schema);
+      }
+      if (method === 'PATCH' && name) {
+        const c = colls.get(name);
+        if (!c) return err(res, 404, "The requested resource wasn't found.");
+        if (body.name && body.name !== name) {
+          if (colls.has(body.name)) return err(res, 400, 'An error occurred while validating the submitted data.', { name: { code: 'validation_collection_name_exists', message: 'Collection name must be unique (case insensitive).' } });
+          colls.delete(name); c.schema.name = body.name; c.schema.id = c.schema.id || 'pbc_' + body.name; colls.set(body.name, c);
+        }
+        if (body.fields) c.schema.fields = structuredClone(body.fields);
+        for (const k of ['indexes', 'authRule', 'listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule', 'passwordAuth']) if (k in body) c.schema[k] = structuredClone(body[k]);
+        return send(res, 200, c.schema);
       }
       if (method === 'DELETE' && name) {
         const c = colls.get(name);
@@ -259,6 +322,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
 
   return {
     url, email, password, requests, settings: () => settings,
+    passwordOf: (coll, id) => passwords.get(coll + '\0' + id)?.plain ?? null,
     collection: name => colls.get(name)?.schema || null,
     rows: name => [...(colls.get(name)?.rows.values() || [])].map(r => structuredClone(r)),
     fileBytes: (name, id) => colls.get(name)?.files.get(id)?.buf || null,
