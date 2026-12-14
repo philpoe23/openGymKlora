@@ -6,15 +6,14 @@ This guide takes you from "just cloned it" to "using it from my phone over the i
 **On this page**
 
 1. [Run it locally](#1-run-it-locally-5-minutes) — five minutes, nothing else needed
-2. [The passkey requirement](#2-understand-the-passkey-requirement-important) — why your phone needs HTTPS
+2. [Sign-in and HTTPS](#2-sign-in-and-https) — e-mail and password, and why your phone wants HTTPS
 3. [HTTPS on your own domain](#3-expose-it-over-https-on-your-own-domain) — Cloudflare Tunnel, Caddy, Traefik, nginx
 4. [Multiple users](#4-multiple-users) — admin dashboard, invites, language, activity log, password sign-in
 5. [Fitting into an existing stack](#5-fitting-it-into-an-existing-stack) — ports, subpaths, media uploads
 6. [Backups](#6-backups)
 7. [Notifications](#7-notifications)
 8. [Updating](#8-updating)
-- [Passkeys fail even though `RP_ID` looks right](#passkeys-fail-even-though-rp_id-looks-right)
-- [Which passkey providers work](#which-passkey-providers-work)
+- [`RP_ID` and passkeys](#rp_id-and-passkeys)
 - [Troubleshooting](#troubleshooting)
 
 HTTPS on a LAN without a public domain has [its own guide](SELF_HOSTING_HTTPS.md), and so does
@@ -33,7 +32,7 @@ docker compose up -d
 ```
 
 - The exercise stills and animations (180 px, ~80 MB) ship inside the web image; nothing is downloaded on first start. An old `media/` folder and its two volume lines from before v1.4.0 are no longer used: harmless if you keep them, safe to delete.
-- Open **http://localhost:8080** and create a profile with a passkey.
+- Set `PASSWORD_LOGIN=1` in `.env`, then open **http://localhost:8080** and create a profile with an e-mail and a password.
 - Rather build from source than pull prebuilt images? Skip `docker compose pull` and run
   `docker compose up -d --build` instead — no Node needed locally either way.
 
@@ -46,31 +45,29 @@ curl http://localhost:8080/api/health      # {"ok":true,...}
 
 Logs: `docker compose logs -f`. Stop: `docker compose down`.
 
-## 2. Understand the passkey requirement (important)
+## 2. Sign-in and HTTPS
 
-openGym signs you in with **passkeys** (WebAuthn). Browsers enforce two rules:
+Sign-in is **e-mail and password** (and **Google**, when `GOOGLE_CLIENT_IDS` is set: see
+[GOOGLE_SIGN_IN.md](GOOGLE_SIGN_IN.md)). Passkeys were removed, so `RP_ID` and `RP_NAME` are
+ignored: nothing is bound to a hostname any more, and changing the domain later does not lock
+anybody out. Password sign-in needs `PASSWORD_LOGIN=1` (see [§4](#password-sign-in-optional)).
 
-1. Passkeys are bound to an exact **hostname** (`RP_ID`).
-2. They only work over **HTTPS** — with one exception: `http://localhost`.
+HTTPS is still what you want for anything beyond `localhost`: over plain `http://` the password
+and the session cookie cross your network in the clear, and the cookie cannot be marked `Secure`
+(nor use the `__Host-` name). On a LAN without certificates, set `ORIGIN` to exactly the address
+people type (see *On a plain-HTTP LAN* in §4), or put a certificate in front of it
+([SELF_HOSTING_HTTPS.md](SELF_HOSTING_HTTPS.md)).
 
-So `http://localhost:8080` works on the machine running Docker, but **another device (your
-phone) cannot use `http://<your-LAN-ip>:8080`** — that's neither localhost nor HTTPS, so the
-passkey prompt won't appear. To use openGym from your phone you need a real HTTPS hostname.
+(You can also open it over LAN in **guest mode**, which stores data only in that browser.)
 
-(You can still open it over LAN in **guest mode**, which stores data only in that browser — or
-turn on **password sign-in**, see [§4](#password-sign-in-optional).)
-
-The standalone mobile app (`docs/MOBILE.md`) sidesteps this entirely for its "connect to my
-server" mode: instead of a passkey ceremony (impossible from inside its WebView, which never
-runs at your real hostname), it pairs by redeeming a short one-time code — minted from
+The standalone mobile app (`docs/MOBILE.md`) can also connect to your server by pairing: it pairs by redeeming a short one-time code — minted from
 Settings → Account → "Pair the mobile app" in an already signed-in browser tab — for a bearer token
 sent as an `Authorization` header rather than a cookie. Two consequences worth knowing if
 you're poking at the API directly:
 
 - `POST /api/pair/create` (needs a session) and `POST /api/pair/redeem` (doesn't) implement
   this — see `api/server.js`. The returned token is the exact same signed value a cookie
-  carries, so "sign out everywhere" invalidates it too — and a phone has no passkey to sign
-  back in with, so every paired phone has to be **paired again** afterwards. The phone says
+  carries, so "sign out everywhere" invalidates it too, and every paired phone has to be **paired again** afterwards. The phone says
   so ("Your server no longer accepts this phone") and keeps its data until it is.
 - The token lasts `SESSION_DAYS` like a cookie, but renews itself: `GET /api/me`, which the
   app calls on every start, answers a bearer token past half its lifetime with a fresh
@@ -113,10 +110,9 @@ Then set your domain in `.env` and restart:
 
 ```bash
 # .env
-RP_ID=gym.example.com
 ORIGIN=https://gym.example.com
 WEB_PORT=8080
-RP_NAME=openGym
+PASSWORD_LOGIN=1
 ```
 
 ```bash
@@ -126,8 +122,8 @@ docker compose up -d
 Visit `https://gym.example.com`, create your profile, and add it to your home screen
 (iOS: Share → Add to Home Screen · Android: ⋮ → Add to Home screen).
 
-> Changing `RP_ID` later invalidates existing passkeys (they were bound to the old hostname).
-> Pick your domain before people register.
+> `RP_ID` and `RP_NAME` from earlier releases are ignored (passkeys were removed). If you change
+> the domain later, change `ORIGIN` with it; accounts and passwords are not tied to the hostname.
 
 #### Phone app and CORS
 
@@ -296,7 +292,13 @@ that is not the default here.
 
 ### Password sign-in (optional)
 
-Passkeys are the default and stay the recommended way in. Some people cannot use them: a browser
+> **Passkeys were removed.** Password sign-in (with an e-mail, which sign-up now requires) is the
+> way in, together with Google when configured, so set `PASSWORD_LOGIN=1`. Where the paragraphs
+> below compare passwords with passkeys or ask for a passkey as proof, they describe earlier
+> releases: today the proof is the current password, and a forgotten one is reset by e-mail
+> ("Forgot your password?", with the `SMTP_*` settings) or with the admin's reset code.
+
+Passkeys were the default and the recommended way in. Some people cannot use them: a browser
 on a plain `http://` LAN address (passkeys need HTTPS or `localhost`), a Firefox setup that only
 offers a hardware key, a passkey on a phone that will not move to the desktop. For them there is
 an optional name-and-password sign-in, off unless you ask for it:
@@ -503,8 +505,8 @@ That is a start-up setting like the others above, so it works on a prebuilt imag
 the prefix to the container — openGym does not serve itself at the site root as well, and a copy
 reached there would look for an API that is not on that path.
 
-Either way, keep `ORIGIN` and `RP_ID` pointing at the address in the browser's bar
-(`ORIGIN=https://example.com`, `RP_ID=example.com`). Passkeys key on the host, not the path, so a
+Either way, keep `ORIGIN` pointing at the address in the browser's bar
+(`ORIGIN=https://example.com`). Passkeys key on the host, not the path, so a
 subpath changes nothing about section 2 — but it does mean two instances under one hostname share
 a passkey scope and can see each other's credentials. Give each its own hostname if that matters.
 
@@ -684,117 +686,18 @@ docker compose up -d --build
 The app shell is versioned (`?v=N`) so clients pick up changes on next load. Your `./data` is
 untouched; the exercise media come with the new image.
 
-## Passkeys fail even though `RP_ID` looks right
+## `RP_ID` and passkeys
 
-The most common support question, and the values are usually *nearly* correct. Work through
-these in order — the first two account for most of it.
+Passkeys were removed: sign-in is e-mail and password, and Google when configured. `RP_ID` and
+`RP_NAME` are ignored, and the startup line no longer prints an `rpID`
+(`gym-api on :3000 (origin=https://gym.example.com)`). Passkeys people made under an earlier
+release no longer sign anyone in; they sign in with their password, or reset it with
+**Forgot your password?** (needs the `SMTP_*` settings) or a reset code from the admin.
 
-**1. Ask the server what it actually loaded.** It prints both values on startup:
-
-```
-docker compose logs api | grep 'gym-api on'
-# gym-api on :3000 (rpID=gym.example.com, origin=https://gym.example.com)
-```
-
-If that disagrees with your `.env`, the container is still running the old environment.
-`docker compose restart` does **not** re-read `.env` — use `docker compose up -d`.
-
-**2. Check the exact shape of each value.** They are not the same kind of string:
-
-| | Correct | Wrong |
-|---|---|---|
-| `RP_ID` | `gym.example.com` | `https://gym.example.com`, `gym.example.com:8080`, `gym.example.com/` |
-| `ORIGIN` | `https://gym.example.com` | `gym.example.com`, `https://gym.example.com/` |
-
-`RP_ID` is a bare hostname: no scheme, no port, no trailing slash. `ORIGIN` is the full origin
-*with* the scheme and *without* a trailing slash. Both must match your address bar exactly.
-
-**3. Behind a tunnel or reverse proxy, use the public hostname.** With Cloudflare Tunnel,
-Traefik, nginx or Caddy in front, the browser only ever sees the public name — so that is what
-both values must be. Not the container name, not the LAN IP, not the internal port:
-
-```env
-RP_ID=gym.example.com
-ORIGIN=https://gym.example.com
-```
-
-The tunnel's own route may point wherever it likes (`http://localhost:8080` is fine). It is the
-browser-facing name that has to appear here.
-
-**4. `www.` is a different host.** A passkey registered on `gym.example.com` will not work on
-`www.gym.example.com`. Pick one and redirect the other.
-
-**5. Changing the hostname invalidates existing passkeys.** They were bound to the old one, so
-everybody registers again — which is why it pays to settle the domain before others join.
-
-> On a LAN without certificates there is nothing to configure that makes passkeys work over
-> plain `http://192.168.x.x`: browsers only allow WebAuthn on HTTPS (or `localhost`). Use guest
-> mode, the standalone mobile app (`docs/MOBILE.md`), or put a certificate in front of it.
-
-## Which passkey providers work
-
-openGym asks for a passkey and nothing more specific: no particular kind of device, no platform
-authenticator, no attestation, and sign-in lets the browser offer any passkey it can find for
-your hostname. So whatever stores passkeys on your device works, and which one you get is
-decided by your operating system and browser, not by openGym. The common questions:
-
-**Can I keep my passkey in Bitwarden, 1Password, Proton Pass or another password manager on
-Android?** Yes, on Android 14 or later. Switch the app on as a passkey provider in the system
-settings (*Passwords, passkeys & accounts*, or *Passwords & accounts*; the name varies by
-manufacturer). The system then offers that app when openGym asks to create or use a passkey. If
-Chrome keeps offering only Google Password Manager, look under *Autofill services* in Chrome's
-own settings for the option to use another service. On Android 13 and earlier, passkeys can only
-be stored in Google Password Manager. (#101)
-
-**Firefox on Windows 10 does not offer a QR code to sign in with my phone.** Firefox on Windows
-hands passkeys to Windows' own dialog, and the Windows 10 dialog has no *use a phone* option;
-Windows 11 added it. On Windows 10, sign in with Chrome or Edge, which show their own QR code, or
-keep the passkey in a password manager that has a Firefox extension — or give that PC a passkey
-of its own (Windows Hello works in Firefox) with a code from your phone, below. (#103)
-
-**Can one profile have more than one passkey?** Yes. **Settings → Account → Passkeys** lists
-them — a name, when each was added and last used — and adds, renames or removes one. Adding one
-from there is for anything this browser can reach: another password manager, a security key, or
-your phone through the browser's own QR prompt. For a second device that can open openGym itself
-(a phone, a work laptop), use **Settings → Account → Add another device**: it shows a code of 12
-characters and a QR code of a link that carries it. Scan it with the other device, or type the
-code there under **Use a code from your other device** on the sign-in screen; the other device
-then creates a passkey of its own and is signed in by it. So a Windows Hello passkey on a PC and
-the phone's own passkey can sign in to the same profile, instead of the phone ending up with a
-second, empty one. (#95)
-
-Both ways ask you to confirm first — with a passkey the profile already has, or its password
-while `PASSWORD_LOGIN=1` — because each adds a lasting way in: a session on its own may be a
-copied cookie. Removing a passkey asks for the same, since a copied cookie could otherwise pick
-which of your passkeys is left. The code works
-once, for ten minutes, and is stored only as a hash; making a new one, signing out everywhere or
-changing the password voids it. Wrong codes count toward a per-address pause of code redemption,
-like wrong reset codes, and every passkey added or removed and every code made or used is in the
-activity log (`auth.passkey.*`, `auth.link.*`).
-
-The last way into a profile cannot be removed: its only passkey stays unless a password can sign
-in instead, which counts only while `PASSWORD_LOGIN=1`. Removing a passkey stops it signing in,
-but it does not end a session it already opened — sessions are not tied to one passkey. If the
-device is lost, remove its passkey *and* use **Sign out everywhere**.
-
-**Where does my passkey live?** Where you created it, and wherever that store syncs: Google
-Password Manager to Chrome on your other devices signed in to the same Google account, iCloud
-Keychain to your Apple devices, a password manager to every device it runs on. A passkey kept
-only on one phone (or on a hardware key) goes with that phone.
-
-**I lost my passkey.** If the profile has another passkey, sign in with that one and remove the
-lost one under **Settings → Account → Passkeys**, confirming with the passkey you signed in
-with (then **Sign out everywhere**). A browser that is still signed in can give a new device a
-passkey with **Add another device** only if the profile also has a password and
-`PASSWORD_LOGIN=1`: making the code asks for a passkey or the current password first,
-because a session on its own may be a stolen cookie. Otherwise there is no self-service recovery: with `PASSWORD_LOGIN=1` an admin can issue a reset code, and without
-it the only way back is a backup (**Settings → Data & backup → Export backup (JSON)**, from any device still
-signed in) imported into a new profile. When you ask your admin for help, the id under
-**Settings → Account → Account ID** tells them exactly which account is yours. Adding a second
-passkey early is what keeps one lost phone from being a lost profile.
-
-The phone app never uses a passkey at all: it pairs with a one-time code from a signed-in
-browser (see section 2).
+`ORIGIN` still matters: it is the full origin *with* the scheme and *without* a trailing slash
+(`https://gym.example.com`, not `gym.example.com` or `https://gym.example.com/`), and behind a
+tunnel or reverse proxy it is the public, browser-facing name. `docker compose restart` does
+**not** re-read `.env`: use `docker compose up -d`.
 
 ## Troubleshooting
 

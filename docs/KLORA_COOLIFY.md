@@ -40,9 +40,7 @@ In the resource's **Environment Variables**, add:
 
 | Name | Value |
 |---|---|
-| `RP_ID` | `klora.emeraldapps.com.au` |
 | `ORIGIN` | `https://klora.emeraldapps.com.au` |
-| `RP_NAME` | `Klora Fitness` |
 | `PASSWORD_LOGIN` | `1` |
 | `FIRST_USER_ADMIN` | `1` (the first account created becomes the admin: make yours right after the first deploy) |
 | `STAFF_ONLY_WEB` | `1`, already the default in `docker-compose.yml`: the website shows only a staff username and password sign-in, and clients use the phone app. Set `0` to turn it off |
@@ -52,7 +50,8 @@ In the resource's **Environment Variables**, add:
 | `STORAGE` | optional: `pocketbase` is already the default in `docker-compose.yml`. `json` keeps the records as files in `data/` instead (see "Going back to files") |
 
 `PASSWORD_LOGIN=1` matters: the phone app signs in with a name and password, and without it the
-server has no password sign-in at all.
+server has no password sign-in at all. `RP_ID` and `RP_NAME` from earlier releases are no longer
+used (passkeys were removed); leaving them set does no harm.
 
 `WEB_PORT` matters on a server that already runs other apps. The compose file publishes `web` on a
 host port (8080 unless told otherwise), and if anything else holds that port the deploy stops with
@@ -92,8 +91,7 @@ Press **Deploy**. The first build takes a few minutes (it builds the web app). W
 Your local `data/` folder holds the accounts you already made. To carry them over, stop the local
 stack, copy `data/` into the Coolify app's `data/` folder on the server (Coolify keeps relative
 bind mounts under `/data/coolify/applications/<id>/`; the resource's **Storages** tab shows the
-exact path), then restart the resource. Passkeys made on `localhost` will not work on the new
-domain, but passwords do.
+exact path), then restart the resource. Passwords carry over.
 
 Do this **before the first deploy that runs PocketBase**, or while `pb_data/` is still empty: the
 files are copied into PocketBase only once, into an empty database (see "The database" below).
@@ -110,8 +108,8 @@ clearance first). Clients can update their answers later from Settings → Healt
 
 ## 7. The database
 
-Klora keeps everything in PocketBase, in the `pb_data/` folder next to `data/`: profiles,
-passkeys, workouts, programs, videos, bookings, forms, the activity log, clients' progress
+Klora keeps everything in PocketBase, in the `pb_data/` folder next to `data/`: profiles and
+their passwords, workouts, programs, videos, bookings, forms, the activity log, clients' progress
 photos, custom exercise media, the AI coach's settings, and the instance's keys (the secret that
 signs every session, and the push notification keys).
 
@@ -123,6 +121,34 @@ the AI coach is on) stay files, because the programs the coach runs read them fr
 
 The keys being in the database means a copy of the database (or of one of its backups) is enough
 to sign in as anyone: guard `pb_data/` and its backups like a password.
+
+### Release notes: sign-in on PocketBase
+
+**Take a PocketBase backup first** (dashboard → **Settings → Backups → New backup**), then deploy.
+On its first start the release turns `users` into a PocketBase auth collection, copying every
+account across (checked before the old one is deleted), and deletes the passkey collections
+(`credentials`, `device_links`). The `api` log says `pocketbase: users is now an auth collection
+(N accounts moved)`. Everyone stays signed in: sessions, user IDs and the session secret are
+unchanged. **Going back to the previous release is not supported**: passkeys and the old `users`
+collection are gone, and the previous release cannot read the new one. To undo, restore the backup
+you took.
+
+### Accounts and passwords
+
+- `users` is PocketBase's **auth** collection: one record per account, and the record's id is the
+  account's ID in Klora. Only a superuser (the API, and you in the dashboard) can read or change
+  it; nobody signs in to PocketBase directly.
+- Passwords move over to PocketBase **as people sign in**. Until then an account's old hash waits
+  in the hidden `legacyPw` field; after its first sign-in on this release PocketBase holds the
+  password and `legacyPw` is empty. To see how far the move has got, look for accounts whose
+  `legacyPw` is still filled in. An account without an e-mail keeps its old hash until it has one
+  (the phone app asks for one before Home).
+- **Don't edit `users` by hand.** Every column is a copy of `raw`, which is what the API reads, so
+  a change there does nothing or is overwritten; making someone staff or disabling an account is
+  done from **Admin** in the app. Changing `email`, `password`, `legacyPw` or `secrets` in the
+  dashboard can lock the person out.
+- The dashboard's **Send password reset** is not used: Klora sends its own reset e-mail
+  ("Forgot your password?" on the sign-in screen), over the `SMTP_*` settings of the `api`.
 
 ### The first deploy with PocketBase
 
@@ -165,9 +191,10 @@ in the dashboard, or with `pocketbase` stopped, unzip a backup into an empty `pb
 ### Viewing the database
 
 PocketBase has a dashboard at `/_/`; sign in with `PB_ADMIN_EMAIL` and `PB_ADMIN_PASSWORD`. Each
-kind of record is a collection (users, credentials, workout_state, bookings, …), one row per
-record. The whole record is in the row's `data` field, which is what the API reads; the other
-columns are copies to make the table readable.
+kind of record is a collection (users, workout_state, bookings, …), one row per record. The
+whole record is in the row's `raw` field (and, for browsing, `data`), which is what the API reads;
+the other columns are copies to make the table readable. For `users`, see "Accounts and passwords"
+above.
 
 > **Look, don't edit, while the API runs.** The API reads the whole database once, when it starts,
 > and keeps it in memory. A change made in the dashboard while `api` is running is not seen by it,

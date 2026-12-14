@@ -1,6 +1,6 @@
 # Sign-in on PocketBase (sub-project #1 of 4)
 
-Date: 2026-12-14. Status: approved in conversation; written for the implementation plan.
+Date: 2026-12-14. Status: implemented on branch klora/pocketbase-auth (2026-12-14), including the end-to-end run against the real PocketBase binary (section 7).
 
 The four sub-projects that make Klora's database PocketBase-native:
 

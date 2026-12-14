@@ -67,7 +67,7 @@ Almost always one of two things:
    `localhost`). Use guest mode, turn on password sign-in, or put it behind HTTPS.
 2. `RP_ID` and `ORIGIN` in `.env` don't match the address in your browser exactly.
 
-[SELF_HOSTING.md](SELF_HOSTING.md#2-understand-the-passkey-requirement-important) explains both, and
+[SELF_HOSTING.md](SELF_HOSTING.md#2-sign-in-and-https) explains both, and
 its troubleshooting section covers the rarer cases.
 
 ### Can I use a password instead of a passkey?
