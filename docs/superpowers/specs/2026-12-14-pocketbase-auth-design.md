@@ -239,3 +239,13 @@ exports a file snapshot as before.
   3. check that the password moved, `legacyPw` emptied, and a second sign-in goes through
      PocketBase;
   4. restart, then sign in again.
+
+## Appendix: PocketBase facts (checked on v0.40.6, 2026-12-14)
+
+- Custom auth `id` field: worked as sent (200). PocketBase returned the `id` field as `{"autogeneratePattern":"[a-z0-9]{15}","help":"","hidden":false,"id":"text3208210256","max":32,"min":15,"name":"id","pattern":"^[A-Za-z0-9_-]+$","presentable":false,"primaryKey":true,"required":true,"system":true,"type":"text"}` and the `email` field as `{"exceptDomains":[],"help":"","hidden":false,"id":"email3885137012","name":"email","onlyDomains":[],"presentable":false,"required":false,"system":true,"type":"email"}`. A record created with the id `Ab-_cdEFgh123456` kept that id.
+- Empty e-mail on an auth record: accepted, also twice (200, 200).
+- `auth-with-password` with `authRule: null` (the value the created collection kept): guest 403, superuser 200 -> AUTH_AS_GUEST = false. A wrong password as guest gives 400. With `authRule: ""` the guest call returns 200, so `""` is the fall-back if guest sign-in is ever wanted (then add the rate limit rule).
+- Superuser PATCH of `password` without `oldPassword`: 200, and the new password signs in (200).
+- Duplicate e-mail: 400 (`validation_not_unique`). Collection rename by PATCH `{name}`: 200. Hidden fields returned to a superuser: yes.
+
+Decision for Task 3: `AUTH_AS_GUEST = false`, `EMAIL_OPTIONAL = true`, `authRule: null`.
