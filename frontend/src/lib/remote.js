@@ -2,9 +2,9 @@
 // mobile flavor has no backend at all by default). This is the alternative — pairing the app to
 // an already self-hosted openGym server instead of keeping data device-local.
 //
-// Passkeys can't be used from inside the app's own WebView (its origin never matches the
-// server's RP_ID), so auth here is a short one-time code redeemed from an already signed-in
-// browser tab (Settings → "Pair the mobile app") for a bearer token — see api/server.js's
+// The app does not sign in by itself from its own WebView, so auth here is a short one-time
+// code redeemed from an already signed-in browser tab (Settings → "Pair the mobile app") for a
+// bearer token — see api/server.js's
 // /api/pair/create + /api/pair/redeem.
 import { pairRedeem, setRemoteAuth } from './api.js'
 import { loadRemoteFile, saveRemoteFile } from './mobile.js'

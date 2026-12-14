@@ -38,7 +38,7 @@ vi.mock('../store/useUI.js', () => {
 })
 vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }))
 vi.mock('../lib/api.js', () => ({
-  api: vi.fn(() => Promise.resolve({})), webauthnOK: () => false, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false,
+  api: vi.fn(() => Promise.resolve({})), IS_ANDROID: false,
 }))
 vi.mock('../lib/push.js', () => ({
   pushSupported: () => true, syncPushSubscription: () => Promise.resolve(true),

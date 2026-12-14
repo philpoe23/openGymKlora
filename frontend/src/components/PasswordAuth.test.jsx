@@ -7,12 +7,12 @@ import { normalizeEmail } from '../../../api/password.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-/* Password sign-in on screen (#118): the sign-in sheet and its reset-code half, creating a profile
-   with a password, and the Settings row that sets, changes or removes one — removing behind the
-   same proof step adding a passkey uses. The API is a stand-in; what each form sends, and what it
-   says back in the UI language, is the point. */
+/* Password sign-in on screen (#118): the sign-in sheet and its reset-link half, creating a profile
+   with a password and an e-mail, and the Settings rows that change the password and the sign-in
+   e-mail behind the owner's proof. The API is a stand-in; what each form sends, and what it says
+   back in the UI language, is the point. */
 const mocks = vi.hoisted(() => {
-  const state = { webauthn: true, hasData: false, sheets: [], answers: {}, calls: [] }
+  const state = { hasData: false, sheets: [], answers: {}, calls: [] }
   state.toast = vi.fn()
   state.setUser = vi.fn()
   state.adoptProfile = vi.fn(async () => ({}))
@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => {
   state.passwordResetRedeem = vi.fn()
   state.passwordForgot = vi.fn(async () => ({ ok: true }))
   state.config = { password_login: true, password_mail: true }
-  state.passkeyAssertion = vi.fn(async () => ({ cid: 'c1', credential: { id: 'k1' } }))
   state.api = vi.fn(async (path, init) => {
     state.calls.push({ path, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null })
     const a = state.answers[(init?.method || 'GET') + ' ' + path]
@@ -49,8 +48,6 @@ vi.mock('../store/useUI.js', () => {
 })
 vi.mock('../lib/api.js', () => ({
   api: (...a) => mocks.api(...a),
-  webauthnOK: () => mocks.webauthn,
-  passkeyAssertion: (...a) => mocks.passkeyAssertion(...a),
   passwordLogin: (...a) => mocks.passwordLogin(...a),
   passwordRegister: (...a) => mocks.passwordRegister(...a),
   passwordResetRedeem: (...a) => mocks.passwordResetRedeem(...a),
@@ -83,14 +80,13 @@ const alertText = host => host.querySelector('[role="alert"]')?.textContent || n
 const click = async (host, text) => { act(() => button(host, text).click()); await settle() }
 
 beforeEach(() => {
-  mocks.webauthn = true
   mocks.config = { password_login: true, password_mail: true }
   mocks.hasData = false
   mocks.sheets.length = 0
   mocks.answers = {}
   mocks.calls.length = 0
   for (const f of [mocks.toast, mocks.setUser, mocks.adoptProfile, mocks.pushState, mocks.pullState, mocks.passwordLogin,
-    mocks.passwordRegister, mocks.passwordResetRedeem, mocks.passkeyAssertion]) f.mockClear()
+    mocks.passwordRegister, mocks.passwordResetRedeem]) f.mockClear()
 })
 afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
 
@@ -102,6 +98,9 @@ describe('passwordError', () => {
     expect(passwordError(fail(400, { code: 'too-common' }))).toMatch(/too easy to guess/)
     expect(passwordError(fail(400, { code: 'too-short' }))).toBe('Use at least 8 characters.')
     expect(passwordError(fail(409, { code: 'last-way-in' }))).toMatch(/only way into your profile/)
+    // An account with no password has nothing to prove with; the reset gives it one.
+    expect(passwordError(fail(403, { code: 'password-required' }))).toBe('Set a password first: use “Forgot your password?” on the sign-in page.')
+    expect(passwordError(fail(400, { code: 'email-required' }))).toBe('An e-mail address is needed to sign in.')
     expect(passwordError(fail(429, { code: 'locked', retryAfter: 120 }))).toBe('Too many attempts. Try again in 2 minutes.')
     expect(passwordError(fail(429, { code: 'locked', retryAfter: 30 }))).toBe('Too many attempts. Try again in 30 seconds.')
     // No code: what the server said, as it said it.
@@ -110,7 +109,7 @@ describe('passwordError', () => {
 })
 
 describe('PasswordSignInSheet', () => {
-  it('signs in with the name and password, then carries on like a passkey sign-in', async () => {
+  it('signs in with the name and password, then merges what this device kept', async () => {
     mocks.passwordLogin.mockResolvedValue({ id: 'u1', name: 'Ana' })
     const close = vi.fn()
     const host = mount(<PasswordSignInSheet close={close} />)
@@ -199,17 +198,6 @@ describe('PasswordSignInSheet', () => {
     expect(mocks.setUser).toHaveBeenCalled()
     expect(done).toHaveBeenCalled()
   })
-
-  it('offers the passkey only when the caller hands one over and this browser can make one', () => {
-    const onPasskey = vi.fn()
-    const host = mount(<PasswordSignInSheet close={() => {}} onPasskey={onPasskey} />)
-    act(() => button(host, 'Sign in with passkey').click())
-    expect(onPasskey).toHaveBeenCalled()
-    mocks.webauthn = false
-    expect(button(mount(<PasswordSignInSheet close={() => {}} onPasskey={onPasskey} />), 'Sign in with passkey')).toBeUndefined()
-    mocks.webauthn = true
-    expect(button(mount(<PasswordSignInSheet close={() => {}} />), 'Sign in with passkey')).toBeUndefined()
-  })
 })
 
 describe('PasswordRegisterForm', () => {
@@ -222,6 +210,7 @@ describe('PasswordRegisterForm', () => {
     mocks.passwordRegister.mockResolvedValue({ id: 'u9', name: 'Cleo' })
     const host = mount(<Harness inviteOnly />)
     type(byPlaceholder(host, 'Your name'), 'Cleo')
+    type(byPlaceholder(host, 'E-mail address'), 'cleo@example.com')
     type(byPlaceholder(host, 'Password'), 'correct horse battery')
     type(byPlaceholder(host, 'Repeat the password'), 'correct horse battery')
     await submit(host)
@@ -233,20 +222,23 @@ describe('PasswordRegisterForm', () => {
     expect(mocks.passwordRegister).not.toHaveBeenCalled()
     type(byPlaceholder(host, 'Repeat the password'), 'correct horse battery')
     await submit(host)
-    expect(mocks.passwordRegister).toHaveBeenCalledWith('Cleo', 'correct horse battery', 'ABC123', '')
+    expect(mocks.passwordRegister).toHaveBeenCalledWith('Cleo', 'correct horse battery', 'ABC123', 'cleo@example.com')
     expect(mocks.setUser).toHaveBeenCalledWith({ id: 'u9', name: 'Cleo' })
     expect(mocks.pullState).toHaveBeenCalled()
     expect(mocks.toast).toHaveBeenCalledWith('Welcome, Cleo')
   })
 
-  it('takes an optional e-mail, checks its shape here, and says when another profile has it', async () => {
+  it('needs an e-mail, checks its shape here, and says when another profile has it', async () => {
     mocks.passwordRegister.mockResolvedValue({ id: 'u9', name: 'Cleo' })
     const host = mount(<Harness />)
-    const mail = byPlaceholder(host, 'E-mail (optional)')
+    const mail = byPlaceholder(host, 'E-mail address')
     expect(mail.type).toBe('email')
     expect(mail.getAttribute('autocomplete')).toBe('email')
-    expect(host.textContent).toContain('Lets you sign in with it instead of your name. Nothing is ever sent to it.')
     type(byPlaceholder(host, 'Your name'), 'Cleo')
+    type(byPlaceholder(host, 'Password'), 'correct horse battery')
+    type(byPlaceholder(host, 'Repeat the password'), 'correct horse battery')
+    await submit(host)
+    expect(alertText(host)).toBe('That is not an e-mail address.')
     type(mail, 'cleo at example')
     type(byPlaceholder(host, 'Password'), 'correct horse battery')
     type(byPlaceholder(host, 'Repeat the password'), 'correct horse battery')
@@ -266,6 +258,7 @@ describe('PasswordRegisterForm', () => {
     mocks.passwordRegister.mockRejectedValue(fail(409, { code: 'name-taken' }))
     const host = mount(<Harness />)
     type(byPlaceholder(host, 'Your name'), 'Ana')
+    type(byPlaceholder(host, 'E-mail address'), 'ana@example.com')
     type(byPlaceholder(host, 'Password'), 'correct horse battery')
     type(byPlaceholder(host, 'Repeat the password'), 'correct horse battery')
     await submit(host)
@@ -277,29 +270,32 @@ describe('Settings → Password', () => {
   const rowTitle = host => host.querySelector('.lrow-t')?.textContent
   const rowSub = host => host.querySelector('.lrow-s')?.textContent
 
-  it('shows whether a password is set, and nothing when a first one could not be confirmed here', async () => {
-    mocks.answers['GET /api/account/password'] = { set: true, setAt: null, passkeys: 1, name: 'Ana', nameTaken: false }
+  it('shows whether a password is set; without one it says how to get one, and opens nothing', async () => {
+    mocks.answers['GET /api/account/password'] = { set: true, setAt: null, name: 'Ana', nameTaken: false }
     const host = mount(<PasswordRow />)
     await settle()
     expect(rowTitle(host)).toBe('Password')
     expect(rowSub(host)).toBe('Set · sign in as “Ana”')
 
-    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, passkeys: 1, name: 'Ana', nameTaken: false }
-    mocks.webauthn = false
+    // Nothing here can prove a first password (the server takes only the current one), so the
+    // reset link is the way.
+    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, name: 'Ana', nameTaken: false }
     const none = mount(<PasswordRow />)
     await settle()
-    expect(none.textContent).toBe('')
+    expect(rowSub(none)).toBe('Set a password first: use “Forgot your password?” on the sign-in page.')
+    act(() => none.querySelector('.lrow').click())
+    expect(mocks.sheets).toHaveLength(0)
   })
 
   it('the sign-in e-mail sits right under the password, with the address when there is one', async () => {
     const titles = host => [...host.querySelectorAll('.lrow-t')].map(e => e.textContent)
     const subs = host => [...host.querySelectorAll('.lrow-s')].map(e => e.textContent)
-    mocks.answers['GET /api/account/password'] = { set: true, setAt: null, passkeys: 1, name: 'Ana', nameTaken: false, email: 'ana@example.com' }
+    mocks.answers['GET /api/account/password'] = { set: true, setAt: null, name: 'Ana', nameTaken: false, email: 'ana@example.com' }
     const host = mount(<PasswordRow />)
     await settle()
     expect(titles(host)).toEqual(['Password', 'Sign-in e-mail'])
     expect(subs(host)[1]).toBe('Sign in with “ana@example.com” instead of your name')
-    mocks.answers['GET /api/account/password'] = { set: true, setAt: null, passkeys: 0, name: 'Ana', nameTaken: false, email: null }
+    mocks.answers['GET /api/account/password'] = { set: true, setAt: null, name: 'Ana', nameTaken: false, email: null }
     const unset = mount(<PasswordRow />)
     await settle()
     expect(subs(unset)[1]).toBe('Not set. Lets you sign in with an e-mail instead of your name.')
@@ -309,167 +305,49 @@ describe('Settings → Password', () => {
   })
 
   // The server signs in by an address only for a profile with a password (emailHolder in
-  // api/server.js), so a passkey-only profile, or one whose name is blocked, is not offered one;
+  // api/server.js), so a profile without one, or one whose name is blocked, is not offered one;
   // an address saved while a password existed stays reachable, and says it is asleep.
   it('the sign-in e-mail row needs a password, and a saved address without one says it does not sign in', async () => {
     const titles = host => [...host.querySelectorAll('.lrow-t')].map(e => e.textContent)
     const subs = host => [...host.querySelectorAll('.lrow-s')].map(e => e.textContent)
-    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, passkeys: 1, name: 'Ana', nameTaken: false, email: null }
-    const passkeyOnly = mount(<PasswordRow />)
+    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, name: 'Ana', nameTaken: false, email: null }
+    const noPassword = mount(<PasswordRow />)
     await settle()
-    expect(titles(passkeyOnly)).toEqual(['Password'])
-    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, passkeys: 1, name: 'Ana', nameTaken: true, email: null }
+    expect(titles(noPassword)).toEqual(['Password'])
+    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, name: 'Ana', nameTaken: true, email: null }
     const blocked = mount(<PasswordRow />)
     await settle()
     expect(titles(blocked)).toEqual(['Password'])
-    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, passkeys: 1, name: 'Ana', nameTaken: false, email: 'ana@example.com' }
+    mocks.answers['GET /api/account/password'] = { set: false, setAt: null, name: 'Ana', nameTaken: false, email: 'ana@example.com' }
     const kept = mount(<PasswordRow />)
     await settle()
     expect(titles(kept)).toEqual(['Password', 'Sign-in e-mail'])
     expect(subs(kept)[1]).toBe('“ana@example.com” is saved, but signs in only once this profile has a password.')
   })
 
-  it('a first password is confirmed with the passkey and sent with its assertion', async () => {
-    const done = vi.fn(), close = vi.fn()
-    const host = mount(<PasswordSheet status={{ set: false, passkeys: 1, name: 'Ana' }} close={close} done={done} />)
-    expect(byPlaceholder(host, 'Current password')).toBeNull()
-    type(byPlaceholder(host, 'New password'), 'correct horse battery')
-    type(byPlaceholder(host, 'Repeat the password'), 'correct horse battery')
-    await submit(host)
-    expect(mocks.passkeyAssertion).toHaveBeenCalled()
-    expect(mocks.calls.at(-1)).toEqual({ path: '/api/account/password', method: 'POST', body: { next: 'correct horse battery', cid: 'c1', credential: { id: 'k1' } } })
-    expect(close).toHaveBeenCalled()
-    expect(done).toHaveBeenCalled()
-    expect(mocks.toast).toHaveBeenCalledWith('Password saved. You’re now signed out everywhere else.')
-  })
-
   it('a change sends the current password; a wrong one is said on the sheet', async () => {
     mocks.answers['POST /api/account/password'] = fail(403, { code: 'current-wrong' })
     const close = vi.fn()
-    const host = mount(<PasswordSheet status={{ set: true, passkeys: 0, name: 'Ana' }} close={close} done={() => {}} />)
+    const host = mount(<PasswordSheet status={{ set: true, name: 'Ana' }} close={close} done={() => {}} />)
     type(byPlaceholder(host, 'Current password'), 'old passphrase here')
     type(byPlaceholder(host, 'New password'), 'a brand new passphrase')
     type(byPlaceholder(host, 'Repeat the password'), 'a brand new passphrase')
     await submit(host)
     expect(mocks.calls.at(-1).body).toEqual({ next: 'a brand new passphrase', current: 'old passphrase here' })
-    expect(mocks.passkeyAssertion).not.toHaveBeenCalled()
     expect(alertText(host)).toBe('Your current password is not right.')
     expect(close).not.toHaveBeenCalled()
-    // No passkey on this profile: the password is its only way in, so there is no "Remove" —
-    // and no "confirm with your passkey" either.
-    expect(button(host, 'Remove password')).toBeUndefined()
-    expect(button(host, 'Forgot it? Confirm with your passkey instead')).toBeUndefined()
-  })
-
-})
-
-/* Removing the password asks for the proof setting one does (proveOwner in api/server.js): the
-   password itself or a passkey of this profile, on the sheet that says what removing means. */
-describe('Settings → Password → Remove', () => {
-  const named = name => Object.assign(new Error(name), { name })
-  const deletes = () => mocks.calls.filter(c => c.method === 'DELETE')
-  function openRemove(status = { set: true, passkeys: 2, name: 'Ana' }) {
-    const done = vi.fn(), close = vi.fn()
-    const host = mount(<PasswordSheet status={status} close={close} done={done} />)
-    act(() => button(host, 'Remove password').click())
-    const removeClose = vi.fn()
-    const sheet = mount(mocks.sheets.at(-1).render(removeClose))
-    return { sheet, close: removeClose, sheetClose: close, done }
-  }
-
-  it('asks for proof before anything is sent, then removes with the password as proof', async () => {
-    mocks.answers['DELETE /api/account/password'] = { ok: true }
-    const { sheet, close, sheetClose, done } = openRemove()
-    expect(sheet.querySelector('h3').textContent).toBe('Remove your password?')
-    expect(sheet.textContent).toContain('Only your passkeys sign in to this profile afterwards.')
-    expect(sheet.textContent).toContain('First confirm that it is you.')
-    expect(deletes()).toEqual([])
-    await submit(sheet)
-    expect(alertText(sheet)).toBe('Enter your password.')
-    expect(deletes()).toEqual([])
-    type(byPlaceholder(sheet, 'Current password'), 'correct horse battery')
-    await click(sheet, 'Remove')
-    expect(deletes()).toEqual([{ path: '/api/account/password', method: 'DELETE', body: { current: 'correct horse battery' } }])
-    expect(close).toHaveBeenCalled()
-    expect(sheetClose).toHaveBeenCalled()
-    expect(done).toHaveBeenCalled()
-    expect(mocks.toast).toHaveBeenCalledWith('Password removed')
-  })
-
-  it('or with a passkey of the profile, whose assertion goes with the removal', async () => {
-    mocks.answers['DELETE /api/account/password'] = { ok: true }
-    const { sheet, close } = openRemove()
-    expect(button(sheet, 'Confirm with a passkey').className).toMatch(/\bdanger\b/)
-    await click(sheet, 'Confirm with a passkey')
-    expect(mocks.passkeyAssertion).toHaveBeenCalledTimes(1)
-    expect(deletes()).toEqual([{ path: '/api/account/password', method: 'DELETE', body: { cid: 'c1', credential: { id: 'k1' } } }])
-    expect(close).toHaveBeenCalled()
-  })
-
-  it('a wrong password, a passkey the server refuses, or a removal that became the last way in stay on the sheet', async () => {
-    const { sheet, close, done } = openRemove()
-    mocks.answers['DELETE /api/account/password'] = fail(403, { code: 'current-wrong' })
-    type(byPlaceholder(sheet, 'Current password'), 'not it')
-    await submit(sheet)
-    expect(alertText(sheet)).toBe('Your current password is not right.')
-    mocks.answers['DELETE /api/account/password'] = fail(403, { code: 'passkey' })
-    await click(sheet, 'Confirm with a passkey')
-    expect(alertText(sheet)).toBe('Your passkey could not be confirmed.')
-    mocks.answers['DELETE /api/account/password'] = fail(409, { code: 'last-way-in' })
-    await click(sheet, 'Confirm with a passkey')
-    expect(alertText(sheet)).toBe('This password is the only way into your profile, so it cannot be removed.')
-    mocks.answers['DELETE /api/account/password'] = fail(429, { code: 'locked', retryAfter: 60 })
-    await submit(sheet)
-    expect(alertText(sheet)).toMatch(/^Too many attempts. Try again /)
-    expect(close).not.toHaveBeenCalled()
-    expect(done).not.toHaveBeenCalled()
-    expect(mocks.toast).not.toHaveBeenCalled()
-  })
-
-  it('a dismissed passkey prompt removes nothing and is no error; Cancel just closes', async () => {
-    const { sheet, close } = openRemove()
-    mocks.passkeyAssertion.mockRejectedValueOnce(named('NotAllowedError'))
-    await click(sheet, 'Confirm with a passkey')
-    expect(deletes()).toEqual([])
-    expect(alertText(sheet)).toBeNull()
-    await click(sheet, 'Cancel')
-    expect(close).toHaveBeenCalled()
-    expect(deletes()).toEqual([])
-  })
-
-  it('a passkey prompt still open when the sheet goes removes nothing when it answers', async () => {
-    let answer, signal
-    mocks.passkeyAssertion.mockImplementationOnce(opts => new Promise(resolve => { signal = opts?.signal; answer = resolve }))
-    const { sheet } = openRemove()
-    await click(sheet, 'Confirm with a passkey')
-    act(() => { const m = mounted.pop(); m.root.unmount(); m.host.remove() })
-    expect(signal.aborted).toBe(true)
-    await act(async () => { answer({ cid: 'c1', credential: { id: 'k1' } }) })
-    await settle()
-    expect(deletes()).toEqual([])
-    expect(mocks.toast).not.toHaveBeenCalled()
-  })
-
-  it('without passkey support in this browser the password is the proof', async () => {
-    mocks.webauthn = false
-    const { sheet } = openRemove()
-    expect(button(sheet, 'Confirm with a passkey')).toBeUndefined()
-    expect(button(sheet, 'Remove').className).toMatch(/\bdanger\b/)
-    expect(byPlaceholder(sheet, 'Current password')).not.toBeNull()
-  })
-
-  it('only offered while a passkey remains', () => {
-    const host = mount(<PasswordSheet status={{ set: true, passkeys: 0, name: 'Ana' }} close={() => {}} done={() => {}} />)
+    // Removing is not offered on the web: the server allows it only for a Google-linked profile,
+    // and the status does not say whether this is one.
     expect(button(host, 'Remove password')).toBeUndefined()
   })
 })
 
 /* Settings → Sign-in e-mail: the address first, checked here, then the owner's proof (proveOwner in
-   api/server.js) — the password or a passkey of this profile — which carries the save. Removing
-   takes the same proof. Nothing is sent before the proof. */
+   api/server.js), the password, which carries the save. Nothing is sent before the proof. An
+   address can be changed but never removed. */
 describe('Settings → Sign-in e-mail', () => {
   const posts = () => mocks.calls.filter(c => c.path === '/api/account/email')
-  function open(status = { set: true, passkeys: 1, name: 'Ana', email: null }) {
+  function open(status = { set: true, name: 'Ana', email: null }) {
     const close = vi.fn(), done = vi.fn()
     return { host: mount(<EmailSheet status={status} close={close} done={done} />), close, done }
   }
@@ -499,24 +377,32 @@ describe('Settings → Sign-in e-mail', () => {
     expect(mocks.toast).toHaveBeenCalledWith('E-mail saved')
   })
 
-  it('or with a passkey; an address another profile uses is said on the proof step', async () => {
+  it('an address another profile uses is said on the proof step', async () => {
     mocks.answers['POST /api/account/email'] = fail(409, { code: 'email-taken' })
-    const { host, close } = open({ set: false, passkeys: 1, name: 'Ana', email: null })
+    const { host, close } = open()
     type(byPlaceholder(host, 'E-mail address'), 'ana@example.com')
     await submit(host)
-    // No password on this profile: the passkey is the only proof offered.
-    expect(byPlaceholder(host, 'Current password')).toBeNull()
-    await click(host, 'Confirm with a passkey')
-    expect(mocks.passkeyAssertion).toHaveBeenCalledTimes(1)
-    expect(posts()).toEqual([{ path: '/api/account/email', method: 'POST', body: { email: 'ana@example.com', cid: 'c1', credential: { id: 'k1' } } }])
+    type(byPlaceholder(host, 'Current password'), 'correct horse battery')
+    await click(host, 'Save')
+    expect(posts()).toEqual([{ path: '/api/account/email', method: 'POST', body: { email: 'ana@example.com', current: 'correct horse battery' } }])
     expect(alertText(host)).toBe('Another profile already uses this e-mail address.')
     expect(close).not.toHaveBeenCalled()
     await click(host, 'Back')
     expect(byPlaceholder(host, 'E-mail address').value).toBe('ana@example.com')
   })
 
+  it('a profile with no password is told how to get one at the proof step, and nothing is sent', async () => {
+    const { host } = open({ set: false, name: 'Ana', email: 'ana@example.com' })
+    type(byPlaceholder(host, 'E-mail address'), 'new@example.com')
+    await submit(host)
+    expect(byPlaceholder(host, 'Current password')).toBeNull()
+    expect(host.textContent).toContain('Set a password first: use “Forgot your password?” on the sign-in page.')
+    expect(button(host, 'Save')).toBeUndefined()
+    expect(posts()).toEqual([])
+  })
+
   it('changing to the address it already has is caught here', async () => {
-    const { host } = open({ set: true, passkeys: 1, name: 'Ana', email: 'ana@example.com' })
+    const { host } = open({ set: true, name: 'Ana', email: 'ana@example.com' })
     expect(host.querySelector('h3').textContent).toBe('Change sign-in e-mail')
     expect(byPlaceholder(host, 'E-mail address').value).toBe('ana@example.com')
     type(byPlaceholder(host, 'E-mail address'), 'ANA@example.com')
@@ -525,7 +411,7 @@ describe('Settings → Sign-in e-mail', () => {
   })
 
   it('the address it already has is recognised the way the server folds it (NFKC), not only by case', async () => {
-    const { host } = open({ set: true, passkeys: 1, name: 'Ana', email: 'ana@example.com' })
+    const { host } = open({ set: true, name: 'Ana', email: 'ana@example.com' })
     type(byPlaceholder(host, 'E-mail address'), '\uFF21na@example.com')   // a full-width "A"
     await submit(host)
     expect(alertText(host)).toBe('That is already your sign-in e-mail.')
@@ -540,26 +426,8 @@ describe('Settings → Sign-in e-mail', () => {
     for (const c of cases) expect(looksLikeEmail(c), JSON.stringify(c)).toBe(normalizeEmail(c) !== null)
   })
 
-  it('removing asks for the same proof, then removes', async () => {
-    mocks.answers['DELETE /api/account/email'] = { ok: true, email: null }
-    const { host, close, done } = open({ set: true, passkeys: 1, name: 'Ana', email: 'ana@example.com' })
-    act(() => button(host, 'Remove e-mail').click())
-    const removeClose = vi.fn()
-    const sheet = mount(mocks.sheets.at(-1).render(removeClose))
-    expect(sheet.querySelector('h3').textContent).toBe('Remove your sign-in e-mail?')
-    expect(sheet.textContent).toContain('Afterwards you sign in with your profile name only.')
-    expect(posts()).toEqual([])
-    type(byPlaceholder(sheet, 'Current password'), 'correct horse battery')
-    await click(sheet, 'Remove')
-    expect(posts()).toEqual([{ path: '/api/account/email', method: 'DELETE', body: { current: 'correct horse battery' } }])
-    expect(removeClose).toHaveBeenCalled()
-    expect(close).toHaveBeenCalled()
-    expect(done).toHaveBeenCalled()
-    expect(mocks.toast).toHaveBeenCalledWith('E-mail removed')
-  })
-
-  it('no remove button while there is no address', () => {
-    const { host } = open()
-    expect(button(host, 'Remove e-mail')).toBeUndefined()
+  it('has no remove button: an address can be changed, never removed', () => {
+    expect(button(open().host, 'Remove e-mail')).toBeUndefined()
+    expect(button(open({ set: true, name: 'Ana', email: 'ana@example.com' }).host, 'Remove e-mail')).toBeUndefined()
   })
 })

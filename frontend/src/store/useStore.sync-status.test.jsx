@@ -314,7 +314,7 @@ describe('a sign-out the server did not answer', () => {
 
   // The session cookie is HttpOnly: only the server's answer to /api/logout takes it out of the
   // browser. A sign-out that could not reach the server left it there, still valid, and the next
-  // boot's /api/me signed the browser back in with no passkey — on a shared computer, into the
+  // boot's /api/me signed the browser back in with no password — on a shared computer, into the
   // account the last person signed out of.
   it('a sign-out the server never heard is finished on the next boot, and until then nothing signs the browser back in', async () => {
     await inStep()
@@ -358,7 +358,7 @@ describe('a sign-out the server did not answer', () => {
     api.mockRejectedValue(netError())
     await useStore.getState().signOut()
     expect(localStorage.getItem('gym_logout_owed')).toBe('1')
-    useStore.getState().setUser(USER)   // a passkey or password sign-in
+    useStore.getState().setUser(USER)   // a password sign-in
     expect(localStorage.getItem('gym_logout_owed')).toBeNull()
   })
 })

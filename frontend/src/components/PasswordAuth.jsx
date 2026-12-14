@@ -1,18 +1,15 @@
-// Name-and-password sign-in next to passkeys (#118), on an instance that offers it
-// (GET /api/config → `password_login`). Everything a password needs on screen lives here:
-// signing in, redeeming the one-time code an admin hands out, creating a profile with a
-// password, and the Settings row that sets, changes or removes one — and the "confirm it is you"
-// step (ProveOwner) that Settings asks for before a way in is added or removed, where the
-// password is one of the two answers — and the optional sign-in e-mail a profile may type there
-// instead of its name (EmailRow). Passkeys stay the default wherever this appears; the rules
-// themselves are the server's (api/password.js and the password block in api/server.js), this
-// only words them.
+// Name-and-password sign-in (#118), on an instance that offers it (GET /api/config →
+// `password_login`). Everything a password needs on screen lives here: signing in, redeeming the
+// reset link, creating a profile with a password, and the Settings row that changes one — and the
+// "confirm it is you" step (ProveOwner) that Settings asks for before a way in is changed — and the
+// sign-in e-mail (EmailRow). The rules themselves are the server's (api/password.js and the
+// password block in api/server.js), this only words them.
 import { useEffect, useRef, useState } from 'react'
 import { useStore, hasData } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { dateLocale } from '../lib/i18n-core.js'
-import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, passwordResetRedeem, passwordForgot } from '../lib/api.js'
+import { api, passwordLogin, passwordRegister, passwordResetRedeem, passwordForgot } from '../lib/api.js'
 import { askAddDeviceData } from '../sheets.jsx'
 import { Row, Button } from './ui.jsx'
 
@@ -58,7 +55,8 @@ export function passwordError(e) {
     case 'email-taken': return t('Another profile already uses this e-mail address.')
     case 'invite': return t('That invite code is not valid.')
     case 'current-required': case 'current-wrong': return t('Your current password is not right.')
-    case 'passkey': case 'passkey-required': return t('Your passkey could not be confirmed.')
+    case 'password-required': return t('Set a password first: use “Forgot your password?” on the sign-in page.')
+    case 'email-required': return t('An e-mail address is needed to sign in.')
     case 'last-way-in': return t('This password is the only way into your profile, so it cannot be removed.')
     case 'reset-invalid': return t('That reset code is wrong or has expired. Ask your admin for a new one.')
     case 'disabled': return t('This account has been disabled.')
@@ -67,11 +65,7 @@ export function passwordError(e) {
   }
   return e?.message || t('Sign-in failed')
 }
-// A passkey prompt the person closed is their answer, not an error worth a line in red.
-const dismissed = e => e?.name === 'NotAllowedError' || e?.name === 'AbortError'
-
-// Signed in: the same steps as a passkey sign-in (Login.jsx) — and the same account coming back
-// merges what this device kept for it (adoptProfile).
+// Signed in: the same account coming back merges what this device kept for it (adoptProfile).
 async function signedIn(u, close) {
   const st = useStore.getState()
   st.setUser(u, { adopt: true })
@@ -85,9 +79,8 @@ const codeStyle = { letterSpacing: '.14em', fontWeight: 600, textAlign: 'center'
 
 /* Sign in with name (or the profile's sign-in e-mail) and password. "Forgot your password?" asks
    for the e-mail address and the server mails a one-hour link (POST /api/login/password-forgot),
-   which opens ResetPasswordForm below. `onPasskey`, when given, offers the passkey instead. The
-   inputs carry the autocomplete names password managers look for, inside a real form. */
-export function PasswordSignInSheet({ close, onPasskey, staff = false }) {
+   which opens ResetPasswordForm below. The inputs carry the autocomplete names password managers look for, inside a real form. */
+export function PasswordSignInSheet({ close, staff = false }) {
   const mailOn = !!useStore(s => s.config)?.password_mail
   const [mode, setMode] = useState('signin')   // 'signin' | 'forgot' | 'sent'
   const [name, setName] = useState('')
@@ -153,10 +146,6 @@ export function PasswordSignInSheet({ close, onPasskey, staff = false }) {
       <div style={{ height: 12 }} />
       <Button type="submit" variant="primary" disabled={busy}>{t('Sign in')}</Button>
     </form>
-    {onPasskey && webauthnOK() && <>
-      <div style={{ height: 8 }} />
-      <Button type="button" icon="fingerprint" onClick={() => { close(); onPasskey() }}>{t('Sign in with passkey')}</Button>
-    </>}
   </>
 }
 
@@ -197,10 +186,10 @@ export function ResetPasswordForm({ email, code, done }) {
     <Button type="button" variant="ghost" className="dim" onClick={() => done(false)}>{t('Back to sign in')}</Button>
   </>
 }
-export const openPasswordSignIn = onPasskey => ui().openSheet(close => <PasswordSignInSheet close={close} onPasskey={onPasskey} />)
+export const openPasswordSignIn = () => ui().openSheet(close => <PasswordSignInSheet close={close} />)
 
-/* The password half of creating a profile. Name and invite code are the caller's state, so
-   switching between passkey and password on the sign-up sheet keeps what was typed. */
+/* Creating a profile with a password. Name and invite code are the caller's state. An e-mail is
+   required: it is how the account signs in (docs/superpowers/specs/2026-12-14-pocketbase-auth-design.md). */
 export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, setCode }) {
   // Klora: with the web sign-in for staff only, the code is a staff invite (GET /api/config).
   const staff = useStore(s => !!s.config?.staff_only)
@@ -215,7 +204,7 @@ export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, s
     const n = name.trim()
     const mail = email.trim()
     const bad = !n ? t('Enter a name')
-      : mail && !looksLikeEmail(mail) ? t('That is not an e-mail address.')
+      : !looksLikeEmail(mail) ? t('That is not an e-mail address.')
       : inviteOnly && !code.trim() ? t('An invite code is required')
       : length(pw) < MIN_PASSWORD ? t('Use at least {0} characters.', MIN_PASSWORD)
       : pw !== again ? t('The two passwords are not the same.')
@@ -235,9 +224,8 @@ export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, s
     <input className="input" name="username" autoComplete="username" placeholder={t('Your name')} maxLength={40}
       value={name} onChange={e => setName(e.target.value)} {...field} />
     <div style={{ height: 10 }} />
-    <input className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder={t('E-mail (optional)')} maxLength={254}
+    <input className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder={t('E-mail address')} maxLength={254}
       value={email} onChange={e => setEmail(e.target.value)} {...field} />
-    <div className="dim small" style={{ marginTop: 6 }}>{t('Lets you sign in with it instead of your name. Nothing is ever sent to it.')}</div>
     {inviteOnly && <>
       <div style={{ height: 10 }} />
       <input className="input" placeholder={staff ? t('Staff invite code') : t('Invite code')} aria-label={staff ? t('Staff invite code') : t('Invite code')} maxLength={40} value={code}
@@ -257,7 +245,7 @@ export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, s
   </form>
 }
 
-// The same form on its own sheet — Settings, in a browser that cannot make a passkey.
+// The same form on its own sheet, reached from Settings.
 function PasswordRegisterSheet({ close }) {
   const config = useStore(s => s.config)
   const [name, setName] = useState('')
@@ -270,70 +258,44 @@ function PasswordRegisterSheet({ close }) {
 }
 export const openPasswordRegister = () => ui().openSheet(close => <PasswordRegisterSheet close={close} />)
 
-/* "Confirm it is you" — what the server asks before anything that adds or takes away a way in
-   (proveOwner in api/server.js): a passkey this profile already has, or its current password
-   where that counts. `passkey`: the profile has one. `password`: its password counts as proof —
-   set, and the instance takes passwords (GET /api/account/passkeys → `password`). Hands the body
-   the server takes to `onProof` — for a removal, the removal itself — and shows the refusal,
-   worded by `explain`, when that throws. For a removal this step is the confirmation too, so
-   `danger` colours it and `submitText` names the action on the password's button.
-
-   A proof is made on the tap, for the one request it goes with, and never kept. A passkey prompt
-   still open when the sheet closes is called off, and whatever a prompt answers after that is
-   dropped: someone who backed out of removing a passkey must not have it removed by a prompt
-   they no longer see. */
-export function ProveOwner({ passkey, password, onProof, explain = passwordError, danger = false, submitText }) {
+/* "Confirm it is you" — what the server asks before anything that changes a way in (proveOwner in
+   api/server.js): the current password. `password`: the profile has one and the instance takes
+   passwords (GET /api/account/password → `set`). Hands the body the server takes to `onProof`
+   and shows the refusal, worded by `explain`, when that throws. `danger` colours the button and
+   `submitText` names the action. A proof is made on the tap, for the one request it goes with,
+   and never kept; an answer that arrives after the sheet closed is dropped. */
+export function ProveOwner({ password, onProof, explain = passwordError, danger = false, submitText }) {
   const name = useStore(s => s.user?.name) || ''
   const [pw, setPw] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const live = useRef(true)
-  const prompt = useRef(null)   // the AbortController of a passkey prompt still open
   useEffect(() => {
     // Set here, not only initially: StrictMode unmounts and mounts again, and the first cleanup
     // must not leave the sheet thinking it is gone.
     live.current = true
-    return () => { live.current = false; prompt.current?.abort() }
+    return () => { live.current = false }
   }, [])
-  const run = async proof => {
-    if (busy) return
-    setBusy(true); setErr(null)
-    const ctl = new AbortController()
-    prompt.current = ctl
-    try {
-      const body = await proof(ctl.signal)
-      if (!live.current) return
-      await onProof(body)
-    } catch (e) { if (live.current && !dismissed(e)) setErr(explain(e)) }
-    finally {
-      if (prompt.current === ctl) prompt.current = null
-      if (live.current) setBusy(false)
-    }
-  }
-  const withPasskey = !!passkey && webauthnOK()
-  const withPassword = ev => {
+  const withPassword = async ev => {
     ev.preventDefault()
+    if (busy) return
     if (!pw) { setErr(t('Enter your password.')); return }
-    run(async () => ({ current: pw }))
+    setBusy(true); setErr(null)
+    try { await onProof({ current: pw }) }
+    catch (e) { if (live.current) setErr(explain(e)) }
+    finally { if (live.current) setBusy(false) }
   }
-  // A removal's buttons are red whichever proof carries it: each of them removes.
-  const main = danger ? 'danger' : 'primary'
   return <>
-    {withPasskey && <Button variant={main} icon="fingerprint" disabled={busy} onClick={() => run(signal => passkeyAssertion({ signal }))}>{t('Confirm with a passkey')}</Button>}
-    {password && <form onSubmit={withPassword} noValidate>
-      {withPasskey && <div className="dim small" style={{ margin: '14px 0 8px', textAlign: 'center' }}>{t('or with your password')}</div>}
+    {password ? <form onSubmit={withPassword} noValidate>
       {/* Tells a password manager which account the password belongs to. */}
       <input type="text" name="username" autoComplete="username" value={name} readOnly hidden />
       <input className="input" type="password" name="current-password" autoComplete="current-password" placeholder={t('Current password')}
         value={pw} onChange={e => setPw(e.target.value)} />
       <div style={{ height: 10 }} />
-      <Button type="submit" variant={withPasskey && !danger ? 'plain' : main} disabled={busy}>{submitText || t('Continue')}</Button>
-    </form>}
-    {/* A profile with no passkey whose password no longer counts — the instance switched
-        passwords off — has nothing left to answer with (docs/SELF_HOSTING.md). */}
-    {!withPasskey && !password && <div className="dim small">{passkey
-      ? t('This browser cannot confirm with your passkey. Do this on a device that holds one.')
-      : t('This profile has no passkey, and this server does not take passwords, so nothing here can confirm that it is you. Ask your admin.')}</div>}
+      <Button type="submit" variant={danger ? 'danger' : 'primary'} disabled={busy}>{submitText || t('Continue')}</Button>
+    </form>
+    // No password yet: the server takes nothing else as proof, so it is set through the reset.
+    : <div className="dim small">{t('Set a password first: use “Forgot your password?” on the sign-in page.')}</div>}
     {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
   </>
 }
@@ -351,30 +313,27 @@ export function useAgainOnceReached(unreached, load) {
 }
 
 /* ------------------------------------------------------------------- Settings -------------
-   Settings → Account → Password, for a signed-in browser. A first password needs a passkey
-   ceremony right now (a session on its own could be a copied cookie); a change needs the
-   current password, or the passkey when it was forgotten. Saving signs every other device out,
-   which the sheet says before anyone taps. */
-// `version` changes when the profile's passkeys do (Settings, components/Passkeys.jsx): whether the
-// password may be removed depends on them, so the row asks again.
-export function PasswordRow({ version = 0 }) {
+   Settings → Account → Password, for a signed-in browser. A change needs the current password; a
+   forgotten or missing one is set through "Forgot your password?" on the sign-in page. Saving
+   signs every other device out, which the sheet says before anyone taps. Removing a password is
+   not offered here: the server allows it only for a Google-linked profile, and this status does
+   not say whether the profile is one. */
+export function PasswordRow() {
   const [st, setSt] = useState(null)   // GET /api/account/password
   const [unreached, setUnreached] = useState(false)
   const load = () => api('/api/account/password').then(r => { setSt(r); setUnreached(false) }).catch(e => setUnreached(notReached(e)))
-  useEffect(() => { load() }, [version])
+  useEffect(() => { load() }, [])
   useAgainOnceReached(unreached, load)
   if (!st) return null
-  // Nothing here could set a first password without a passkey ceremony.
-  if (!st.set && (!webauthnOK() || !st.passkeys)) return null
   const blocked = !st.set && st.nameTaken
   const subtitle = blocked ? t('Another profile already signs in with this name.')
     : st.set ? t('Set · sign in as “{0}”', st.name)
-    : t('Not set. Handy for signing in where passkeys don’t work.')
+    : t('Set a password first: use “Forgot your password?” on the sign-in page.')
   return <>
-    <Row icon="key" iconTint="var(--orange)" title={t('Password')} subtitle={subtitle} accessory={blocked ? 'none' : 'chevron'}
-      onClick={blocked ? undefined : () => ui().openSheet(close => <PasswordSheet status={st} close={close} done={load} />)} />
+    <Row icon="key" iconTint="var(--orange)" title={t('Password')} subtitle={subtitle} accessory={st.set ? 'chevron' : 'none'}
+      onClick={st.set ? () => ui().openSheet(close => <PasswordSheet status={st} close={close} done={load} />) : undefined} />
     {/* The server only signs in by an address that belongs to a profile with a password, so
-        without one the row is left out; one already saved stays reachable to change or remove. */}
+        without one the row is left out; one already saved stays reachable to change. */}
     {(st.set || st.email) && <EmailRow status={st} done={load} />}
   </>
 }
@@ -385,36 +344,33 @@ export function PasswordSheet({ status, close, done }) {
   const [again, setAgain] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
-  const save = async withPasskey => {
+  const save = async ev => {
+    ev.preventDefault()
     if (busy) return
-    const bad = !withPasskey && !current ? t('Enter your password.')
+    const bad = !current ? t('Enter your password.')
       : length(next) < MIN_PASSWORD ? t('Use at least {0} characters.', MIN_PASSWORD)
       : next !== again ? t('The two passwords are not the same.')
       : null
     if (bad) { setErr(bad); return }
     setBusy(true); setErr(null)
     try {
-      const proof = withPasskey ? await passkeyAssertion() : { current }
-      await api('/api/account/password', { method: 'POST', body: JSON.stringify({ next, ...proof }) })
+      await api('/api/account/password', { method: 'POST', body: JSON.stringify({ next, current }) })
       close(); done()
       toast(t('Password saved. You’re now signed out everywhere else.'))
-    } catch (e) { if (!dismissed(e)) setErr(passwordError(e)) }
+    } catch (e) { setErr(passwordError(e)) }
     finally { setBusy(false) }
   }
-  const remove = () => ui().openSheet(c => <RemovePasswordSheet status={status} close={c} done={() => { close(); done() }} />)
   return <>
-    <h3>{status.set ? t('Change password') : t('Set a password')}</h3>
+    <h3>{t('Change password')}</h3>
     <div className="muted small" style={{ marginBottom: 14 }}>
-      {t('Sign in as “{0}” with it on devices where passkeys do not work. Saving signs you out everywhere else, and paired phones have to be paired again.', status.name)}
+      {t('Saving signs you out everywhere else, and paired phones have to be paired again.')}
     </div>
-    <form onSubmit={ev => { ev.preventDefault(); save(!status.set) }} noValidate>
+    <form onSubmit={save} noValidate>
       {/* Tells a password manager which account the new password belongs to. */}
       <input type="text" name="username" autoComplete="username" value={status.name} readOnly hidden />
-      {status.set && <>
-        <input className="input" type="password" name="current-password" autoComplete="current-password" placeholder={t('Current password')}
-          value={current} onChange={e => setCurrent(e.target.value)} />
-        <div style={{ height: 10 }} />
-      </>}
+      <input className="input" type="password" name="current-password" autoComplete="current-password" placeholder={t('Current password')}
+        value={current} onChange={e => setCurrent(e.target.value)} />
+      <div style={{ height: 10 }} />
       <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('New password')}
         value={next} onChange={e => setNext(e.target.value)} />
       <div style={{ height: 10 }} />
@@ -423,37 +379,8 @@ export function PasswordSheet({ status, close, done }) {
       <div className="dim small" style={{ marginTop: 6 }}>{t('At least {0} characters. A few unrelated words make a good one.', MIN_PASSWORD)}</div>
       {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
       <div style={{ height: 12 }} />
-      <Button type="submit" variant="primary" disabled={busy}>{status.set ? t('Save') : t('Confirm with passkey & save')}</Button>
+      <Button type="submit" variant="primary" disabled={busy}>{t('Save')}</Button>
     </form>
-    {status.set && status.passkeys > 0 && webauthnOK() && <>
-      <div style={{ height: 8 }} />
-      <Button type="button" variant="ghost" className="dim" disabled={busy} onClick={() => save(true)}>{t('Forgot it? Confirm with your passkey instead')}</Button>
-    </>}
-    {status.set && status.passkeys > 0 && <>
-      <div style={{ height: 8 }} />
-      <button type="button" className="btn danger" disabled={busy} onClick={remove}>{t('Remove password')}</button>
-    </>}
-  </>
-}
-
-/* Removing the password asks for the proof setting one does (proveOwner in api/server.js): a
-   copied session must not take away the owner's way in where passkeys do not work. The proof is
-   the confirmation, so it is asked on the sheet that says what removing means — the password
-   itself, or a passkey of this profile. Only offered while a passkey remains (the last way in
-   stays), and the password counts here: this row exists only while the instance takes them. */
-function RemovePasswordSheet({ status, close, done }) {
-  const remove = async proof => {
-    await api('/api/account/password', { method: 'DELETE', body: JSON.stringify(proof) })
-    close(); done()
-    toast(t('Password removed'))
-  }
-  return <>
-    <h3>{t('Remove your password?')}</h3>
-    <div className="muted small" style={{ marginBottom: 6 }}>{t('Only your passkeys sign in to this profile afterwards.')}</div>
-    <div className="dim small" style={{ marginBottom: 14 }}>{t('First confirm that it is you.')}</div>
-    <ProveOwner passkey={status.passkeys > 0} password danger submitText={t('Remove')} onProof={remove} />
-    <div style={{ height: 8 }} />
-    <Button type="button" variant="ghost" className="dim" onClick={close}>{t('Cancel')}</Button>
   </>
 }
 
@@ -461,8 +388,8 @@ function RemovePasswordSheet({ status, close, done }) {
    only while the instance takes passwords, and only where something here can confirm it is the
    owner). An address typed at "Sign in with password" instead of the profile name. Nothing is
    ever sent to it — there is no mail server behind openGym — so it is not verified either, and a
-   forgotten password is still reset by the admin's code. Setting, changing and removing it ask
-   the proof a password does (ProveOwner): a copied session must not choose how the owner signs
+   forgotten password is still reset by the admin's code. Setting and changing it ask the proof a
+   password does (ProveOwner); it can never be removed (DELETE answers email-required): a copied session must not choose how the owner signs
    in. `status` is GET /api/account/password, whose `email` only the owner ever gets. */
 export function EmailRow({ status, done }) {
   const subtitle = status.email && !status.set ? t('“{0}” is saved, but signs in only once this profile has a password.', status.email)
@@ -472,7 +399,7 @@ export function EmailRow({ status, done }) {
     onClick={() => ui().openSheet(close => <EmailSheet status={status} close={close} done={done} />)} />
 }
 
-// Two steps: the address first, checked here before any passkey prompt opens, then the proof,
+// Two steps: the address first, checked here, then the proof,
 // which carries the save. An address in use is only refused after the proof (the server's rule,
 // so that asking costs something), and is said on the proof step.
 export function EmailSheet({ status, close, done }) {
@@ -493,7 +420,6 @@ export function EmailSheet({ status, close, done }) {
     close(); done()
     toast(t('E-mail saved'))
   }
-  const remove = () => ui().openSheet(c => <RemoveEmailSheet status={status} close={c} done={() => { close(); done() }} />)
   return <>
     <h3>{status.email ? t('Change sign-in e-mail') : t('Add a sign-in e-mail')}</h3>
     <div className="muted small" style={{ marginBottom: 14 }}>
@@ -507,32 +433,12 @@ export function EmailSheet({ status, close, done }) {
         <div style={{ height: 12 }} />
         <Button type="submit" variant="primary">{t('Continue')}</Button>
       </form>
-      {status.email && <>
-        <div style={{ height: 8 }} />
-        <button type="button" className="btn danger" onClick={remove}>{t('Remove e-mail')}</button>
-      </>}
     </> : <>
       <div className="small" style={{ marginBottom: 6, fontWeight: 600, overflowWrap: 'anywhere' }}>{clean}</div>
       <div className="dim small" style={{ marginBottom: 14 }}>{t('First confirm that it is you.')}</div>
-      <ProveOwner passkey={status.passkeys > 0} password={!!status.set} submitText={t('Save')} onProof={save} />
+      <ProveOwner password={!!status.set} submitText={t('Save')} onProof={save} />
       <div style={{ height: 8 }} />
       <Button type="button" variant="ghost" className="dim" onClick={() => setStep('edit')}>{t('Back')}</Button>
     </>}
-  </>
-}
-
-function RemoveEmailSheet({ status, close, done }) {
-  const remove = async proof => {
-    await api('/api/account/email', { method: 'DELETE', body: JSON.stringify(proof) })
-    close(); done()
-    toast(t('E-mail removed'))
-  }
-  return <>
-    <h3>{t('Remove your sign-in e-mail?')}</h3>
-    <div className="muted small" style={{ marginBottom: 6 }}>{t('Afterwards you sign in with your profile name only.')}</div>
-    <div className="dim small" style={{ marginBottom: 14 }}>{t('First confirm that it is you.')}</div>
-    <ProveOwner passkey={status.passkeys > 0} password={!!status.set} danger submitText={t('Remove')} onProof={remove} />
-    <div style={{ height: 8 }} />
-    <Button type="button" variant="ghost" className="dim" onClick={close}>{t('Cancel')}</Button>
   </>
 }

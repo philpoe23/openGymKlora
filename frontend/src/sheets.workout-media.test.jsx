@@ -153,7 +153,7 @@ describe('a workout\'s photos and videos', () => {
   })
 
   it('a server without media storage: no section while there is nothing; with some, no Add and why', () => {
-    useStore.setState({ user: { id: 'u1', name: 'One' }, config: { passkeys: true } })
+    useStore.setState({ user: { id: 'u1', name: 'One' }, config: {} })
     workoutDetailSheet(S().workouts[0])
     expect(renderTop().querySelector('.wmedia')).toBeNull()
     useStore.setState(s => ({ S: { ...s.S, workouts: [workout({ media: [refOf(1)] })] } }))

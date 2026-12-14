@@ -68,14 +68,17 @@ describe('auditReason', () => {
 describe('auditLine', () => {
   it('reads the server lists off api/server.js, pairing events included', () => {
     // Guards the extraction itself: an empty match would make the two loops above vacuous.
-    expect(EVENTS).toEqual(expect.arrayContaining(['auth.login.ok', 'auth.pair.create', 'auth.pair.ok', 'auth.pair.fail', 'admin.audit.clear']))
-    expect(REASONS).toEqual(expect.arrayContaining(['challenge-expired', 'code-invalid', 'user-unavailable']))
+    expect(EVENTS).toEqual(expect.arrayContaining(['auth.password.ok', 'auth.pair.create', 'auth.pair.ok', 'auth.pair.fail', 'admin.audit.clear']))
+    expect(REASONS).toEqual(expect.arrayContaining(['invite-invalid', 'code-invalid', 'user-unavailable']))
     expect(auditLine({ ev: 'auth.pair.fail', ok: false, msg: 'code-invalid' })).toEqual({ title: 'Pairing failed', sub: 'unknown caller · wrong or expired pairing code' })
     expect(auditLine({ ev: 'auth.pair.ok', ok: true, name: 'Verifier' })).toEqual({ title: 'Paired a phone', sub: 'Verifier' })
   })
 
-  it('reads the passkey and device-code events, including the refusals passed on from passkeys-store.js (#95)', () => {
-    expect(EVENTS).toEqual(expect.arrayContaining(['auth.passkey.add', 'auth.passkey.remove', 'auth.link.create', 'auth.link.ok', 'auth.link.fail']))
+  // The server has no passkeys or device codes any more, but old audit lines still carry them.
+  it('still reads the old passkey and device-code events (#95), which the server no longer emits', () => {
+    expect(EVENTS).not.toContain('auth.passkey.add')
+    expect(auditLabel('auth.passkey.remove')).toBe('Removed a passkey')
+    expect(auditLabel('auth.link.create')).not.toBe('auth.link.create')
     expect(auditLine({ ev: 'auth.link.fail', ok: false, msg: 'link-invalid' })).toEqual({ title: 'Adding a device with a code failed', sub: 'unknown caller · wrong, used or expired device code' })
     expect(auditLine({ ev: 'auth.passkey.fail', ok: false, name: 'Ana', msg: 'passkey-limit' }).sub).toBe('Ana · the profile already has as many passkeys as it can hold')
     expect(auditLine({ ev: 'auth.passkey.add', ok: true, name: 'Ana', msg: 'password' })).toEqual({ title: 'Added a passkey', sub: 'Ana · password' })
@@ -84,10 +87,12 @@ describe('auditLine', () => {
 
   it('reads the sign-in e-mail events, whose line carries only a masked address', () => {
     // set/change are picked by a ternary the extraction above cannot read, like password set/change.
-    expect(EVENTS).toEqual(expect.arrayContaining(['auth.email.remove', 'auth.email.fail']))
+    expect(EVENTS).toEqual(expect.arrayContaining(['auth.email.fail']))
+    // An address can no longer be removed; old lines that say it was still read as a sentence.
+    expect(auditLabel('auth.email.remove')).not.toBe('auth.email.remove')
     expect(SERVER).toContain("first ? 'auth.email.set' : 'auth.email.change'")
     expect(auditLabel('auth.email.change')).toBe('Changed their sign-in e-mail')
-    expect(auditLine({ ev: 'auth.email.set', ok: true, name: 'Ana', msg: 'passkey · a…@e…' })).toEqual({ title: 'Added a sign-in e-mail', sub: 'Ana · passkey · a…@e…' })
+    expect(auditLine({ ev: 'auth.email.set', ok: true, name: 'Ana', msg: 'password · a…@e…' })).toEqual({ title: 'Added a sign-in e-mail', sub: 'Ana · password · a…@e…' })
     expect(auditLine({ ev: 'auth.email.fail', ok: false, name: 'Ana', msg: 'email-taken' }).sub).toBe('Ana · another profile already uses that e-mail')
     expect(auditLine({ ev: 'auth.password.fail', ok: false, msg: 'unknown-email' }).sub).toBe('unknown caller · no profile with a password has that e-mail')
   })
@@ -175,7 +180,7 @@ describe('fmtWhen', () => {
 describe('a failed proof of ownership', () => {
   const ACTS = [...new Set([...SERVER.matchAll(/proveOwner\(req, res, user, body, '([a-z-]+)'\)/g)].map(m => m[1]))]
   it('names every change the server asks a proof for', () => {
-    expect(ACTS.length).toBeGreaterThanOrEqual(7)
+    expect(ACTS.length).toBeGreaterThanOrEqual(3)
     for (const act of ACTS) expect(auditAct(act), act).not.toBe(act)
   })
   it('reads as the change, not as a sign-in', () => {

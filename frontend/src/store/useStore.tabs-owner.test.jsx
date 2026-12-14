@@ -3,7 +3,7 @@
 /* A second tab of the same browser while the owner of the copy changes in the first (QA round 2,
    2026-10-06). The sign-out wrote its wiped copy while the owner key still named the account, so
    the idle tab joined its whole copy of the account into it: the next guest saw it, and the next
-   profile created there uploaded it. A device-link sign-in to another account did the same. And a
+   profile created there uploaded it. A sign-in to another account (then by a one-time code from another device) did the same. And a
    guest tab left open put its workout, routine and default settings into the account after "Keep
    profile as is". Each "tab" is a fresh import of the store sharing one localStorage; the browser's
    storage events are replayed in the order the writes happened, as the browser delivers them. */
@@ -146,7 +146,7 @@ describe('a second tab while the first one changes owner', () => {
     expect(saved().routines).toEqual([])
   })
 
-  it('a device-link sign-in to another account with a second tab open copies nothing of the old account', async () => {
+  it('a sign-in to another account with a second tab open copies nothing of the old account', async () => {
     DEF = (await import('./useStore.js')).DEF
     const srv = server({ ...account(), _rev: 1 })
     localStorage.setItem('gym_owner', OWNER)

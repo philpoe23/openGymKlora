@@ -12,7 +12,7 @@ import { Button, Segmented, BackButton } from '../components/ui.jsx'
 import AdminCoach from './AdminCoach.jsx'
 import '../admin.css'
 
-// Admin-only operator dashboard (owner passkey + admin flag; guarded again server-side).
+// Admin-only operator dashboard (signed-in owner + admin flag; guarded again server-side).
 // Deliberately English-only — it isn't part of the translated end-user surface, so it stays
 // out of the per-language string packs.
 //
@@ -92,7 +92,7 @@ function UserDetail({ id, onChanged, close }) {
   const pwInstance = typeof u.password === 'boolean'
   const resetPassword = () => confirmSheet({
     title: 'Reset ' + u.name + '’s password?',
-    message: 'You get a one-time code to hand them. Their current password stops working now and they are signed out everywhere; their passkeys keep working. They set a new password with the code under “Sign in with password”. It is shown once and is valid for 24 hours.',
+    message: 'You get a one-time code to hand them. Their current password stops working now and they are signed out everywhere. They set a new password with the code under “Sign in with password”. It is shown once and is valid for 24 hours.',
     confirmText: 'Create reset code',
     danger: true,
     onConfirm: () => api('/api/admin/user/password-reset', { method: 'POST', body: JSON.stringify({ id: u.id }) })
@@ -135,7 +135,7 @@ function UserDetail({ id, onChanged, close }) {
       <button className="btn danger" style={{ margin: '14px 0 4px' }}
         onClick={() => confirmSheet({
           title: 'Delete ' + u.name + '?',
-          message: 'Everything goes: their workouts, weigh-ins, routines, passkeys and notifications. This cannot be undone, and the invite code they joined with stays used. Download their data first if they might want it.',
+          message: 'Everything goes: their workouts, weigh-ins, routines and notifications. This cannot be undone, and the invite code they joined with stays used. Download their data first if they might want it.',
           confirmText: 'Continue',
           danger: true,
           onConfirm: () => confirmSheet({
@@ -152,7 +152,7 @@ function UserDetail({ id, onChanged, close }) {
         <button className="btn" style={{ margin: '14px 0 4px' }} onClick={resetPassword}>Reset password</button>
         <div className="adm-hint">{u.password
           ? 'For a forgotten password: a one-time code lets them choose a new one. Their current password stops working at once.'
-          : 'No password yet. A one-time code lets them set one. That’s the way back in after losing their only passkey.'}</div>
+          : 'No password yet. A one-time code lets them set one.'}</div>
       </>}
     </>}
     <h4 className="sec">Workout history</h4>

@@ -12,7 +12,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
    it never checked, and which asks before leaving changes the server has not got: try again,
    export a backup, or go ahead anyway with the changes kept on the device. */
 const mocks = vi.hoisted(() => {
-  const state = { S: null, user: null, sync: null, MOBILE: false, unsynced: { owed: false, count: 0 }, kept: [], sheets: [], navs: [] }
+  const state = { S: null, user: null, sync: null, config: null, MOBILE: false, unsynced: { owed: false, count: 0 }, kept: [], sheets: [], navs: [] }
   state.toast = vi.fn()
   state.confirmSheet = vi.fn()
   state.syncNow = vi.fn(async () => state.sync)
@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => {
   state.signOutAll = vi.fn()
   state.shareExport = vi.fn(async () => {})
   state.snapshot = () => ({
-    S: state.S, user: state.user, sync: state.sync, coachLocal: null,
+    S: state.S, user: state.user, sync: state.sync, config: state.config, coachLocal: null,
     update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
     syncNow: state.syncNow, unsyncedChanges: () => state.unsynced, keptChanges: async () => state.kept,
     disconnectServer: state.disconnectServer, signOut: state.signOut, signOutAll: state.signOutAll,
@@ -42,7 +42,7 @@ vi.mock('../store/useUI.js', () => {
 })
 vi.mock('react-router-dom', () => ({ useNavigate: () => to => mocks.navs.push(to) }))
 vi.mock('../lib/api.js', () => ({
-  api: vi.fn(() => Promise.resolve({})), webauthnOK: () => true, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false,
+  api: vi.fn(() => Promise.resolve({})), IS_ANDROID: false,
 }))
 vi.mock('../lib/push.js', () => ({ pushSupported: () => false, enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn() }))
 vi.mock('../lib/wakelock.js', () => ({ wakeLockSupported: () => false }))
@@ -73,6 +73,7 @@ function mount(el) {
 }
 const settle = () => act(() => new Promise(r => setTimeout(r, 0)))
 beforeEach(() => {
+  mocks.config = null
   mocks.S = { unit: 'kg', restSec: 90, restPauseSec: 15, sound: false, effort: 'none', gifSize: 'full', workouts: [], routines: [], exWeights: {} }
   mocks.user = USER
   mocks.MOBILE = true
@@ -249,6 +250,7 @@ describe('leaving the server', () => {
 
   it('a browser the server refuses is told to sign in again, next to the button that does', async () => {
     mocks.MOBILE = false
+    mocks.config = { password_login: true }
     mocks.sync = sync('auth', { auth: true, pending: true, lastError: { status: 401, code: 'auth' } })
     mocks.signOut.mockResolvedValueOnce({ owed: true, count: 2 })
     const page = mount(<Settings page="account" />)
@@ -257,7 +259,7 @@ describe('leaving the server', () => {
     const sheet = openSheet()
     expect(sheet.textContent).toContain('Sign in again, or export a backup first.')
     expect(sheet.textContent).not.toContain('Try again')
-    expect(buttonByText(sheet, 'Sign in with passkey')).toBeTruthy()
+    expect(buttonByText(sheet, 'Sign in')).toBeTruthy()
   })
 
   it('a server that is only out of reach still offers Try again, and says so', async () => {

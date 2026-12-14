@@ -104,7 +104,7 @@ describe('Admin → Reset password', () => {
     expect(button(code, 'Done')).toBeTruthy()
   })
 
-  it('offers it to a profile with no password too — the way back after a lost passkey', async () => {
+  it('offers it to a profile with no password too', async () => {
     mocks.answers['/api/admin/user'] = detail({ password: false, resetUntil: Date.now() + 3600000 })
     const sheet = await openMallory()
     expect(button(sheet, 'Reset password')).toBeTruthy()
