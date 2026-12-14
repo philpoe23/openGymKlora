@@ -145,6 +145,9 @@ messages, goals, form answers). Nothing changes in the apps, and everyone stays 
 
 What happens, all by itself:
 
+0. Before you deploy, take a manual PocketBase backup from the dashboard (**Settings → Backups**).
+   The API makes its own `pre_records_*` backup too, but it can fail to (see step 1), and a
+   backup you took yourself is the one you know exists.
 1. If there is anything to convert, the API first makes a PocketBase backup named
    `pre_records_<date>_<time>.zip` (UTC), and logs
    `pocketbase: made backup pre_records_… before converting the records`. It is made once, never
@@ -163,7 +166,9 @@ What happens, all by itself:
 
 Later starts find nothing to convert and say nothing about it.
 
-If the start stops, nothing has been deleted, and the log line says what to do:
+If the start stops, nothing that has not been copied and checked has been deleted, and the log line says what to do. A line starting `pocketbase: converting the records to typed tables stopped` means the conversion was interrupted (PocketBase was unreachable or answered with an error): restart `api` and it resumes. Run only one `api` instance during this first start; two converting at once can collide.
+
+The lines you may see:
 
 - `… did not copy over (…); nothing deleted, restart to try again`, or PocketBase could not be
   reached: restart `api`. The conversion picks up where it stopped.
@@ -300,7 +305,9 @@ at `https://db.klora.emeraldapps.com.au/_/`. Its login page is then public, so:
 
 To return to the JSON files (`STORAGE=json`), run the export script that ships in the `api`
 image (`/app/scripts/storage-copy.mjs`; source in `api/scripts/storage-copy.mjs`). It copies
-everything in PocketBase back into files. From the app's folder on the server (or Coolify → the
+everything in PocketBase back into files. If you have just deployed the records release, wait
+until the first start has finished converting (the log shows `is now typed` / `moved into` lines
+and the API answers) before running it: an export taken mid-conversion can miss records. From the app's folder on the server (or Coolify → the
 resource → **Terminal**, pick `api`, and run just the `node …` part):
 
 ```bash
