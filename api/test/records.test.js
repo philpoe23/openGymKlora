@@ -283,3 +283,21 @@ test('shapes: reserved and awkward keys, and through the codec and JSON as stora
     same(JSON.stringify(joinDoc(shape, metaViaPb(shape, meta), viaPb)), JSON.stringify(doc), 'json ' + shape);
   }
 });
+
+test('records: a string in a json column goes to extra, so PocketBase cannot re-parse it (encode -> fake PocketBase -> decode)', async t => {
+  const { startFakePocketBase } = await import('./helpers/fake-pocketbase.js');
+  const { schemaOf, encodeItem, decodeItem } = await import('../records.js');
+  const pb = await startFakePocketBase();
+  t.after(() => pb.close());
+  const tok = (await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json()).token;
+  const call = async (p, body) => (await fetch(pb.url + p, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify(body) })).json();
+  await call('/api/collections', schemaOf('programs', { usersId: 'pbc_users' }));
+  const strings = ['true', 'null', '123', '[1,2]', '{"a":1}', '"x"', 'plain'];
+  for (const [i, s] of strings.entries()) {
+    const item = { id: 'p' + i, owner: 'o', name: 'n', note: '', bundle: s, created: 1765706400000, updated: 1765706400000 };
+    const e = encodeItem('programs', item, { userKnown: () => false, key: 'p' + i });
+    assert.equal(e.columns.bundle, null, s + ' stays out of the json column');
+    const stored = await call('/api/collections/programs/records', { key: 'p' + i, pos: i, ...e.columns, extra: e.extra });
+    assert.deepEqual(decodeItem('programs', stored), item, s);
+  }
+});

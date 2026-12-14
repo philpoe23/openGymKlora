@@ -46,8 +46,10 @@ const KINDS = {
   },
   number: { enc: v => (typeof v === 'number' && Number.isFinite(v) && v !== 0 ? v : undefined), dec: n => n },
   bool: { enc: v => (v === true ? true : undefined), dec: () => true },
-  // '' is left to `extra`: not worth finding out whether a json column keeps it apart from empty.
-  json: { enc: v => (v === null || v === undefined || v === '' ? undefined : v), dec: j => j },
+  // A string is left to `extra`: PocketBase parses a string given to a json field as JSON text
+  // ("true" -> true, "[1,2]" -> an array, "\"x\"" -> "x"), so it would not come back as it was.
+  // (Inside `extra`, an object, strings are kept.)
+  json: { enc: v => (v === null || v === undefined || typeof v === 'string' ? undefined : v), dec: j => j },
   select: { enc: (v, c) => (typeof v === 'string' && v !== '' && (c.values || []).includes(v) ? v : undefined), dec: s => s },
   relation: { enc: (v, c, ctx) => (typeof v === 'string' && v !== '' && ctx.userKnown(v) ? v : undefined), dec: s => s },
   ms: {

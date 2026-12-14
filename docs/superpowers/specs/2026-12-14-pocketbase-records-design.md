@@ -187,6 +187,8 @@ and the property goes to `extra` as it is. So:
   empty, checked: the round-trip check is what keeps that from losing data);
 - a text longer than its cap, a value not in a select's list, a 0 where the column reads "empty →
   absent", a `null` where it reads "empty → absent": all go to `extra`;
+- a string where the column is `json`: PocketBase parses a string given to a json field as JSON
+  text (`"true"` comes back as `true`), so a string always goes to `extra` (an object, which keeps it);
 - a property the column list doesn't know (an old field, a new field from a later release) goes to
   `extra`.
 
