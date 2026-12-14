@@ -56,8 +56,11 @@ test('logout/all invalidates the account\'s outstanding pairing codes and nobody
   };
   const redeem = code => post('/api/pair/redeem', {}, { code });
 
-  // control: mint and redeem with nothing in between
-  assert.equal((await redeem(await create('u_test_1', 0))).status, 200);
+  // control: mint and redeem with nothing in between. The answer is the same user object as
+  // every sign-in (publicUser): this profile has no e-mail, so the app is told to ask for one.
+  const control = await redeem(await create('u_test_1', 0));
+  assert.equal(control.status, 200);
+  assert.deepEqual((await control.json()).user, { id: 'u_test_1', name: 'One', admin: false, needsEmail: true });
 
   // a code minted before "sign out everywhere" is refused after it
   const stale = await create('u_test_1', 0);

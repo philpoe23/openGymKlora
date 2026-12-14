@@ -981,9 +981,9 @@ paths:
         address with no proof. Once saved, a password still held as an old scrypt hash moves
         to PocketBase. Saving the address the profile already has answers 200 with
         no proof asked. An address in use by another profile is refused only after the
-        proof, with `409 email-taken`, and counts against the caller's address and account
-        (20 free, then 30 s doubling to 15 min), so the answer never costs less than a
-        passkey prompt or a password check, and runs out after a few tries. It says an
+        proof (straight away on the no-proof first address), with `409 email-taken`, and
+        counts against the caller's address and account (20 free, then 30 s doubling to 15
+        min) either way, so asking runs out after a few tries. It says an
         address is in use somewhere on this instance, never by whom. Audited as
         `auth.email.set` / `auth.email.change` with the address masked (`a…@e…`).
       requestBody:

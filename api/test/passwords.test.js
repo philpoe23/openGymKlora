@@ -142,7 +142,8 @@ test('pocketbase: unreachable means busy, not wrong', async () => {
 });
 
 test('pocketbase: a check that fails for another reason is busy too, and logged once', async () => {
-  const store = fakeStore({ check: async () => { throw Object.assign(new Error('PocketBase superuser sign-in failed (403)'), { status: 403, transient: false }); } });
+  let broken = true;
+  const store = fakeStore({ check: async () => { if (broken) throw Object.assign(new Error('PocketBase superuser sign-in failed (403)'), { status: 403, transient: false }); return true; } });
   const errors = [];
   const p = createPasswords({ store, save() {}, log: { error(m) { errors.push(m); } } });
   const user = { id: 'u', email: 'a@x.test', pw: { pb: true, set: 'x' } };
@@ -150,6 +151,12 @@ test('pocketbase: a check that fails for another reason is busy too, and logged 
   await assert.rejects(p.verify(user, user.pw, 'any pass 12'), BusyError);
   assert.equal(errors.length, 1);
   assert.match(errors[0], /superuser sign-in failed/);
+  // Fixed, then broken again: the fault that comes back is logged again.
+  broken = false;
+  assert.equal(await p.verify(user, user.pw, 'any pass 12'), true);
+  broken = true;
+  await assert.rejects(p.verify(user, user.pw, 'any pass 12'), BusyError);
+  assert.equal(errors.length, 2);
 });
 
 test('pocketbase: scramble sets a random password after queued moves', async () => {

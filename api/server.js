@@ -1518,12 +1518,15 @@ const passwordRoutes = {
     json(res, 200, { ok: true });
   },
 
-  // Set, change (`email`) or remove (`email` empty or null, or DELETE) the address this profile
-  // may sign in with. The same proof as a password (proveOwner): an address that points at the
-  // account is part of how someone gets in, and a copied session must not choose it. An address
-  // already in use is refused only after the proof, and counts against the caller's address and
-  // account, so asking whether an address is in use costs a passkey prompt or a password check
-  // and runs out after a few tries (see "e-mail as a sign-in name" above).
+  // Set or change (`email`) the address this profile signs in with; it can never be removed
+  // (`email` empty or null, or DELETE, is 400 email-required). The same proof as a password
+  // (proveOwner): an address that points at the account is part of how someone gets in, and a
+  // copied session must not choose it. The one exception is a profile with neither an address
+  // nor a password: there is nothing to prove with, so its first address is taken on the session
+  // alone (spec section 3). An address already in use is refused only after the proof (or on
+  // that exception, straight away) and counts against the caller's address and account either
+  // way, so asking whether an address is in use runs out after a few tries (see "e-mail as a
+  // sign-in name" above).
   'POST /api/account/email': async (req, res) => {
     const s = sessionOf(req);
     if (!s) return json(res, 401, { error: 'not signed in' });
@@ -2272,7 +2275,7 @@ const routes = {
     });
     saveDb();
     audit(req, 'auth.register.ok', { user, msg: invite ? invite.code : null });
-    json(res, 200, { user: { id: user.id, name: user.name, admin: isAdmin(user) } }, { 'Set-Cookie': sessionCookie(user) });
+    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   },
 
   'POST /api/login/options': async (req, res) => {
@@ -2338,7 +2341,7 @@ const routes = {
       return json(res, 403, STAFF_ONLY);
     }
     audit(req, 'auth.login.ok', { user });
-    json(res, 200, { user: { id: user.id, name: user.name, admin: isAdmin(user) } }, { 'Set-Cookie': sessionCookie(user) });
+    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   },
 
   // Reads the session purely so the sign-out can be recorded; the cookie is cleared either way.
@@ -2445,7 +2448,7 @@ const routes = {
       return json(res, 400, { error: 'invalid or expired code', code: 'pair-invalid' });
     }
     audit(req, 'auth.pair.ok', { user });
-    json(res, 200, { token: makeSession(user), user: { id: user.id, name: user.name, admin: isAdmin(user) } });
+    json(res, 200, { token: makeSession(user), user: publicUser(user) });
   },
 
   // Absent entirely while PASSWORD_LOGIN is off, so each of them is a plain 404.

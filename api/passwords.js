@@ -13,6 +13,7 @@ export function createPasswords({ store, save, log = console }) {
   const chains = new Map();   // user id -> the promise of its last queued PocketBase write
   const running = new Set();
   const warned = new Set();   // users whose last failure was already logged
+  const checkWarned = new Set();   // check failures already logged, until a check is answered again
 
   // One account's writes, one after another: an older password must never land after a newer one.
   function queue(uid, job) {
@@ -40,15 +41,19 @@ export function createPasswords({ store, save, log = console }) {
       if (local || rec.pb !== true || !user.email) return false;
       // Unreachable, 5xx or 429 is busy. So is anything else (the superuser sign-in refused, a
       // 404 from a wrong URL): a sign-in must never answer 500 for a PocketBase configuration
-      // problem, and it is not a wrong password either. That one is logged, once per message.
-      try { return await store.userPasswordCheck(user.id, user.email, pw); }
+      // problem, and it is not a wrong password either. That one is logged, once per message,
+      // until a check gets an answer again: a fault that comes back after a fix is logged anew.
+      let ok;
+      try { ok = await store.userPasswordCheck(user.id, user.email, pw); }
       catch (e) {
-        if (!e.transient && !warned.has('check:' + e.message)) {
-          warned.add('check:' + e.message);
+        if (!e.transient && !checkWarned.has(e.message)) {
+          checkWarned.add(e.message);
           log.error?.(`passwords: PocketBase cannot check passwords: ${e.message}. Sign-ins answer "busy" until this is fixed.`);
         }
         throw new BusyError('PocketBase could not check the password');
       }
+      checkWarned.clear();
+      return ok;
     },
     afterSet(user, rec, pw) {
       if (local || !rec || typeof rec.h !== 'string' || !user.email) return;

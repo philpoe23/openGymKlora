@@ -209,7 +209,7 @@ test('a wrong current password given to change the address counts toward the sam
   assert.equal((await signIn(h, { identifier: 'ana@example.com', password: GOOD }, '198.51.100.110')).status, 429);
 });
 
-test('setting, changing and removing the address needs the owner’s proof, never the session alone', async t => {
+test('setting and changing the address needs the owner’s proof; removing it is refused', async t => {
   const pk = softPasskey();
   const h = await startServer(t, {
     users: [withPassword('u1', 'Ana'), user('u2', 'Bea')],
@@ -331,6 +331,37 @@ test('on an invite-only instance signup says nothing about addresses without a v
   r = await h.req('POST', '/api/register/password', { body: { name: 'Dee', password: GOOD, email: 'dee@example.com', code: 'GOODCODE' }, ip: '198.51.100.181' });
   assert.equal(r.status, 200);
   assert.equal(h.db().invites.find(i => i.code === 'GOODCODE').usedBy, h.db().users.find(u => u.name === 'Dee').id);
+});
+
+// Spec 2026-12-14-pocketbase-auth, section 3: no proof only when there is nothing to prove with.
+test('the no-proof first address: only without an e-mail and a password, and still counted when taken', async t => {
+  const h = await startServer(t, { users: [
+    withPassword('u1', 'Ana', { email: 'ana@example.com' }),
+    withPassword('u2', 'Bea'),
+    user('u3', 'Cy', { google: 'google-sub-cy' }),
+    user('u4', 'Dee', { google: 'google-sub-dee' })
+  ] });
+  // No e-mail but a password: the password is asked for.
+  const bea = `gymsid=${mintSession('u2')}`;
+  let r = await setEmail(h, bea, { email: 'bea@example.com' }, '203.0.113.70');
+  assert.equal(r.status, 403); assert.equal(r.body.code, 'current-required');
+  assert.equal(h.db().users.find(u => u.id === 'u2').email, undefined);
+  // A Google profile with neither: the session is enough.
+  const cy = `gymsid=${mintSession('u3')}`;
+  r = await setEmail(h, cy, { email: 'cy@example.com' }, '203.0.113.71');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(h.db().users.find(u => u.id === 'u3').email, 'cy@example.com');
+  assert.ok(h.audit().some(e => e.ev === 'auth.email.set' && e.uid === 'u3' && e.msg === 'session · c…@e…'));
+  // An address in use is refused on that path too, and counts: twenty free, then the pause.
+  const dee = `gymsid=${mintSession('u4')}`;
+  const ip = '203.0.113.72';
+  for (let i = 0; i < 21; i++) assert.equal((await setEmail(h, dee, { email: 'ana@example.com' }, ip)).status, 409, 'try ' + i);
+  r = await setEmail(h, dee, { email: 'ana@example.com' }, ip);
+  assert.equal(r.status, 429); assert.equal(r.body.code, 'locked');
+  r = await setEmail(h, dee, { email: 'dee@example.com' }, '203.0.113.73');
+  assert.equal(r.status, 429, 'the account is paused from another address too');
+  assert.ok(h.audit().some(e => e.ev === 'auth.email.fail' && e.uid === 'u4' && e.msg === 'email-taken'));
+  assert.equal(h.db().users.find(u => u.id === 'u4').email, undefined);
 });
 
 test('asking over and over whether an address is in use runs into a pause', async t => {
