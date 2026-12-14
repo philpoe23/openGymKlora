@@ -153,7 +153,7 @@ test('collections: the thirteen, each with key, pos, extra and its own index nam
     for (const f of s.fields.filter(x => x.type === 'text')) assert.ok(f.max > 0, coll + '.' + f.name + ' needs its own cap');
     assert.equal(s.listRule, null);
   }
-  assert.deepEqual([...REFS_USERS].sort(), ['bookings', 'form_responses', 'push_subscriptions', 'training', 'training_assignments', 'training_goals', 'training_messages', 'training_notes']);
+  assert.deepEqual([...REFS_USERS].sort(), ['bodyweight', 'bookings', 'custom_exercises', 'form_responses', 'measurements', 'push_subscriptions', 'routines', 'training', 'training_assignments', 'training_goals', 'training_messages', 'training_notes', 'workout_settings', 'workout_state', 'workouts']);
   const rel = c => schemaOf(c, { usersId: 'x' }).fields.find(f => f.type === 'relation');
   assert.equal(rel('push_subscriptions').cascadeDelete, true);
   assert.equal(rel('bookings').cascadeDelete, false);
@@ -300,4 +300,63 @@ test('records: a string in a json column goes to extra, so PocketBase cannot re-
     const stored = await call('/api/collections/programs/records', { key: 'p' + i, pos: i, ...e.columns, extra: e.extra });
     assert.deepEqual(decodeItem('programs', stored), item, s);
   }
+});
+
+/* ---------- sub-project 3: the workout collections, raw, decodeExact ---------- */
+import { STATE_COLLECTIONS, hasRaw, decodeExact } from '../records.js';
+
+const WORKOUT_COLLS = ['bodyweight', 'custom_exercises', 'measurements', 'routines', 'workout_settings', 'workout_state', 'workouts'];
+
+test('workouts: seven collections with raw, a user relation that cascades, and their indexes', () => {
+  assert.deepEqual(Object.keys(STATE_COLLECTIONS).sort(), WORKOUT_COLLS);
+  for (const c of WORKOUT_COLLS) {
+    assert.ok(hasRaw(c), c);
+    const s = schemaOf(c, { usersId: 'pbc_users' });
+    const raw = s.fields.find(f => f.name === 'raw');
+    assert.deepEqual(raw, { name: 'raw', type: 'text', max: 16 * 1024 * 1024 }, c);
+    const rel = s.fields.find(f => f.name === 'user');
+    assert.equal(rel.type, 'relation'); assert.equal(rel.cascadeDelete, true); assert.equal(rel.required, false);
+    assert.ok(s.indexes.includes(`CREATE INDEX idx_${c}_rec_user ON ${c} (\`user\`)`), c);
+    assert.ok(REFS_USERS.has(c), c);
+  }
+  assert.ok(schemaOf('workouts', { usersId: 'x' }).indexes.includes('CREATE INDEX idx_workouts_rec_start ON workouts (`start`)'));
+  for (const c of ['bookings', 'training', 'invites']) assert.equal(hasRaw(c), false, c);
+  assert.ok(!schemaOf('bookings', { usersId: 'x' }).fields.some(f => f.name === 'raw'));
+});
+
+test('workouts: rows made from real items come back exact through raw, in their own key order', () => {
+  const U = 'user-one-0000001';
+  const ctx = { userKnown: id => id === U, owner: U };
+  // A workout as the web app finishes it (finish-workout.js), and the same in another key order (the Flutter app's).
+  const w = { id: 'w1', d: '2026-12-14', start: 1765706400000, end: 1765710000000, routineIds: ['r1'], routineId: 'r1', name: 'Full body A', bw: 80,
+    entries: [{ id: '0001', sets: [{ w: 20, r: 10, done: true }], topW: 20, target: { sets: 3, reps: 10, weight: 20 } }], prs: [], _ts: 1765710000001, _f: { name: 1765710000001 } };
+  const flipped = Object.fromEntries(Object.entries(w).reverse());
+  for (const [coll, item] of [['workouts', w], ['workouts', flipped], ['bodyweight', { d: '2026-12-14', w: 78.4, t: 1765706400000 }],
+    ['routines', { id: 'r1', name: 'Full body A', emoji: '💪', ex: [{ id: '0001', sets: 3, reps: 10 }] }],
+    ['custom_exercises', { id: 'cx1', n: 'hip thrust', eq: 'barbell', tg: 'glutes', desc: '', custom: true }],
+    ['measurements', { d: '2026-12-14', t: 1765706400000, waist: 80.5, other: [{ id: 'o1', name: 'Calf', value: null }] }],
+    ['workout_settings', { name: 'unit', value: 'kg' }], ['workout_settings', { name: 'week', value: { 1: 'r1', 3: 'r1' } }],
+    ['workout_state', { _rev: 7, _wid: 'a1b2c3d4e5f60718', _wids: ['x'], _ts: 1765710000001, '~keys': ['unit', '_rev'], '~lists': [] }]]) {
+    const e = encodeItem(coll, item, ctx);
+    // PocketBase hands json columns back with their keys sorted at every depth; raw (a string) is what keeps the order.
+    const sorted = v => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])])) : v);
+    const stored = sorted({ ...e.columns, extra: e.extra, raw: JSON.stringify(item) });
+    const got = decodeExact(coll, stored);
+    assert.equal(got.outside, false, coll);
+    assert.equal(JSON.stringify(got.item), JSON.stringify(item), coll);
+  }
+  const e = encodeItem('workouts', w, ctx);
+  assert.equal(e.columns.start, '2025-12-14 10:00:00.000Z');
+  assert.equal(e.columns.ref, 'w1');
+  assert.equal(e.columns.user, U);
+});
+
+test('workouts: a column changed outside the API wins over raw; no raw at all reads the columns', () => {
+  const ctx = { userKnown: () => true, owner: 'user-one-0000001' };
+  const item = { d: '2026-12-14', w: 78.4, t: 1765706400000 };
+  const e = encodeItem('bodyweight', item, ctx);
+  const edited = { ...e.columns, w: 79, extra: e.extra, raw: JSON.stringify(item) };
+  assert.deepEqual(decodeExact('bodyweight', edited), { item: { d: '2026-12-14', w: 79, t: 1765706400000 }, outside: true });
+  assert.deepEqual(decodeExact('bodyweight', { ...e.columns, extra: e.extra }), { item, outside: true });
+  assert.deepEqual(decodeExact('bodyweight', { ...e.columns, extra: e.extra, raw: 'not json' }), { item, outside: true });
 });

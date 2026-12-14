@@ -181,9 +181,9 @@ export function positions(prev, keys) {
 const ref = { col: 'ref', prop: 'id', kind: 'text', max: 200, empty: ABSENT };
 const owner = { col: 'user', kind: 'relation', from: 'owner', empty: ABSENT };
 const text = (col, max, empty = '', prop) => ({ col, kind: 'text', max, empty, ...(prop ? { prop } : {}) });
-const num = (col, empty = 0) => ({ col, kind: 'number', empty });
+const num = (col, empty = 0, prop) => ({ col, kind: 'number', empty, ...(prop ? { prop } : {}) });
 const bool = col => ({ col, kind: 'bool', empty: false });
-const json = (col, empty = null) => ({ col, kind: 'json', empty });
+const json = (col, empty = null, prop) => ({ col, kind: 'json', empty, ...(prop ? { prop } : {}) });
 const ms = (col, empty = 0, prop) => ({ col, kind: 'ms', empty, ...(prop ? { prop } : {}) });
 const iso = (col, empty = ABSENT, prop) => ({ col, kind: 'iso', empty, ...(prop ? { prop } : {}) });
 const select = (col, values, empty = '') => ({ col, kind: 'select', values, empty });
@@ -236,11 +236,33 @@ export const RECORD_COLLECTIONS = {
   form_responses: { cols: [owner, ref, text('formId', 100), text('title', 500), json('fields'), json('answers'), ms('at')], indexes: ['user'] }
 };
 
+/* ---------- the workout state as typed rows (sub-project 3, 2026-12-14-pocketbase-workouts-design.md) ----------
+ * Kept apart from RECORD_COLLECTIONS: storage.js creates and recognises those by that map. Every
+ * row also has a `raw` text column holding the item's exact JSON (spec section 2, decodeExact). */
+const ts = ms('ts', ABSENT, '_ts');
+export const STATE_COLLECTIONS = {
+  // state-<uid>.json: the meta row, key = uid. `~keys`/`~lists` are made by splitDoc.
+  workout_state: { cols: [owner, num('rev', ABSENT, '_rev'), text('wid', 100, ABSENT, '_wid'), json('wids', ABSENT, '_wids'), ts,
+    json('keys', ABSENT, '~keys'), json('lists', ABSENT, '~lists')], indexes: ['user'], raw: true },
+  // every other top-level property, key = <uid>/<name>
+  workout_settings: { cols: [owner, text('name', 200), json('value')], indexes: ['user'], raw: true },
+  workouts: { cols: [owner, ref, text('d', 20), ms('start'), ms('end', ABSENT), text('name', 500, ABSENT), text('routineId', 100, null),
+    json('routineIds', ABSENT), num('bw', null), num('vol', ABSENT), json('entries'), json('prs', ABSENT), text('note', 5000, ABSENT), ts],
+  indexes: ['user', 'start'], raw: true },
+  routines: { cols: [owner, ref, text('name', 500), text('emoji', 50, ABSENT), json('ex'), text('note', 5000, ABSENT), ts], indexes: ['user'], raw: true },
+  custom_exercises: { cols: [owner, ref, text('n', 500), text('eq', 100, ABSENT), text('tg', 200, ABSENT), ts], indexes: ['user'], raw: true },
+  bodyweight: { cols: [owner, text('d', 20), num('w'), ms('t', ABSENT)], indexes: ['user'], raw: true },
+  measurements: { cols: [owner, text('d', 20), ms('t', ABSENT), json('other', ABSENT)], indexes: ['user'], raw: true }
+};
+
+const defOf = coll => (has(RECORD_COLLECTIONS, coll) ? RECORD_COLLECTIONS[coll] : has(STATE_COLLECTIONS, coll) ? STATE_COLLECTIONS[coll] : undefined);
 /** The collections with a relation to `users`. */
-export const REFS_USERS = new Set(Object.keys(RECORD_COLLECTIONS).filter(c => RECORD_COLLECTIONS[c].cols.some(x => x.kind === 'relation')));
+export const REFS_USERS = new Set([...Object.keys(RECORD_COLLECTIONS), ...Object.keys(STATE_COLLECTIONS)].filter(c => defOf(c).cols.some(x => x.kind === 'relation')));
+/** Whether a collection's rows carry `raw`, the item's exact JSON. */
+export const hasRaw = coll => defOf(coll)?.raw === true;
 
 const colsOf = coll => {
-  const def = RECORD_COLLECTIONS[coll];
+  const def = defOf(coll);
   if (!def) throw new Error('records: no collection ' + coll);
   return def.cols;
 };
@@ -248,6 +270,19 @@ const colsOf = coll => {
 export const encodeItem = (coll, item, ctx) => encodeColumns(colsOf(coll), item, ctx);
 /** A row of `coll` (as PocketBase returns it) -> the record. */
 export const decodeItem = (coll, row) => decodeColumns(colsOf(coll), row);
+
+/** A row of a `raw` collection -> { item, outside }. When `raw` parses and agrees with the columns
+ *  (keys order aside), it is the item, with its exact key order; otherwise the columns win and
+ *  `outside` says the row was changed outside the API (or written without `raw`). */
+export function decodeExact(coll, row) {
+  const item = decodeItem(coll, row);
+  if (typeof row.raw === 'string' && row.raw !== '') {
+    let parsed;
+    try { parsed = JSON.parse(row.raw); } catch { return { item, outside: true }; }
+    if (same(parsed, item)) return { item: parsed, outside: false };
+  }
+  return { item, outside: true };
+}
 
 const JSON_MAX = 16 * 1024 * 1024;
 function fieldOf(c, usersId) {
@@ -266,11 +301,12 @@ function fieldOf(c, usersId) {
 
 /** The PocketBase collection body for `coll`; `usersId` is the `users` collection's id. */
 export function schemaOf(coll, { usersId }) {
-  const def = RECORD_COLLECTIONS[coll];
+  const def = defOf(coll);
   if (!def) throw new Error('records: no collection ' + coll);
   const fields = [
     { name: 'key', type: 'text', required: true, max: 4000 },
     ...def.cols.map(c => fieldOf(c, usersId)),
+    ...(def.raw ? [{ name: 'raw', type: 'text', max: JSON_MAX }] : []),
     { name: 'pos', type: 'number' },
     { name: 'extra', type: 'json', maxSize: JSON_MAX },
     { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
