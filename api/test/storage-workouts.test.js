@@ -122,3 +122,76 @@ test('workouts: lone surrogates (a name cut mid-emoji) are stored, read back as 
   assert.equal(row(pb, 'routines', U1 + '/r1').name, '');
   assert.deepEqual(row(pb, 'routines', U1 + '/r1').extra, { '~raw': true });
 });
+
+test('workouts: one workout logged among 300 writes that workout, the changed setting and the meta row, meta last', async t => {
+  const pb = await fake(t);
+  const s = await withUser(pb);
+  const doc = storedState(300);
+  s.write(KEY, JSON.stringify(doc));
+  await s.idle();
+  const from = pb.requests.length;
+  const next = JSON.parse(JSON.stringify(doc));
+  next.workouts.push(workout(300, 'app'));
+  next.exWeights = { '0001': { w: 22.5 } };
+  Object.assign(next, { _rev: 3, _wid: 'c1b2c3d4e5f60718', _wids: [...doc._wids, doc._wid], _ts: T + 400 * DAY });
+  s.write(KEY, JSON.stringify(next));
+  await s.idle();
+  const w = recordWrites(pb, from);
+  assert.deepEqual(w.map(r => collOfPath(r.path)).sort(), ['workout_settings', 'workout_state', 'workouts']);
+  assert.equal(collOfPath(w.at(-1).path), 'workout_state', 'the revision moves last');
+  assert.equal((await open(pb)).read(KEY), JSON.stringify(next));
+});
+
+test('workouts: an edited weigh-in, a removed routine, a reorder: only those rows', async t => {
+  const pb = await fake(t);
+  const s = await withUser(pb);
+  const doc = storedState(20);
+  doc.routines.push({ id: 'r2', name: 'B', ex: [] }, { id: 'r3', name: 'C', ex: [] });
+  s.write(KEY, JSON.stringify(doc));
+  await s.idle();
+  const from = pb.requests.length;
+  const next = JSON.parse(JSON.stringify(doc));
+  next.bodyweight[0].w = 79;
+  next.routines = [next.routines[2], next.routines[0]];       // r2 gone, r3 moved first
+  next._rev = 3;
+  s.write(KEY, JSON.stringify(next));
+  await s.idle();
+  const w = recordWrites(pb, from);
+  assert.deepEqual(w.map(r => r.method + ' ' + collOfPath(r.path)).sort(),
+    ['DELETE routines', 'PATCH bodyweight', 'PATCH routines', 'PATCH workout_state']);
+  assert.equal((await open(pb)).read(KEY), JSON.stringify(next));
+});
+
+test('workouts: rewriting the same document after a restart sends nothing', async t => {
+  const pb = await fake(t);
+  const s = await withUser(pb);
+  const text = JSON.stringify(storedState(50));
+  s.write(KEY, text);
+  await s.idle();
+  const s2 = await open(pb);
+  const from = pb.requests.length;
+  s2.write(KEY, text);
+  await s2.idle();
+  assert.equal(recordWrites(pb, from).length, 0);
+});
+
+test('workouts: a column changed behind the API\'s back wins, is logged, and the row is rewritten next time', async t => {
+  const pb = await fake(t);
+  const s = await withUser(pb);
+  const doc = storedState();
+  s.write(KEY, JSON.stringify(doc));
+  await s.idle();
+  const tok = (await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json()).token;
+  const bw = row(pb, 'bodyweight', U1 + '/2026-07-20');
+  assert.equal((await fetch(`${pb.url}/api/collections/bodyweight/records/${bw.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify({ w: 80.1 }) })).status, 200);
+  const errors = [];
+  const s2 = await open(pb, { log: { ...silent, log: m => errors.push(m), warn: m => errors.push(m), error: m => errors.push(m) } });
+  const got = JSON.parse(s2.read(KEY));
+  assert.equal(got.bodyweight[0].w, 80.1);
+  assert.ok(errors.some(m => /bodyweight\/user-one-0000001\/2026-07-20 was changed outside the API; its columns are used/.test(m)), errors.join('\n'));
+  const from = pb.requests.length;
+  s2.write(KEY, JSON.stringify(got));
+  await s2.idle();
+  assert.deepEqual(recordWrites(pb, from).map(r => collOfPath(r.path)), ['bodyweight']);
+  assert.equal(row(pb, 'bodyweight', U1 + '/2026-07-20').raw, JSON.stringify(got.bodyweight[0]));
+});

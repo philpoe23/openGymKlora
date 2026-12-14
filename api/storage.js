@@ -735,7 +735,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       if (exact.outside) {
         sigs.delete(k);
         if (++outside <= 20) log.warn?.(`pocketbase: ${coll}/${r.key} was changed outside the API; its columns are used`);
-      } else if (hasRaw(coll)) rawAt.set(k, typeof r.raw === 'string' ? r.raw : JSON.stringify(item));
+      } else if (hasRaw(coll)) rawAt.set(k, JSON.stringify(item));
       const g = groupOf(at.docKey);
       if (at.meta) { g.meta = item; continue; }
       g.rows.push({ coll, key: r.key, item });
@@ -795,6 +795,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   function deleteRow(coll, rowKey) {
     // Never in PocketBase and not on its way: dropping the queued write is enough. A create that
     // is being sent right now will land, so it needs the delete after it.
+    rawAt.delete(rk(coll, rowKey));
     if (!ids.has(rk(coll, rowKey)) && !sigs.has(rk(coll, rowKey)) && inflight !== rk(coll, rowKey)) { queue.delete(rk(coll, rowKey)); return; }
     enqueue(coll, rowKey, { del: true });
   }
@@ -896,6 +897,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
           rejected++;
           if (op.coll === 'users') log.error?.(`pocketbase: USER ${op.rowKey} WAS NOT SAVED: PocketBase refused the row, and the account will be missing after a restart: ${e.message}`);
           else log.error?.(`pocketbase: write of ${op.coll}/${op.rowKey} refused, dropped: ${e.message}`);
+          // Not what PocketBase holds: the next write of that row must not be skipped (upsertExact).
+          rawAt.delete(k);
           if (queue.get(k) === op) queue.delete(k);
           continue;
         }
@@ -914,6 +917,18 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   // A split document (spec section 3): its lists become rows, each with a pos that changes only
   // when the row moves (records.js positions), the rows no longer there are deleted, and the meta
   // row is always written: it is how "the document exists" survives a restart.
+  // One row of a split document. A workout state row (hasRaw) whose item text and pos are what was
+  // last written or loaded, with a sig on record and nothing queued, is skipped before it is
+  // encoded: a push that logs one workout on a 2,000-workout profile encodes a handful of rows.
+  function upsertExact(coll, rowKey, item, pos, ctx) {
+    const k = rk(coll, rowKey);
+    if (!hasRaw(coll)) { if (coll !== 'training') posOf.set(k, pos); return upsertRow(coll, rowKey, item, pos, undefined, ctx); }
+    const text = JSON.stringify(item);
+    if (rawAt.get(k) === text && (posOf.get(k) ?? 0) === pos && sigs.has(k) && !queue.has(k)) return;
+    if (coll !== 'workout_state') posOf.set(k, pos);
+    rawAt.set(k, text);
+    upsertRow(coll, rowKey, item, pos, text, ctx);
+  }
   function writeShaped(docKey, text, { shape, owner }) {
     const { meta, rows } = splitDoc(shape, JSON.parse(text), owner);
     const ctx = owner ? { owner } : undefined;
@@ -930,15 +945,14 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       for (const r of list) {
         const k = rk(coll, r.key);
         const p = listed ? pos.get(r.key) : 0;
-        posOf.set(k, p);
         next.add(k);
-        upsertRow(coll, r.key, r.item, p, undefined, ctx);
+        upsertExact(coll, r.key, r.item, p, ctx);
       }
     }
     for (const k of prev) if (!next.has(k)) { const i = k.indexOf('\0'); posOf.delete(k); deleteRow(k.slice(0, i), k.slice(i + 1)); }
     // The meta row last: every row of the document points at its user, so the queue sends them in
     // the order queued, and a restart never sees a revision whose rows have not landed.
-    if (shape === 'training' || shape === 'state') upsertRow(metaCollOf(shape), metaKeyOf(shape, docKey, owner), meta, 0, undefined, ctx);
+    if (shape === 'training' || shape === 'state') upsertExact(metaCollOf(shape), metaKeyOf(shape, docKey, owner), meta, 0, ctx);
     else {
       upsertRow('documents', metaKeyOf(shape, docKey), meta);
       // Its blob row from before the split, if one is still there: this write replaces it.
