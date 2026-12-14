@@ -13,10 +13,11 @@
 // With PocketBase that is everything the API keeps: the records, the instance's keys (session
 // secret, push keys) and the coach's files as documents, progress photos and custom exercise
 // media as files. In PocketBase the records are rows a person can browse in its dashboard: db.json becomes the
-// users, credentials, push_subscriptions, invites and device_links collections (one row each),
-// each profile's workout document a workout_state row, and so on. Every row keeps the whole
-// record in its `data` field, which is what the API reads; the other columns (name, email,
-// admin, …) are copies to make the dashboard readable. Edit rows only with the API stopped: it
+// users, push_subscriptions and invites collections (one row each), each profile's workout
+// document a workout_state row, and so on. Every row keeps the whole record in its `data` field,
+// which is what the API reads; the other columns (name, email, admin, …) are copies to make the
+// dashboard readable. `users` is a PocketBase auth collection (record id = user id): a user's
+// secrets (the old password hash, reset and e-mail codes) go to hidden fields, never to `data`. Edit rows only with the API stopped: it
 // reads PocketBase once, at start-up, and its next write of a record replaces that row.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -85,32 +86,54 @@ export function createFileStorage(dir) {
 
 /* ---------------------------------------------------------------- PocketBase */
 
+// Checked on the real PocketBase v0.40.6 (docs/superpowers/specs/2026-12-14-pocketbase-auth-design.md,
+// appendix): an auth record may have no e-mail (`emailOptional`), and auth-with-password on a
+// collection whose authRule is null needs the superuser token (`authAsGuest` false). Both are
+// options of createPocketBaseStorage, so a test can play a PocketBase that behaves otherwise.
+const NO_EMAIL = '@no-email.invalid';
+
 // db.json, one collection per list: [field in db.json, collection, the field that names a row].
 const DB_PARTS = [
   ['users', 'users', 'id'],
-  ['creds', 'credentials', 'id'],
   ['subs', 'push_subscriptions', 'endpoint'],
-  ['invites', 'invites', 'code'],
-  ['deviceLinks', 'device_links', 'h']
+  ['invites', 'invites', 'code']
 ];
+// Collections of the passkey sign-in, deleted at start-up (spec section 1).
+const RETIRED = ['credentials', 'device_links'];
 const str = (v, n = 200) => (typeof v === 'string' ? v.slice(0, n) : '');
 // The readable copies of a row's record, per collection. `data` stays the record itself.
+// A user's e-mail, `legacyPw` and `secrets` are filled in by payloadOf; their fields come from usersSchema.
 const COLUMNS = {
-  users: d => ({ name: str(d.name), email: str(d.email), admin: d.admin === true }),
-  credentials: d => ({ user: str(d.userId), name: str(d.name) }),
+  users: d => ({ name: str(d.name, 40), admin: d.admin === true, disabled: d.disabled === true, googleId: str(d.google) }),
   push_subscriptions: d => ({ user: str(d.userId) }),
   invites: d => ({ note: str(d.note) }),
-  device_links: d => ({ user: str(d.userId) }),
   audit_log: d => ({ ts: +d.ts || 0, event: str(d.ev), user: str(d.uid), ok: d.ok !== false })
 };
 const COLUMN_TYPES = {
-  users: { name: 'text', email: 'text', admin: 'bool' },
-  credentials: { user: 'text', name: 'text' },
+  users: { name: 'text', admin: 'bool', disabled: 'bool', googleId: 'text' },
   push_subscriptions: { user: 'text' },
   invites: { note: 'text' },
-  device_links: { user: 'text' },
   audit_log: { ts: 'number', event: 'text', user: 'text', ok: 'bool' }
 };
+// A user row: the secrets go to hidden fields, never to `raw`/`data` (spec section 1).
+function splitUser(d) {
+  const { pw, pwReset, pwMail, ...rest } = d || {};
+  const pub = { ...rest };
+  if (pw) { const { h, ...meta } = pw; pub.pw = meta; }
+  const secrets = {};
+  if (pwReset) secrets.pwReset = pwReset;
+  if (pwMail) secrets.pwMail = pwMail;
+  return { pub, legacyPw: pw && typeof pw.h === 'string' ? pw.h : '', secrets: Object.keys(secrets).length ? secrets : null };
+}
+function joinUser(pub, legacyPw, secrets) {
+  const u = { ...pub };
+  if (legacyPw) u.pw = { ...(u.pw || {}), h: legacyPw };
+  if (secrets?.pwReset) u.pwReset = secrets.pwReset;
+  if (secrets?.pwMail) u.pwMail = secrets.pwMail;
+  return u;
+}
+// Key order inside `pw` must survive the round trip ({h, set} as server.js writes it), so `h` goes first again.
+function orderPw(u) { if (u.pw && 'h' in u.pw) { const { h, ...m } = u.pw; u.pw = { h, ...m }; } return u; }
 // Whole documents, one row each, and where their keys come from.
 const DOCS = [
   ['workout_state', /^state-([A-Za-z0-9_-]+)\.json$/, k => `state-${k}.json`],
@@ -130,7 +153,25 @@ function docKeyOf(coll, rowKey) {
   const d = DOCS.find(x => x[0] === coll);
   return d ? d[2](rowKey) : rowKey;
 }
-function schemaFor(name) {
+function usersSchema({ emailOptional = true } = {}) {
+  const fields = [
+    { name: 'id', type: 'text', primaryKey: true, system: true, required: true, pattern: '^[A-Za-z0-9_-]+$', min: 15, max: 32, autogeneratePattern: '[a-z0-9]{15}' },
+    { name: 'email', type: 'email', system: true, required: !emailOptional },
+    { name: 'key', type: 'text', required: true, max: 4000 },
+    ...Object.entries(COLUMN_TYPES.users).map(([name, type]) => ({ name, type })),
+    { name: 'legacyPw', type: 'text', hidden: true, max: 1000 },
+    { name: 'secrets', type: 'json', hidden: true, maxSize: 65536 },
+    { name: 'pos', type: 'number' }, { name: 'raw', type: 'text', max: JSON_MAX }, { name: 'data', type: 'json', maxSize: JSON_MAX },
+    { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+    { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true }
+  ];
+  // Only a superuser (the API, and you in the dashboard) reads or writes; nobody signs in to PocketBase directly yet (sub-project 4).
+  return { name: 'users', type: 'auth', fields, indexes: ['CREATE UNIQUE INDEX idx_users_key ON users (`key`)'],
+    listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null, authRule: null,
+    passwordAuth: { enabled: true, identityFields: ['email'] }, oauth2: { enabled: false }, otp: { enabled: false }, mfa: { enabled: false } };
+}
+function schemaFor(name, opts) {
+  if (name === 'users') return usersSchema(opts);
   const fields = [{ name: 'key', type: 'text', required: true, max: 4000 }];
   if (name === 'files') {
     fields.push({ name: 'mime', type: 'text', max: 100 }, { name: 'size', type: 'number' },
@@ -158,17 +199,17 @@ const quote = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") +
  * A PocketBase storage, loaded and ready. `url` is where PocketBase listens (http://pocketbase:8090),
  * `email`/`password` a superuser's. Waits up to `waitMs` for PocketBase to come up.
  */
-export async function createPocketBaseStorage({ url, email, password, waitMs = 60000, log = console, fetchImpl = fetch, backupCron = '0 3 * * *' } = {}) {
+export async function createPocketBaseStorage({ url, email, password, waitMs = 60000, log = console, fetchImpl = fetch, backupCron = '0 3 * * *', emailOptional = true, authAsGuest = false } = {}) {
   if (!url || !email || !password) throw new Error('STORAGE=pocketbase needs POCKETBASE_URL, PB_ADMIN_EMAIL and PB_ADMIN_PASSWORD');
   const base = url.replace(/\/+$/, '');
   let token = null;
 
-  async function raw(method, p, { body, form } = {}) {
+  async function raw(method, p, { body, form, guest = false } = {}) {
     let res;
     try {
       res = await fetchImpl(base + p, {
         method,
-        headers: { ...(token ? { Authorization: token } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        headers: { ...(token && !guest ? { Authorization: token } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         body: form || (body !== undefined ? JSON.stringify(body) : undefined)
       });
     } catch (e) { throw new PbError(0, 'PocketBase unreachable: ' + (e.cause?.code || e.message), true); }
@@ -208,9 +249,13 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     }
   }
 
-  const ours = (c, name) => c.type === 'base' && c.fields?.some(f => f.name === 'key') && c.fields.some(f => f.name === (name === 'files' ? 'file' : 'data'));
+  const shaped = (c, name) => c.fields?.some(f => f.name === 'key') && c.fields.some(f => f.name === (name === 'files' ? 'file' : 'data'));
+  const ours = (c, name) => (name === 'users' ? c.type === 'auth' : c.type === 'base') && shaped(c, name);
+  const schemaOpts = { emailOptional };
   for (const name of COLLECTIONS) {
     let have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
+    // Ours from before sign-in moved to PocketBase: a base collection, which cannot change type.
+    if (have && name === 'users' && have.type === 'base' && shaped(have, name)) throw new Error('pocketbase: users needs converting (Task 4)');
     if (have && !ours(have, name)) {
       // A fresh PocketBase ships a `users` collection of its own (type auth, for app sign-ins),
       // which takes no rows of ours. Replaced while it is empty; anything else is left to a person.
@@ -221,10 +266,10 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
         have = null;
       } else throw new Error(`pocketbase: a collection named ${name} already exists and is not one of ours (type ${have.type}): rename or remove it in the dashboard`);
     }
-    if (!have) { await call('POST', '/api/collections', { body: schemaFor(name) }); log.log?.(`pocketbase: created collection ${name}`); }
+    if (!have) { await call('POST', '/api/collections', { body: schemaFor(name, schemaOpts) }); log.log?.(`pocketbase: created collection ${name}`); }
     else {
       // A field added since the collection was made (`raw`): added to it, nothing else changed.
-      const want = schemaFor(name).fields.filter(f => !have.fields.some(h => h.name === f.name));
+      const want = schemaFor(name, schemaOpts).fields.filter(f => !have.fields.some(h => h.name === f.name));
       // And the file size cap, raised when exercise videos moved in.
       const fileField = have.fields.find(f => f.name === 'file' && f.type === 'file');
       const grow = fileField && (fileField.maxSize || 0) < FILE_MAX;
@@ -234,6 +279,11 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
         log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : [])].join(', ')})`);
       }
     }
+  }
+  // Passkey public keys and device-link hashes: nothing reads them any more.
+  for (const name of RETIRED) {
+    const have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
+    if (have && have.fields?.some(f => f.name === 'key')) { await call('DELETE', `/api/collections/${name}`); log.log?.(`pocketbase: removed the ${name} collection (passkeys are gone)`); }
   }
   // Nightly backups of the whole database, kept for a week, unless set otherwise in the dashboard.
   try {
@@ -269,13 +319,33 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   // PocketBase hands a json field back with its keys sorted, so a row is compared in that form:
   // otherwise the first save after every start rewrites each row (5000 of them for the audit log).
   const sigOf = payload => JSON.stringify(sortKeys(payload));
-  const payloadOf = (coll, rowKey, data, pos, raw = JSON.stringify(data)) => ({ key: rowKey, pos, raw, data, ...(COLUMNS[coll] ? COLUMNS[coll](data || {}) : {}) });
+  // A user's payload carries the split (secrets to hidden fields), and an e-mail: a placeholder
+  // when PocketBase insists on one and the account has none.
+  const payloadOf = (coll, rowKey, data, pos, raw = JSON.stringify(data)) => {
+    if (coll !== 'users') return { key: rowKey, pos, raw, data, ...(COLUMNS[coll] ? COLUMNS[coll](data || {}) : {}) };
+    const { pub, legacyPw, secrets } = splitUser(data);
+    const email = str(data?.email, 300) || (emailOptional ? '' : rowKey + NO_EMAIL);
+    return { key: rowKey, pos, raw: JSON.stringify(pub), data: pub, email, legacyPw, secrets, ...COLUMNS.users(data || {}) };
+  };
   // A row's record as the API wrote it: `raw`, or, for a row without one, its `data`.
   const rawOf = r => (typeof r.raw === 'string' && r.raw ? r.raw : JSON.stringify(r.data));
+  // A user row back together: `raw` plus the hidden fields. `raw` holds the e-mail the API wrote
+  // (or none); the column may hold the placeholder, which never goes back to db.json.
+  const userOf = r => {
+    const u = orderPw(joinUser(JSON.parse(rawOf(r)) || {}, r.legacyPw, r.secrets));
+    if (typeof u.email === 'string' && u.email.endsWith(NO_EMAIL)) delete u.email;
+    return u;
+  };
 
   for (const [field, coll] of DB_PARTS) {
     for (const r of await listAll(coll)) {
       ids.set(rk(coll, r.key), r.id);
+      if (coll === 'users') {
+        const u = userOf(r);
+        sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, u, r.pos)));
+        dbRows[field].set(r.key, JSON.stringify(u));
+        continue;
+      }
       sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, r.data, r.pos, rawOf(r))));
       dbRows[field].set(r.key, rawOf(r));
     }
@@ -350,7 +420,10 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     let rec = null;
     if (id) rec = await send('PATCH', `/api/collections/${coll}/records/${id}`).catch(e => { if (e.status === 404) return null; throw e; });
     if (!rec) {
-      try { rec = await send('POST', `/api/collections/${coll}/records`); }
+      // A user record is created under the user's id, with a random password nobody knows
+      // (PocketBase requires one; the real one is set later through userPasswordSet).
+      const body = coll === 'users' ? (() => { const pw = crypto.randomBytes(48).toString('base64url'); return { ...op.payload, id: rowKey, password: pw, passwordConfirm: pw }; })() : null;
+      try { rec = body ? await call('POST', `/api/collections/${coll}/records`, { body }) : await send('POST', `/api/collections/${coll}/records`); }
       catch (e) {
         // Already there under another id (written by an earlier run that stopped mid-way).
         if (e.status !== 400) throw e;
@@ -530,6 +603,27 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       if (failing) return { ok: false, error: failing, pending: queue.size };
       return { ok: true, pending: queue.size, rejected };
     },
+    /**
+     * Whether `pw` is the password PocketBase holds for user `id` (signed in by `email`). A wrong
+     * password, or one that signs in someone else, is false. Throws a transient PbError while
+     * PocketBase is unreachable, failing (5xx) or rate-limiting (429).
+     */
+    async userPasswordCheck(id, email, pw) {
+      const p = '/api/collections/users/auth-with-password';
+      const opts = { body: { identity: email, password: pw }, guest: authAsGuest };
+      let res = await raw('POST', p, opts);
+      // As in call(): an expired superuser token makes PocketBase treat us as a guest (403).
+      if (!authAsGuest && (res.status === 401 || res.status === 403)) { await res.body?.cancel?.(); await auth(); res = await raw('POST', p, opts); }
+      if (res.status === 400) { await res.body?.cancel?.(); return false; }
+      if (!res.ok) { await res.body?.cancel?.(); throw new PbError(res.status, 'PocketBase password check: ' + res.status, res.status >= 500 || res.status === 429); }
+      const j = await res.json().catch(() => ({}));
+      return j?.record?.id === id;
+    },
+    /** Sets user `id`'s password in PocketBase, once every queued write (the user's row) has landed. Throws on failure. */
+    async userPasswordSet(id, pw) {
+      await store.idle();
+      await call('PATCH', `/api/collections/users/records/${encodeURIComponent(id)}`, { body: { password: pw, passwordConfirm: pw } });
+    },
     close() { /* nothing held open */ }
   };
   return store;
@@ -628,7 +722,8 @@ export async function migrateFiles(files, pb, { reopen, log = console } = {}) {
       return [...byId.values()].sort().join('\n');
     }
     const v = JSON.parse(t);
-    // Read back from rows, db.json always has every list (an older file may lack deviceLinks).
+    // Read back from rows, db.json always has every list (an older file may lack one). The
+    // passkey lists (creds, deviceLinks) are no longer rows: they go to db.extra and back as they were.
     if (k === 'db.json') for (const [f] of DB_PARTS) if (!Array.isArray(v[f])) v[f] = [];
     return JSON.stringify(sortKeys(v));
   };

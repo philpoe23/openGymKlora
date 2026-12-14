@@ -17,6 +17,8 @@ async function fake(t, opts) { const pb = await startFakePocketBase(opts); t.aft
 const open = (pb, extra = {}) => createPocketBaseStorage({ url: pb.url, email: pb.email, password: pb.password, log: silent, waitMs: 2000, ...extra });
 const writesSeen = pb => pb.requests.filter(r => r.method !== 'GET' && r.path.includes('/records')).length;
 const row = (pb, coll, key) => pb.rows(coll).find(r => r.key === key);
+// User ids as the API makes them: they are PocketBase record ids of the users auth collection (15-32 chars).
+const [U1, U2, U3] = ['user-one-0000001', 'user-two-0000002', 'user-three-00003'];
 const parsedLines = t => t.trim().split('\n').map(l => JSON.parse(l));
 
 /* ------------------------------------------------------------------ files */
@@ -75,7 +77,8 @@ test('pocketbase: start-up creates the collections, replaces the stock users one
   const pb = await fake(t);
   assert.equal(pb.collection('users').type, 'auth');
   const s = await open(pb);
-  for (const name of COLLECTIONS) assert.equal(pb.collection(name)?.type, 'base', name);
+  for (const name of COLLECTIONS) assert.equal(pb.collection(name)?.type, name === 'users' ? 'auth' : 'base', name);
+  assert.ok(pb.collection('users').fields.some(f => f.name === 'key'), 'ours, not the stock one');
   assert.ok(pb.collection('files').fields.some(f => f.name === 'file' && f.protected));
   assert.equal(pb.settings().backups.cron, '0 3 * * *');
   assert.equal(pb.settings().meta.appName, 'Klora');
@@ -138,11 +141,11 @@ test('pocketbase: db.json becomes one row per item, order kept, removals delete 
   const pb = await fake(t);
   const s = await open(pb);
   const db = {
-    users: [{ id: 'u2', name: 'Bea', email: 'bea@x.io' }, { id: 'u1', name: "O'Neil \\ A", email: 'a@x.io', admin: true }, { id: 'u3', name: 'Cy' }],
-    creds: [{ id: 'c1', userId: 'u1', name: 'Pixel' }],
-    subs: [{ endpoint: 'https://push.example/1', userId: 'u1' }],
+    users: [{ id: U2, name: 'Bea', email: 'bea@x.io' }, { id: U1, name: "O'Neil \\ A", email: 'a@x.io', admin: true }, { id: U3, name: 'Cy' }],
+    creds: [{ id: 'c1', userId: U1, name: 'Pixel' }],
+    subs: [{ endpoint: 'https://push.example/1', userId: U1 }],
     invites: [{ code: 'INV1', note: 'gym' }],
-    deviceLinks: [{ h: 'abc', userId: 'u2', exp: 1 }],
+    deviceLinks: [{ h: 'abc', userId: U2, exp: 1 }],
     nextId: 7
   };
   s.write('db.json', JSON.stringify(db));
@@ -150,27 +153,28 @@ test('pocketbase: db.json becomes one row per item, order kept, removals delete 
   const users = pb.rows('users');
   assert.equal(users.length, 3);
   assert.deepEqual(users.map(u => [u.key, u.name, u.email, u.admin, u.pos]),
-    [['u2', 'Bea', 'bea@x.io', false, 0], ['u1', "O'Neil \\ A", 'a@x.io', true, 1], ['u3', 'Cy', '', false, 2]]);
-  assert.deepEqual(row(pb, 'credentials', 'c1').user, 'u1');
-  assert.deepEqual(row(pb, 'push_subscriptions', 'https://push.example/1').user, 'u1');
+    [[U2, 'Bea', 'bea@x.io', false, 0], [U1, "O'Neil \\ A", 'a@x.io', true, 1], [U3, 'Cy', '', false, 2]]);
+  assert.deepEqual(row(pb, 'push_subscriptions', 'https://push.example/1').user, U1);
   assert.deepEqual(row(pb, 'invites', 'INV1').note, 'gym');
-  assert.deepEqual(row(pb, 'device_links', 'abc').user, 'u2');
-  assert.deepEqual(row(pb, 'documents', 'db.extra').data, { nextId: 7 });
+  // The passkey lists are no longer rows of their own: they stay in db.json, through db.extra.
+  assert.equal(pb.collection('credentials'), null);
+  assert.equal(pb.collection('device_links'), null);
+  assert.deepEqual(row(pb, 'documents', 'db.extra').data, { nextId: 7, creds: db.creds, deviceLinks: db.deviceLinks });
 
   const back = await open(pb);
   assert.deepEqual(JSON.parse(back.read('db.json')), db);
-  assert.deepEqual(JSON.parse(back.read('db.json')).users.map(u => u.id), ['u2', 'u1', 'u3']);
+  assert.deepEqual(JSON.parse(back.read('db.json')).users.map(u => u.id), [U2, U1, U3]);
   assert.ok(back.version('db.json'));
 
   // u1 leaves (by the user's own key — the one with a quote and backslash), u3 is renamed.
   const next = JSON.parse(back.read('db.json'));
-  next.users = next.users.filter(u => u.id !== 'u1');
+  next.users = next.users.filter(u => u.id !== U1);
   next.users[1].name = 'Cyrus';
   back.write('db.json', JSON.stringify(next));
   await back.idle();
-  assert.deepEqual(pb.rows('users').map(u => u.key).sort(), ['u2', 'u3']);
-  assert.equal(row(pb, 'users', 'u3').name, 'Cyrus');
-  assert.deepEqual(JSON.parse((await open(pb)).read('db.json')).users.map(u => u.id), ['u2', 'u3']);
+  assert.deepEqual(pb.rows('users').map(u => u.key).sort(), [U2, U3].sort());
+  assert.equal(row(pb, 'users', U3).name, 'Cyrus');
+  assert.deepEqual(JSON.parse((await open(pb)).read('db.json')).users.map(u => u.id), [U2, U3]);
 });
 
 test('pocketbase: a record reads back as the exact text written, not with its keys sorted', async t => {
@@ -179,7 +183,7 @@ test('pocketbase: a record reads back as the exact text written, not with its ke
   const pb = await fake(t);
   const s = await open(pb);
   const state = '{"z":1,"workouts":[{"start":2,"d":"2026-12-01","id":"w1"}],"a":{"y":1,"b":2}}';
-  const db = '{"users":[{"name":"B","id":"u2","admin":true}],"creds":[],"subs":[],"invites":[],"deviceLinks":[]}';
+  const db = '{"users":[{"name":"B","id":"user-two-0000002","admin":true}],"creds":[],"subs":[],"invites":[],"deviceLinks":[]}';
   const audit = '{"ts":5,"id":1,"ev":"login"}\n';
   s.write('state-u2.json', state);
   s.write('db.json', db);
@@ -187,7 +191,7 @@ test('pocketbase: a record reads back as the exact text written, not with its ke
   await s.idle();
   const s2 = await open(pb);
   assert.equal(s2.read('state-u2.json'), state);
-  assert.equal(JSON.stringify(JSON.parse(s2.read('db.json')).users), '[{"name":"B","id":"u2","admin":true}]');
+  assert.equal(JSON.stringify(JSON.parse(s2.read('db.json')).users), '[{"name":"B","id":"user-two-0000002","admin":true}]');
   assert.equal(s2.read('audit.log'), audit);
   assert.deepEqual(Object.keys(row(pb, 'workout_state', 'u2').data), ['a', 'workouts', 'z'], 'the browsable copy is PocketBase-sorted');
 });
@@ -195,13 +199,13 @@ test('pocketbase: a record reads back as the exact text written, not with its ke
 test('pocketbase: rewriting unchanged records after a restart sends nothing (keys come back sorted)', async t => {
   const pb = await fake(t);
   const s = await open(pb);
-  const db = { users: [{ id: 'u1', name: 'A', email: 'a@x.io' }], creds: [], subs: [], invites: [], deviceLinks: [] };
+  const db = { users: [{ id: U1, name: 'A', email: 'a@x.io' }], creds: [], subs: [], invites: [], deviceLinks: [] };
   const audit = '{"id":1,"ts":5,"ev":"login","uid":"u1","ok":true}\n{"id":2,"ts":6,"ev":"x"}\n';
   s.write('db.json', JSON.stringify(db));
   s.write('audit.log', audit);
   s.write('state-u1.json', '{"workouts":[],"_rev":1}');
   await s.idle();
-  assert.deepEqual(Object.keys(row(pb, 'users', 'u1').data), ['email', 'id', 'name']);   // as PocketBase hands it back
+  assert.deepEqual(Object.keys(row(pb, 'users', U1).data), ['email', 'id', 'name']);   // as PocketBase hands it back
   const s2 = await open(pb);
   const before = writesSeen(pb);
   s2.write('db.json', JSON.stringify(db));
@@ -421,9 +425,9 @@ test('pocketbase: rapid writes to one document coalesce, the last one wins', asy
 
 function realisticDataDir(dir) {
   const w = (k, v) => { fs.mkdirSync(path.dirname(path.join(dir, k)), { recursive: true }); fs.writeFileSync(path.join(dir, k), typeof v === 'string' || Buffer.isBuffer(v) ? v : JSON.stringify(v, null, 2)); };
-  // An older db.json: no deviceLinks list yet.
+  // An older db.json: no deviceLinks list yet, and passkeys (creds), which now ride along in db.extra.
   w('db.json', {
-    users: [{ id: 'u1', name: 'Ana', email: 'ana@x.io', admin: true, created: 1 }, { id: 'u2', name: 'Ben', email: 'ben@x.io' }],
+    users: [{ id: U1, name: 'Ana', email: 'ana@x.io', admin: true, created: 1, pw: { h: '$scrypt$v=1$ln=15,r=8,p=1$c2FsdA==$a2V5a2V5a2V5a2V5a2V5aw==', set: 1 } }, { id: U2, name: 'Ben', email: 'ben@x.io' }],
     creds: [{ id: 'cred-1', userId: 'u1', name: 'Phone', publicKey: 'AAEC', counter: 3 }],
     subs: [{ endpoint: 'https://fcm.example/send/1', userId: 'u1', keys: { p256dh: 'x', auth: 'y' } }],
     invites: [{ code: 'ABCD1234', note: 'Ben', usedBy: 'u2' }]
@@ -458,14 +462,15 @@ test('migrateFiles: copies a DATA_DIR into an empty PocketBase, verifies it, the
   assert.equal(summary.photos, 1);
   assert.equal(summary.media, 1);
 
-  assert.deepEqual(pb.rows('users').map(u => [u.key, u.name, u.admin]), [['u1', 'Ana', true], ['u2', 'Ben', false]]);
-  assert.equal(pb.rows('credentials')[0].key, 'cred-1');
+  assert.deepEqual(pb.rows('users').map(u => [u.key, u.name, u.admin]), [[U1, 'Ana', true], [U2, 'Ben', false]]);
+  assert.equal(row(pb, 'users', U1).legacyPw.slice(0, 7), '$scrypt');
+  assert.equal(row(pb, 'documents', 'db.extra').data.creds[0].id, 'cred-1');
   assert.equal(pb.rows('push_subscriptions')[0].key, 'https://fcm.example/send/1');
   assert.equal(pb.rows('invites')[0].key, 'ABCD1234');
   assert.deepEqual(pb.rows('workout_state').map(r => r.key).sort(), ['u1', 'u2']);
   assert.deepEqual(pb.rows('training').map(r => r.key), ['u1']);
   assert.deepEqual(pb.rows('photo_albums').map(r => r.key), ['u1']);
-  assert.deepEqual(pb.rows('documents').map(r => r.key).sort(), ['_keys/secret.json', '_keys/vapid.json', '_klora/migrated.json', 'bookings.json', 'coach.json', 'coach/u1.json', 'forms.json', 'programs.json', 'uploads/u1/gc.json']);
+  assert.deepEqual(pb.rows('documents').map(r => r.key).sort(), ['_keys/secret.json', '_keys/vapid.json', '_klora/migrated.json', 'bookings.json', 'coach.json', 'coach/u1.json', 'db.extra', 'forms.json', 'programs.json', 'uploads/u1/gc.json']);
   assert.deepEqual(pb.rows('audit_log').map(r => r.key), ['1', '2']);
   assert.equal(row(pb, 'audit_log', '2').data.name, 'Ben');      // the later line for an id wins
   assert.deepEqual(pb.fileBytes('files', row(pb, 'files', 'photos/u1/front.jpg').id), jpg);
@@ -531,10 +536,100 @@ test('openStorage: STORAGE=json is the files; STORAGE=pocketbase moves DATA_DIR 
   assert.equal(pb.settings().backups.cron, '0 4 * * *');
   const marker = JSON.parse(s.read('_klora/migrated.json'));
   assert.equal(marker.documents, 14);
-  assert.deepEqual(JSON.parse(s.read('db.json')).users.map(u => u.id), ['u1', 'u2']);
+  assert.deepEqual(JSON.parse(s.read('db.json')).users.map(u => u.id), [U1, U2]);
 
   fs.writeFileSync(path.join(dir, 'state-u9.json'), '{"late":true}');    // written to the files after the move
   const s2 = await openStorage({ dataDir: dir, env, log: silent });
   assert.deepEqual(JSON.parse(s2.read('_klora/migrated.json')), marker);
   assert.equal(s2.read('state-u9.json'), null);
+});
+
+/* ------------------------------------------------------------------ users as an auth collection */
+
+const UID = 'Ab-_cdEFgh123456';
+const userDb = (u = {}) => JSON.stringify({ users: [{ id: UID, name: 'Ann', email: 'ann@x.test', created: '2026-01-01T00:00:00.000Z', sv: 2, pw: { h: '$scrypt$v=1$ln=15,r=8,p=1$c2FsdA==$a2V5a2V5a2V5a2V5a2V5aw==', set: '2026-01-01T00:00:00.000Z' }, pwReset: { h: 'abc', exp: 1, by: 'x' }, ...u }], subs: [], invites: [] });
+
+test('pocketbase: users is an auth collection, record id = user id, no secret in raw or data', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.write('db.json', userDb());
+  await s.idle();
+  assert.equal(pb.collection('users').type, 'auth');
+  const r = row(pb, 'users', UID);
+  assert.equal(r.id, UID);
+  assert.equal(r.email, 'ann@x.test');
+  assert.equal(r.name, 'Ann');
+  assert.match(r.legacyPw, /^\$scrypt\$/);
+  assert.deepEqual(r.secrets, { pwReset: { by: 'x', exp: 1, h: 'abc' } });
+  assert.ok(!r.raw.includes('scrypt') && !r.raw.includes('"abc"'));
+  assert.ok(!JSON.stringify(r.data).includes('scrypt'));
+  assert.ok(pb.passwordOf('users', UID).length >= 40);              // a random one nobody knows
+  s.close();
+  const again = await open(pb);
+  assert.deepEqual(JSON.parse(again.read('db.json')).users[0], JSON.parse(userDb()).users[0]);
+  const before = writesSeen(pb);
+  again.write('db.json', again.read('db.json'));
+  await again.idle();
+  assert.equal(writesSeen(pb), before);                              // nothing rewritten after a restart
+  again.close();
+});
+
+test('pocketbase: a moved password keeps no hash anywhere', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.write('db.json', userDb({ pw: { pb: true, set: '2026-02-02T00:00:00.000Z' }, pwReset: undefined }));
+  await s.idle();
+  const r = row(pb, 'users', UID);
+  assert.equal(r.legacyPw, '');
+  assert.deepEqual(JSON.parse(r.raw).pw, { pb: true, set: '2026-02-02T00:00:00.000Z' });
+  s.close();
+});
+
+test('pocketbase: userPasswordSet then userPasswordCheck', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.write('db.json', userDb());
+  await s.userPasswordSet(UID, 'correct horse 1');                   // waits for the row to exist
+  assert.equal(pb.passwordOf('users', UID), 'correct horse 1');
+  assert.equal(await s.userPasswordCheck(UID, 'ann@x.test', 'correct horse 1'), true);
+  assert.equal(await s.userPasswordCheck(UID, 'ann@x.test', 'wrong'), false);
+  assert.equal(await s.userPasswordCheck('Someone_else_123', 'ann@x.test', 'correct horse 1'), false);
+  pb.down(true);
+  await assert.rejects(s.userPasswordCheck(UID, 'ann@x.test', 'correct horse 1'), e => e.transient === true);
+  pb.down(false);
+  s.close();
+});
+
+test('pocketbase: an account with no e-mail', async t => {
+  // A PocketBase that insists on an e-mail gets a placeholder that never reaches db.json.
+  const pb = await fake(t, { emailOptional: false });
+  const s = await open(pb, { emailOptional: false });
+  s.write('db.json', userDb({ email: undefined }));
+  await s.idle();
+  assert.equal(row(pb, 'users', UID).email, `${UID}@no-email.invalid`);
+  s.close();
+  const again = await open(pb, { emailOptional: false });
+  assert.equal(JSON.parse(again.read('db.json')).users[0].email, undefined);
+  again.close();
+});
+
+test('pocketbase: credentials and device_links are deleted, and not in COLLECTIONS', async t => {
+  const pb = await fake(t);
+  const tok = await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json();
+  for (const name of ['credentials', 'device_links']) {
+    await fetch(pb.url + '/api/collections', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok.token }, body: JSON.stringify({ name, fields: [{ name: 'key', type: 'text' }, { name: 'data', type: 'json' }] }) });
+  }
+  const s = await open(pb);
+  assert.equal(pb.collection('credentials'), null);
+  assert.equal(pb.collection('device_links'), null);
+  assert.ok(!COLLECTIONS.includes('credentials') && !COLLECTIONS.includes('device_links'));
+  s.close();
+});
+
+test('pocketbase: a base users collection of ours (from before) is not used as it is', async t => {
+  const pb = await fake(t, { withStockUsers: false });
+  const tok = await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json();
+  await fetch(pb.url + '/api/collections', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok.token }, body: JSON.stringify({ name: 'users', fields: [{ name: 'key', type: 'text' }, { name: 'data', type: 'json' }] }) });
+  await assert.rejects(open(pb), /users needs converting/);
+  assert.equal(pb.collection('users').type, 'base');                 // left alone
 });
