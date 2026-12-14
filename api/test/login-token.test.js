@@ -42,7 +42,9 @@ async function startServer(t) {
 }
 
 async function register(h, name, ip) {
-  const r = await h.req('POST', '/api/register/password', { body: { name, password: GOOD }, ip });
+  // An e-mail is required to register (spec 2026-12-14-pocketbase-auth, section 2).
+  const email = name.toLowerCase().replace(/[^a-z0-9]/g, '') + '@example.com';
+  const r = await h.req('POST', '/api/register/password', { body: { name, password: GOOD, email }, ip });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   return r.body.user;
 }

@@ -115,7 +115,8 @@ const user = (id, name, extra = {}) => ({ id, name, created: new Date().toISOStr
 const withPassword = (id, name) => user(id, name, { pw: { h: pwHash, set: new Date().toISOString() } });
 
 
-const registerPassword = (h, name, ip) => h.req('POST', '/api/register/password', { body: { name, password: GOOD }, ip });
+// An e-mail is required to register (spec 2026-12-14-pocketbase-auth, section 2).
+const registerPassword = (h, name, ip) => h.req('POST', '/api/register/password', { body: { name, password: GOOD, email: name.toLowerCase() + '@example.com' }, ip });
 async function registerPasskey(h, name, ip) {
   const opt = await h.req('POST', '/api/register/options', { body: { name }, ip });
   assert.equal(opt.status, 200);

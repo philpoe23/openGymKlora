@@ -38,8 +38,17 @@ export function createPasswords({ store, save, log = console }) {
         return ok;
       }
       if (local || rec.pb !== true || !user.email) return false;
+      // Unreachable, 5xx or 429 is busy. So is anything else (the superuser sign-in refused, a
+      // 404 from a wrong URL): a sign-in must never answer 500 for a PocketBase configuration
+      // problem, and it is not a wrong password either. That one is logged, once per message.
       try { return await store.userPasswordCheck(user.id, user.email, pw); }
-      catch (e) { if (e.transient) throw new BusyError('PocketBase could not check the password'); throw e; }
+      catch (e) {
+        if (!e.transient && !warned.has('check:' + e.message)) {
+          warned.add('check:' + e.message);
+          log.error?.(`passwords: PocketBase cannot check passwords: ${e.message}. Sign-ins answer "busy" until this is fixed.`);
+        }
+        throw new BusyError('PocketBase could not check the password');
+      }
     },
     afterSet(user, rec, pw) {
       if (local || !rec || typeof rec.h !== 'string' || !user.email) return;

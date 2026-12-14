@@ -727,9 +727,10 @@ paths:
         registration apply: on an invite-only instance the code is checked first, checked
         again after hashing, and burned. The password must be 10–256 characters and not one
         of the passwords guessing scripts try first; no two profiles with a password may
-        share a name. An optional `email` is stored as the profile's sign-in e-mail (see
-        `POST /api/account/email`); one that is not an address is refused with `400
-        email-invalid`, one that is in use with `409 email-taken`. Both are asked only after the
+        share a name. `email` is required (PocketBase checks the password by it) and is
+        stored as the profile's sign-in e-mail (see `POST /api/account/email`); a missing or
+        empty one is refused with `400 email-required`, one that is not an address with `400
+        email-invalid`, one that is in use with `409 email-taken`. The last is asked only after the
         hash and the second invite check, so without a valid code it is never answered,
         which counts against the caller's address like a wrong invite code. **Not**
         CSRF-exempt.
@@ -740,13 +741,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, password]
+              required: [name, password, email]
               properties:
                 name: { type: string, maxLength: 40 }
                 password: { type: string, minLength: 8, maxLength: 256 }
                 code: { type: string, description: Invite code (INVITE_ONLY only). }
-                email: { type: string, maxLength: 254, description: Optional sign-in e-mail. }
-            example: { name: "Ada", password: "correct horse battery staple", code: "3F9C21A07B54D688" }
+                email: { type: string, maxLength: 254, description: Sign-in e-mail (required). }
+            example: { name: "Ada", password: "correct horse battery staple", email: "ada@example.com", code: "3F9C21A07B54D688" }
       responses:
         '200':
           description: Registered and signed in. The session cookie is set.
@@ -763,13 +764,14 @@ paths:
         '400':
           description: >-
             The password breaks the policy with `too-short` (under 8 characters), `too-long`
-            (over 256) or `too-common`; a field is `missing`; or `email-invalid`: the
-            `email` given is not an e-mail address.
+            (over 256) or `too-common`; a field is `missing`; `email-required`: no `email`
+            given; or `email-invalid`: the `email` given is not an e-mail address.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               examples:
                 policy: { value: { error: "this password is too easy to guess", code: "too-common" } }
+                emailRequired: { value: { error: "enter your e-mail address", code: "email-required" } }
                 email: { value: { error: "that is not an e-mail address", code: "email-invalid" } }
         '403':
           description: Invite-only and the code is missing, used or revoked.
@@ -913,8 +915,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
           description: >-
-            No acceptable proof: `current-required`, `current-wrong`, `passkey-required`
-            (no password yet, so a passkey has to confirm), or `passkey` (the assertion did
+            No acceptable proof: `current-required`, `current-wrong`, `password-required`
+            (no password yet: set one with "Forgot password"), or `passkey` (the assertion did
             not verify or belongs to another profile).
           content:
             application/json:
@@ -964,17 +966,20 @@ paths:
     post:
       tags: [password]
       operationId: setAccountEmail
-      summary: Set, change or remove the e-mail this profile may sign in with
+      summary: Set or change the e-mail this profile signs in with
       description: |
         An e-mail address to type at `POST /api/login/password` instead of the profile
-        name. No mail is ever sent to it (there is no verification and no reset mail;
-        resets stay the admin's one-time code), so it is only an identifier. Stored
-        trimmed, NFKC-normalised and lower-cased; at most 254 characters; unique across
-        every profile, and never another password-holding profile's name. An empty or null
-        `email` removes it (as `DELETE` does).
+        name; PocketBase checks the password by it. Stored trimmed, NFKC-normalised and
+        lower-cased; at most 254 characters; unique across every profile, and never another
+        password-holding profile's name. It can be changed, never removed: an empty or null
+        `email` is refused with `400 email-required` (as `DELETE` is). A profile without one
+        is flagged `needsEmail` in SessionUser.
 
         The body carries the same proof as setting a password (see OwnerProof): a session
-        alone is never enough. Saving the address the profile already has answers 200 with
+        alone is never enough, except for a profile with neither an e-mail nor a password
+        (a Google profile whose address belonged to someone else), which gives its first
+        address with no proof. Once saved, a password still held as an old scrypt hash moves
+        to PocketBase. Saving the address the profile already has answers 200 with
         no proof asked. An address in use by another profile is refused only after the
         proof, with `409 email-taken`, and counts against the caller's address and account
         (20 free, then 30 s doubling to 15 min), so the answer never costs less than a
@@ -995,7 +1000,7 @@ paths:
             example: { email: "ada@example.com", current: "correct horse battery staple" }
       responses:
         '200':
-          description: Saved (or removed).
+          description: Saved.
           content:
             application/json:
               schema:
@@ -1005,11 +1010,15 @@ paths:
                   email: { oneOf: [{ type: string }, { type: 'null' }], description: The address as stored. }
               example: { ok: true, email: "ada@example.com" }
         '400':
-          description: Not an e-mail address.
+          description: >-
+            `email-required`: `email` empty or null (an address cannot be removed); or
+            `email-invalid`: not an e-mail address.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-              example: { error: "that is not an e-mail address", code: "email-invalid" }
+              examples:
+                required: { value: { error: "an e-mail address is needed to sign in", code: "email-required" } }
+                invalid: { value: { error: "that is not an e-mail address", code: "email-invalid" } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/ProofRefused' }
         '409':
@@ -1023,30 +1032,23 @@ paths:
     delete:
       tags: [password]
       operationId: removeAccountEmail
-      summary: Remove the e-mail this profile may sign in with
+      summary: 'Refused: an e-mail can be changed, never removed'
       description: >-
-        The profile then signs in by its name only. Takes the same proof as setting one
-        (OwnerProof); a profile without an e-mail gets 200 with none asked. Audited as
-        `auth.email.remove`.
+        Always answers `400 email-required` to a signed-in caller: PocketBase checks the
+        password by the e-mail, so a profile keeps one. Change it with `POST`.
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: { $ref: '#/components/schemas/OwnerProof' }
       responses:
-        '200':
-          description: Removed (or there was none).
+        '400':
+          description: '`email-required`: an address cannot be removed.'
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  ok: { type: boolean, const: true }
-                  email: { type: 'null' }
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "an e-mail address is needed to sign in", code: "email-required" }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/ProofRefused' }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
-        '503': { $ref: '#/components/responses/Busy' }
 
   /api/admin/user/password-reset:
     post:
@@ -1181,7 +1183,7 @@ paths:
         a passkey assertion made for this request (`cid` from `POST /api/login/options`,
         `credential` signed by one of *this* profile's passkeys), or `current`, the
         profile's password, only while `PASSWORD_LOGIN` is on. With it off, a password
-        kept from before is not checked at all and the answer is `passkey-required`, so a
+        kept from before is not checked at all and the answer is `password-required`, so a
         password-only profile has to move onto a passkey while the flag is still on. Wrong
         passwords count toward the sign-in pause.
 
@@ -4293,15 +4295,15 @@ components:
 
     ProofRefused:
       description: >-
-        No acceptable proof that the owner is here: `passkey-required` (no password that
-        counts, because none is set or `PASSWORD_LOGIN` is off, so a passkey has to confirm),
+        No acceptable proof that the owner is here: `password-required` (no password that
+        counts, because none is set or `PASSWORD_LOGIN` is off: set one with "Forgot password"),
         `passkey` (the assertion did not verify, belongs to another profile, or was made
         for another challenge, one handed out for another ceremony or one already used),
         `current-required` or `current-wrong`.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
-          example: { error: "confirm with your passkey first", code: "passkey-required" }
+          example: { error: 'set a password first: use "Forgot password"', code: "password-required" }
     PasskeyLimit:
       description: The profile already has the most passkeys it can have (20).
       content:
@@ -4385,6 +4387,9 @@ components:
         id: { type: string, description: Stable user id (16 base64url chars). }
         name: { type: string }
         admin: { type: boolean }
+        needsEmail:
+          type: boolean
+          description: Present (true) only when the profile has no e-mail yet; the app asks for one (POST /api/account/email).
       example: { id: "Zk3q9XyPbA2LmN0v", name: "Ada", admin: false }
 
     # ------------------------------------------------------------------ WebAuthn

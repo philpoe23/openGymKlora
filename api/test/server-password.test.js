@@ -122,7 +122,8 @@ test('signs in with the right password, case-insensitively by profile name, like
   assert.equal((await h.req('GET', '/api/config')).body.password_login, true);
   const r = await login(h, '  ANA lu ', GOOD, '198.51.100.2');
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body.user, { id: 'u1', name: 'Ana Lu', admin: false });
+  // No e-mail on this profile: the app is told to ask for one (spec 2026-12-14-pocketbase-auth, section 3).
+  assert.deepEqual(r.body.user, { id: 'u1', name: 'Ana Lu', admin: false, needsEmail: true });
   // Same cookie as a passkey sign-in: HttpOnly, SameSite=Lax, no Secure over plain http.
   assert.ok(r.cookie);
   const raw = r.headers.getSetCookie().find(c => c.startsWith('gymsid='));
@@ -300,7 +301,9 @@ test('registration with a password: policy, unique names among password holders,
   assert.equal((await reg({ name: 'Cleo', password: 'Password123!', code: 'invite1' })).body.code, 'too-common');
   assert.equal((await reg({ name: 'Cleo', password: 'cleo.2024.2024', code: 'invite1' })).body.code, 'too-common');
   assert.equal((await reg({ name: 'ANA', password: GOOD, code: 'invite1' })).status, 409);
-  const r = await reg({ name: 'Cleo', password: GOOD, code: 'invite1' });
+  // An e-mail is required (spec 2026-12-14-pocketbase-auth, section 2), and the code survives the refusal.
+  assert.equal((await reg({ name: 'Cleo', password: GOOD, code: 'invite1' })).body.code, 'email-required');
+  const r = await reg({ name: 'Cleo', password: GOOD, code: 'invite1', email: 'cleo@example.com' });
   assert.equal(r.status, 200);
   assert.ok(r.cookie);
   const db = h.db();
@@ -309,10 +312,10 @@ test('registration with a password: policy, unique names among password holders,
   assert.equal(JSON.stringify(db).includes(GOOD), false, 'the password itself is never stored');
   assert.equal(db.invites[0].usedBy, cleo.id);
   // Burned: the same code does not let anyone else in.
-  assert.equal((await reg({ name: 'Dora', password: GOOD, code: 'INVITE1' }, '198.51.100.81')).status, 403);
+  assert.equal((await reg({ name: 'Dora', password: GOOD, code: 'INVITE1', email: 'dora@example.com' }, '198.51.100.81')).status, 403);
   // A name that only a passkey profile has is free to take; the two never meet at sign-in.
   const h2 = await startServer(t, { users: [user('u2', 'Bea')] });
-  assert.equal((await h2.req('POST', '/api/register/password', { body: { name: 'bea', password: GOOD }, ip: '198.51.100.82' })).status, 200);
+  assert.equal((await h2.req('POST', '/api/register/password', { body: { name: 'bea', password: GOOD, email: 'bea@example.com' }, ip: '198.51.100.82' })).status, 200);
 });
 
 test('setting a first password needs a passkey made for it, not just a session', async t => {
@@ -323,8 +326,8 @@ test('setting a first password needs a passkey made for it, not just a session',
   const status = await h.req('GET', '/api/account/password', { cookie, ip });
   assert.deepEqual(status.body, { set: false, setAt: null, passkeys: 1, name: 'Ana', nameTaken: false, email: null });
 
-  assert.equal((await h.req('POST', '/api/account/password', { body: { next: GOOD }, cookie, ip })).body.code, 'passkey-required');
-  assert.equal((await h.req('POST', '/api/account/password', { body: { next: GOOD, current: 'anything at all' }, cookie, ip })).body.code, 'passkey-required');
+  assert.equal((await h.req('POST', '/api/account/password', { body: { next: GOOD }, cookie, ip })).body.code, 'password-required');
+  assert.equal((await h.req('POST', '/api/account/password', { body: { next: GOOD, current: 'anything at all' }, cookie, ip })).body.code, 'password-required');
 
   const stepUp = async pk => {
     const { cid, options } = (await h.req('POST', '/api/login/options', { body: {}, ip })).body;
@@ -565,7 +568,7 @@ test('a pending reset keeps the name: nobody can take it until the code is used 
   const { code } = (await h.req('POST', '/api/admin/user/password-reset', { body: { id: 'u1' }, cookie: admin, ip })).body;
 
   // Registering the name, and another profile of that name setting a first password, are refused.
-  const squat = await h.req('POST', '/api/register/password', { body: { name: 'ana', password: GOOD }, ip });
+  const squat = await h.req('POST', '/api/register/password', { body: { name: 'ana', password: GOOD, email: 'squat@example.com' }, ip });
   assert.equal(squat.status, 409);
   assert.equal(squat.body.code, 'name-taken');
   const other = `gymsid=${mintSession('u2')}`;
@@ -583,14 +586,14 @@ test('a pending reset keeps the name: nobody can take it until the code is used 
   assert.equal(h.db().users.filter(u => u.pw && u.name.trim().toLowerCase() === 'ana').length, 1);
 
   // An expired code holds nothing: that name is free.
-  assert.equal((await h.req('POST', '/api/register/password', { body: { name: 'cleo', password: GOOD }, ip })).status, 200);
+  assert.equal((await h.req('POST', '/api/register/password', { body: { name: 'cleo', password: GOOD, email: 'cleo@example.com' }, ip })).status, 200);
 });
 
 test('registering a name while its reset code is redeemed leaves one password holder, the reset profile', async t => {
   const h = await startServer(t, { env: { ADMIN_UIDS: 'adm' }, users: [user('adm', 'Root'), withPassword('u1', 'Bob')] });
   const { code } = (await h.req('POST', '/api/admin/user/password-reset', { body: { id: 'u1' }, cookie: `gymsid=${mintSession('adm')}`, ip: '198.51.100.241' })).body;
   const [reg, redeem] = await Promise.all([
-    h.req('POST', '/api/register/password', { body: { name: 'BOB', password: GOOD }, ip: '198.51.100.242' }),
+    h.req('POST', '/api/register/password', { body: { name: 'BOB', password: GOOD, email: 'bob@example.com' }, ip: '198.51.100.242' }),
     h.req('POST', '/api/login/password-reset', { body: { name: 'bob', code, next: 'a brand new passphrase' }, ip: '198.51.100.243' })
   ]);
   assert.equal(redeem.status, 200);

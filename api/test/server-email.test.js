@@ -240,29 +240,37 @@ test('setting, changing and removing the address needs the owner’s proof, neve
   r = await setEmail(h, ana, { email: 'a@' + 'b'.repeat(260) + '.com', current: GOOD }, '198.51.100.126');
   assert.equal(r.body.code, 'email-invalid');
 
-  // Removing: the session alone is refused, by DELETE and by an empty address alike.
-  assert.equal((await h.req('DELETE', '/api/account/email', { body: {}, cookie: ana, ip: '198.51.100.127' })).status, 403);
-  assert.equal((await setEmail(h, ana, { email: '' }, '198.51.100.128')).status, 403);
+  // Removing is refused outright (spec 2026-12-14-pocketbase-auth, section 3): by DELETE and by
+  // an empty address alike, with or without proof.
+  for (const [i, body] of [{}, { current: GOOD }].entries()) {
+    r = await h.req('DELETE', '/api/account/email', { body, cookie: ana, ip: `198.51.100.${127 + i}` });
+    assert.equal(r.status, 400); assert.equal(r.body.code, 'email-required');
+    r = await setEmail(h, ana, { email: '', ...body }, `198.51.100.${127 + i}`);
+    assert.equal(r.status, 400); assert.equal(r.body.code, 'email-required');
+    r = await setEmail(h, ana, { email: null, ...body }, `198.51.100.${127 + i}`);
+    assert.equal(r.status, 400); assert.equal(r.body.code, 'email-required');
+  }
   assert.equal(h.db().users.find(u => u.id === 'u1').email, 'ana2@example.com');
-  r = await h.req('DELETE', '/api/account/email', { body: { current: GOOD }, cookie: ana, ip: '198.51.100.129' });
-  assert.deepEqual(r.body, { ok: true, email: null });
-  assert.equal('email' in h.db().users.find(u => u.id === 'u1'), false);
 
-  // A profile with no password confirms with one of its passkeys; without one it is told to.
+  // A profile with neither an address nor a password gives its first address on the session
+  // alone (spec section 3). Changing it afterwards asks for proof: a passkey, while there are any.
   r = await setEmail(h, bea, { email: 'bea@example.com' }, '198.51.100.130');
-  assert.equal(r.status, 403); assert.equal(r.body.code, 'passkey-required');
-  const opts = await h.req('POST', '/api/login/options', { body: {} });
-  r = await setEmail(h, bea, { email: 'bea@example.com', cid: opts.body.cid, credential: pk.assertion(opts.body.options.challenge) }, '198.51.100.131');
   assert.equal(r.status, 200);
   assert.equal(h.db().users.find(u => u.id === 'u2').email, 'bea@example.com');
+  r = await setEmail(h, bea, { email: 'bea2@example.com' }, '198.51.100.130');
+  assert.equal(r.status, 403); assert.equal(r.body.code, 'password-required');
+  const opts = await h.req('POST', '/api/login/options', { body: {} });
+  r = await setEmail(h, bea, { email: 'bea2@example.com', cid: opts.body.cid, credential: pk.assertion(opts.body.options.challenge) }, '198.51.100.131');
+  assert.equal(r.status, 200);
+  assert.equal(h.db().users.find(u => u.id === 'u2').email, 'bea2@example.com');
 
   // The log says what happened and with which proof, with the address masked.
   const evs = h.audit().filter(e => e.ev.startsWith('auth.email.'));
   assert.deepEqual(evs.filter(e => e.ok).map(e => [e.ev, e.uid, e.msg]), [
     ['auth.email.set', 'u1', 'password · a…@e…'],
     ['auth.email.change', 'u1', 'password · a…@e…'],
-    ['auth.email.remove', 'u1', 'password'],
-    ['auth.email.set', 'u2', 'passkey · b…@e…']
+    ['auth.email.set', 'u2', 'session · b…@e…'],
+    ['auth.email.change', 'u2', 'passkey · b…@e…']
   ]);
   assert.equal(leaks(h, 'example.com'), false);
 });

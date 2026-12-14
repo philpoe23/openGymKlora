@@ -144,7 +144,7 @@ test('adding a passkey needs proof, excludes the ones the profile has, and the n
   // A session on its own is not enough.
   const bare = await h.req('POST', '/api/account/passkeys/options', { body: {}, cookie, ip });
   assert.equal(bare.status, 403);
-  assert.equal(bare.body.code, 'passkey-required');
+  assert.equal(bare.body.code, 'password-required');
 
   const opt = await h.req('POST', '/api/account/passkeys/options', { body: await h.stepUp(key, ip), cookie, ip });
   assert.equal(opt.status, 200);
@@ -251,7 +251,7 @@ test('with PASSWORD_LOGIN off only a passkey proves anything; a stored password 
       for (const current of [GOOD, 'not it at all ' + i]) {
         const r = await h.req(method, p, { body: { current }, cookie, ip });
         assert.equal(r.status, 403, `${method} ${p}`);
-        assert.equal(r.body.code, 'passkey-required', `${method} ${p}`);
+        assert.equal(r.body.code, 'password-required', `${method} ${p}`);
       }
     }
   }
@@ -259,7 +259,7 @@ test('with PASSWORD_LOGIN off only a passkey proves anything; a stored password 
   assert.equal(h.db().creds.length, 2);
   assert.deepEqual(h.db().deviceLinks || [], []);
   // A profile with only a password cannot confirm anything at all.
-  assert.equal((await h.req('POST', '/api/account/passkeys/options', { body: { current: GOOD }, cookie: mintSession('u2'), ip })).body.code, 'passkey-required');
+  assert.equal((await h.req('POST', '/api/account/passkeys/options', { body: { current: GOOD }, cookie: mintSession('u2'), ip })).body.code, 'password-required');
   // The passkey does, for all three.
   assert.equal((await h.req('POST', '/api/account/passkeys/options', { body: await h.stepUp(key, ip), cookie, ip })).status, 200);
   assert.equal((await h.req('POST', '/api/account/device-link', { body: await h.stepUp(key, ip), cookie, ip })).status, 200);
@@ -338,10 +338,10 @@ test('removing a passkey needs proof made for it: none, another profile’s pass
     assert.deepEqual(h.db().creds.filter(c => c.userId === 'u1').map(c => c.id), [a.id, b.id]);
   };
   // A session on its own — with no body at all, or an empty one.
-  await refused(undefined, 'passkey-required');
-  await refused({}, 'passkey-required');
+  await refused(undefined, 'password-required');
+  await refused({}, 'password-required');
   // A password where the profile has none.
-  await refused({ current: GOOD }, 'passkey-required');
+  await refused({ current: GOOD }, 'password-required');
   // Bea's passkey says nothing about Ana.
   await refused(await h.stepUp(bea, ip), 'passkey');
   assert.ok(h.audit().some(e => e.ev === 'auth.proof.fail' && e.act === 'passkey-remove' && e.uid === 'u1' && e.msg === 'step-up-failed'));
@@ -477,7 +477,7 @@ test('a device link: made with proof, kept only as a hash, redeemed once by a ne
   const h = await startServer(t, { users: [user('u1', 'Ana'), user('u2', 'Bea')], creds: [key.row('u1')] });
   const ip = '198.51.100.40';
   assert.equal((await h.req('POST', '/api/account/device-link', { body: {} })).status, 401);
-  assert.equal((await h.req('POST', '/api/account/device-link', { body: {}, cookie: mintSession('u1'), ip })).body.code, 'passkey-required');
+  assert.equal((await h.req('POST', '/api/account/device-link', { body: {}, cookie: mintSession('u1'), ip })).body.code, 'password-required');
 
   const made = await makeLink(h, key, 'u1', ip);
   assert.equal(made.status, 200);
@@ -500,7 +500,7 @@ test('a device link: made with proof, kept only as a hash, redeemed once by a ne
     body: { code, cid: opt.body.cid, credential: phone.attestation(opt.body.options.challenge), name: 'Phone' }, ip: '198.51.100.41'
   });
   assert.equal(done.status, 200, JSON.stringify(done.body));
-  assert.deepEqual(done.body.user, { id: 'u1', name: 'Ana', admin: false });
+  assert.deepEqual(done.body.user, { id: 'u1', name: 'Ana', admin: false, needsEmail: true });   // no e-mail on this profile
   assert.ok(done.cookie);
   assert.equal((await h.req('GET', '/api/me', { cookie: done.cookie })).body.user.id, 'u1');
   const row = h.db().creds.find(c => c.id === phone.id);

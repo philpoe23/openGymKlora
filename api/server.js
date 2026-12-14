@@ -25,6 +25,7 @@ import {
   MIN_LENGTH, MAX_LENGTH, makeResetCode, hashResetCode, resetCodeMatches, RESET_TTL_MS, warmUp,
   normalizeEmail, maskEmail
 } from './password.js';
+import { createPasswords } from './passwords.js';
 import { createBackoff, createWindow } from './rate-limit.js';
 import {
   listPasskeys, addPasskeyRecord, renamePasskeyRecord, removePasskeyRecord, passkeyRemovalRefused, MAX_PASSKEYS
@@ -200,6 +201,9 @@ db.creds = db.creds || [];
 db.subs = db.subs || [];
 db.invites = db.invites || [];
 db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed (device-link.js)
+// Where a password is checked: scrypt (STORAGE=json), or PocketBase, which old hashes move to
+// (passwords.js). saveDb is a function declaration below, so this can name it already.
+const PASSWORDS = createPasswords({ store: STORE, save: () => saveDb(), log: console });
 const isAdmin = user => !!user && (user.admin === true || ADMIN_UIDS.includes(user.id));
 // 0600: db.json holds passkey credential material. It used to be covered by a blanket 0700 on
 // the whole directory; now that the directory stays traversable, the file carries its own mode.
@@ -1137,7 +1141,8 @@ function auditFail(req, ev, f) {
 // password, and a name another profile took in the meantime would make the code impossible to
 // redeem — there is no rename — and leave that profile locked out. Sign-in itself only ever
 // looks at profiles that have a password (passwordHolder).
-const hasPassword = u => !!(u && u.pw && typeof u.pw.h === 'string');
+// `pw.h` is a scrypt hash; `pw.pb` means PocketBase holds the password (passwords.js).
+const hasPassword = u => !!(u && u.pw && (typeof u.pw.h === 'string' || u.pw.pb === true));
 // A password that counts for anything: one the instance still lets people sign in with. With
 // PASSWORD_LOGIN off, a password kept from when it was on neither signs in nor proves anything
 // (proveOwner), and does not keep a profile's last passkey in place.
@@ -1200,7 +1205,8 @@ function loginTarget(body) {
 }
 const acctKey = u => 'acct:' + u.id;
 const passkeyCount = u => db.creds.filter(c => c.userId === u.id).length;
-const publicUser = u => ({ id: u.id, name: u.name, admin: isAdmin(u) });
+// `needsEmail`: the account has no e-mail yet, which sign-in by password needs; the app asks for one.
+const publicUser = u => ({ id: u.id, name: u.name, admin: isAdmin(u), ...(u.email ? {} : { needsEmail: true }) });
 const POLICY_ERRORS = {
   'too-short': `the password needs at least ${MIN_LENGTH} characters`,
   'too-long': `the password can have at most ${MAX_LENGTH} characters`,
@@ -1258,11 +1264,15 @@ function passwordAttempt(req, res, k) {
   const byAddr = ADDR_FAILS.attempt(addr);
   const settle = () => { byName.undo(); byAddr.undo(); };
   return {
-    // Every slot and the queue behind them taken (BusyError) is not a wrong password.
-    async verify(pw, stored) {
-      // Longer than any password that can be set: wrong, without hashing a megabyte to find out.
-      try { return passwordLength(pw) <= MAX_LENGTH && await verifyPassword(pw, stored); }
-      catch (e) { settle(); throw e; }
+    // Every slot and the queue behind them taken, or PocketBase unreachable (BusyError), is not a
+    // wrong password. `rec` is user.pw as read before the check. An unknown name, or an account
+    // without a password, costs the same scrypt run a known one does; a password longer than any
+    // that can be set is wrong without hashing a megabyte to find out (here and in passwords.js).
+    async verify(user, rec, pw) {
+      try {
+        if (!user || !rec) { if (passwordLength(pw) <= MAX_LENGTH) await verifyPassword(pw, undefined); return false; }
+        return await PASSWORDS.verify(user, rec, pw);
+      } catch (e) { settle(); throw e; }
     },
     // The audit line names the account only when there is one — what someone typed into the
     // name field is sometimes their password. `ev`/`act` are for a password that was not a
@@ -1305,7 +1315,7 @@ async function proveOwner(req, res, user, body, act) {
     return null;
   }
   if (!passwordWayIn(user)) {
-    json(res, 403, { error: 'confirm with your passkey first', code: 'passkey-required' });
+    json(res, 403, { error: 'set a password first: use "Forgot password"', code: 'password-required' });
     return null;
   }
   const current = typeof body.current === 'string' ? body.current : '';
@@ -1317,7 +1327,7 @@ async function proveOwner(req, res, user, body, act) {
   const check = passwordAttempt(req, res, acctKey(user));
   if (!check) return null;
   const rec = user.pw;
-  if (!(await check.verify(current, rec.h))) {
+  if (!(await check.verify(user, rec, current))) {
     check.failed(user, 'bad-current', undefined, { ev: 'auth.proof.fail', act });
     return wrongCurrent();
   }
@@ -1329,19 +1339,6 @@ async function proveOwner(req, res, user, body, act) {
 
 if (PASSWORD_LOGIN) warmUp();
 
-// Taking the address away: the profile then signs in by its name only. Asks the same proof as
-// setting one; a profile without an address gets 200 with none asked.
-async function removeEmail(req, res, user, body) {
-  if (!user.email) return json(res, 200, { ok: true, email: null });
-  const proof = await proveOwner(req, res, user, body, 'email-remove');
-  if (!proof) return;
-  if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
-  delete user.email;
-  saveDb();
-  audit(req, 'auth.email.remove', { user, msg: proof });
-  json(res, 200, { ok: true, email: null });
-}
-
 const passwordRoutes = {
   'POST /api/login/password': async (req, res) => {
     const body = await readBody(req);
@@ -1352,7 +1349,7 @@ const passwordRoutes = {
     if (!check) return;
     const { user } = target;
     const rec = user?.pw;
-    if (!(await check.verify(pw, rec?.h))) {
+    if (!(await check.verify(user, rec, pw))) {
       check.failed(user, 'bad-password', target.email ? 'unknown-email' : 'unknown-name');
       return json(res, 401, WRONG);
     }
@@ -1378,8 +1375,9 @@ const passwordRoutes = {
       audit(req, 'auth.password.fail', { ok: false, user, msg: 'staff-only' });
       return json(res, 403, STAFF_ONLY);
     }
-    // A hash made with older parameters is replaced now, while the password is at hand.
-    if (needsRehash(rec.h)) {
+    // A hash made with older parameters is replaced now, while the password is at hand. Only for
+    // the local backend: with PocketBase an old hash is moved there instead (passwords.js).
+    if (typeof rec.h === 'string' && needsRehash(rec.h) && PASSWORDS.kind === 'local') {
       try {
         const h = await hashPassword(pw);
         if (still()) { rec.h = h; saveDb(); }
@@ -1413,19 +1411,20 @@ const passwordRoutes = {
     if (problem) return policyError(res, problem);
     const taken = () => json(res, 409, { error: 'another profile already signs in with this name', code: 'name-taken' });
     if (nameTaken(name)) return taken();
-    // An e-mail is optional here. One already in use counts against the address, the way it
-    // does in Settings: this route needs no session, so it is the cheaper place to ask. Whether
-    // it is in use is only answered after the hash and the invite check that follows it, so on
-    // an invite-only instance nobody without a valid code learns anything about addresses.
-    const hasEmail = typeof body.email === 'string' && body.email.trim() !== '';
-    const email = hasEmail ? normalizeEmail(body.email) : null;
-    if (hasEmail && !email) return json(res, 400, EMAIL_ERRORS.invalid);
+    // An e-mail is required: PocketBase checks the password by it. One already in use counts
+    // against the address, the way it does in Settings: this route needs no session, so it is
+    // the cheaper place to ask. Whether it is in use is only answered after the hash and the
+    // invite check that follows it, so on an invite-only instance nobody without a valid code
+    // learns anything about addresses.
+    const email = normalizeEmail(typeof body.email === 'string' ? body.email : '');
+    if (!text(body.email).trim()) return json(res, 400, { error: 'enter your e-mail address', code: 'email-required' });
+    if (!email) return json(res, 400, EMAIL_ERRORS.invalid);
     const emailRefused = () => {
       strikeAddress(req, 'email');
       audit(req, 'auth.register.fail', { ok: false, name, msg: 'email-taken' });
       return json(res, 409, EMAIL_ERRORS.taken);
     };
-    if (email && addressPaused(req, res, 'email')) return;
+    if (addressPaused(req, res, 'email')) return;
     const h = await hashPassword(body.password);
     let inv = null;
     if (inviteNeeded()) {
@@ -1437,14 +1436,15 @@ const passwordRoutes = {
     }
     if (nameTaken(name)) return taken();
     // No await from here to the push: nothing can take the address between this check and it.
-    if (email && emailTaken(email)) return emailRefused();
+    if (emailTaken(email)) return emailRefused();
     const created = new Date().toISOString();
-    const user = { id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created }, ...(email ? { email } : {}) };
+    const user = { id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created }, email };
     if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = created; }
     if (STAFF_ONLY_WEB) user.admin = true;   // a profile made on the web is staff (see STAFF_ONLY_WEB)
     claimFirstAdmin(req, user);
     db.users.push(user);
     saveDb();
+    PASSWORDS.afterSet(user, user.pw, body.password);
     audit(req, 'auth.register.ok', { user, msg: inv ? inv.code + ' · password' : 'password' });
     json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   },
@@ -1484,6 +1484,7 @@ const passwordRoutes = {
     // Whatever pause wrong guesses put on this account was about a password that no longer exists.
     ACCOUNT_FAILS.clear(acctKey(user));
     saveDb();
+    PASSWORDS.afterSet(user, user.pw, body.next);
     audit(req, first ? 'auth.password.set' : 'auth.password.change', { user, msg: proof });
     // This session carries on under the new version: a new cookie, or a new token for a phone.
     if (s.bearer) return json(res, 200, { ok: true, token: makeSession(user) });
@@ -1501,7 +1502,7 @@ const passwordRoutes = {
     const body = await readBody(req);
     const lastWayIn = () => json(res, 409, { error: 'the password is the only way into this profile', code: 'last-way-in' });
     if (!hasPassword(user)) return json(res, 200, { ok: true });
-    if (!passkeyCount(user)) return lastWayIn();
+    if (!passkeyCount(user) && !user.google) return lastWayIn();
     const proof = await proveOwner(req, res, user, body, 'password-remove');
     if (!proof) return;
     // Everything above awaited: the session may have ended, and the profile's last passkey may
@@ -1509,9 +1510,10 @@ const passwordRoutes = {
     if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
     if (proof === 'passkey') saveDb();   // the confirming passkey's counter and last use
     if (!hasPassword(user)) return json(res, 200, { ok: true });
-    if (!passkeyCount(user)) return lastWayIn();
+    if (!passkeyCount(user) && !user.google) return lastWayIn();
     delete user.pw;
     saveDb();
+    PASSWORDS.scramble(user);
     audit(req, 'auth.password.remove', { user });
     json(res, 200, { ok: true });
   },
@@ -1527,7 +1529,8 @@ const passwordRoutes = {
     if (!s) return json(res, 401, { error: 'not signed in' });
     const { user } = s;
     const body = await readBody(req);
-    if (body.email == null || (typeof body.email === 'string' && body.email.trim() === '')) return removeEmail(req, res, user, body);
+    // An address can be changed, never removed: PocketBase checks a password by the account's e-mail.
+    if (body.email == null || (typeof body.email === 'string' && body.email.trim() === '')) return json(res, 400, { error: 'an e-mail address is needed to sign in', code: 'email-required' });
     const email = normalizeEmail(body.email);
     if (!email) return json(res, 400, EMAIL_ERRORS.invalid);
     if (email === user.email) return json(res, 200, { ok: true, email });
@@ -1538,7 +1541,10 @@ const passwordRoutes = {
       return wait > 0 || addressPaused(req, res, 'email');
     };
     if (paused()) return;
-    const proof = await proveOwner(req, res, user, body, 'email');
+    // No proof when there is nothing to prove with: an account without an e-mail and without a
+    // password (a Google profile whose address belonged to someone else) gives its first address
+    // on the session alone (spec section 3). An address it later changes asks the usual proof.
+    const proof = !user.email && !hasPassword(user) ? 'session' : await proveOwner(req, res, user, body, 'email');
     if (!proof) return;
     if (sessionOf(req)?.user !== user) return json(res, 401, { error: 'not signed in' });
     if (paused()) return;
@@ -1552,13 +1558,16 @@ const passwordRoutes = {
     const first = !user.email;
     user.email = email;
     saveDb();
+    // An old hash the proof has just checked moves to PocketBase now that it has an e-mail to go by.
+    if (user.pw && typeof user.pw.h === 'string' && proof === 'password') PASSWORDS.afterSet(user, user.pw, body.current);
     audit(req, first ? 'auth.email.set' : 'auth.email.change', { user, msg: proof + ' · ' + maskEmail(email) });
     json(res, 200, { ok: true, email });
   },
   'DELETE /api/account/email': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
-    removeEmail(req, res, user, await readBody(req));
+    await readBody(req);
+    json(res, 400, { error: 'an e-mail address is needed to sign in', code: 'email-required' });
   },
 
   // An admin hands out a one-time code; the person redeems it below with a password of their
@@ -1582,6 +1591,7 @@ const passwordRoutes = {
     dropDeviceLinks(db, u.id);
     presence.delete(u.id);
     saveDb();
+    PASSWORDS.scramble(u);
     audit(req, 'admin.password.reset', { user: admin, target: u });
     json(res, 200, { ok: true, name: u.name, code, expires: u.pwReset.exp });
   },
@@ -1665,6 +1675,7 @@ If it wasn't you, ignore this e-mail: your password stays as it is.
     setPassword(user, h);
     ACCOUNT_FAILS.clear(acctKey(user));
     saveDb();
+    PASSWORDS.afterSet(user, user.pw, body.next);
     audit(req, 'auth.password.reset', { user });
     json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   }
@@ -2182,7 +2193,7 @@ const routes = {
     if (!s) return json(res, 401, { error: 'not signed in' });
     const { user } = s;
     const renew = s.bearer && s.exp - Date.now() < SESSION_DAYS * 86400000 / 2;
-    json(res, 200, { user: { id: user.id, name: user.name, admin: isAdmin(user) }, ...(renew ? { token: makeSession(user) } : {}) });
+    json(res, 200, { user: publicUser(user), ...(renew ? { token: makeSession(user) } : {}) });
   },
 
   'POST /api/register/options': async (req, res) => {

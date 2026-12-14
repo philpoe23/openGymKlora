@@ -90,14 +90,14 @@ test('a web signup is staff, and needs an invite once there is anyone', async t 
   assert.equal(r.status, 403);
   assert.equal(r.body.code, 'invite');
   const inv = await call('POST', '/api/admin/invites/new', { cookie: PT, body: { note: 'Jess' } });
-  r = await call('POST', '/api/register/password', { body: { name: 'Jess', password: 'a-long-password-9', code: inv.body.invite?.code ?? inv.body.code } });
+  r = await call('POST', '/api/register/password', { body: { name: 'Jess', password: 'a-long-password-9', email: 'jess@example.com', code: inv.body.invite?.code ?? inv.body.code } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.user.admin, true);
 });
 
 test('the first web signup on an empty instance needs no invite and is staff', async t => {
   const { call } = await startServer(t, { users: [] });
-  const r = await call('POST', '/api/register/password', { body: { name: 'Owner', password: 'a-long-password-9' } });
+  const r = await call('POST', '/api/register/password', { body: { name: 'Owner', password: 'a-long-password-9', email: 'owner@example.com' } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.user.admin, true);
 });
