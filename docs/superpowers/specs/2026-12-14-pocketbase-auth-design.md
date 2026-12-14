@@ -92,9 +92,9 @@ only passkey public keys and link hashes.
 A small module, `api/passwords.js`, gives `server.js` one interface with two backends.
 
 ```
-verify(user, pw) -> true | false      // throws BusyError when it cannot check right now
-set(user, pw)    -> void              // the caller already ran passwordProblem()
-remove(user)     -> void
+verify(user, rec, pw) -> Promise<boolean>  // rec = user.pw when the check started; throws BusyError
+afterSet(user, rec, pw) -> void            // after a new rec was installed, or an old hash checked out
+scramble(user) -> void                     // after user.pw was deleted (admin reset, removal)
 ```
 
 - **`local`** is used in `STORAGE=json` mode and is today's behaviour: scrypt via `password.js`,
@@ -102,21 +102,26 @@ remove(user)     -> void
 - **`pocketbase`** is used in `STORAGE=pocketbase` mode:
   - `verify`:
     - if the account still has `user.pw.h` (old hash), check it with scrypt. On success, when the
-      account has an e-mail, move the password: `set(user, pw)` while the password is at hand.
+      account has an e-mail, move the password: `afterSet(user, rec, pw)` while it is at hand.
     - if it has `user.pw.pb`, call `POST /api/collections/users/auth-with-password` with the
       account's e-mail. It is right only if the answer is 200 **and** the record ID is the
       user's ID.
     - A 400 from PocketBase counts as a wrong password. A network error, 5xx or 429 throws
       `BusyError`, which the routes already answer with 503 `busy`.
-  - `set`:
-    - wait for the user's queued row write (`STORE.idle()`), then PATCH `password` and
-      `passwordConfirm` as superuser;
-    - replace `user.pw` with a **new** object `{ pb: true, set }`. The routes' `still()` checks
-      compare by object identity, so this must stay a new object;
-    - clear `legacyPw`;
-    - an account **without an e-mail** cannot be checked by PocketBase, so it keeps a scrypt hash
-      (`user.pw.h`) until it adds one.
-  - `remove`: PATCH a fresh random password, then `delete user.pw`.
+  - `set`: the routes keep hashing with scrypt and installing a **new** `user.pw = { h, set }`
+    synchronously, exactly as today (their `still()` checks compare `user.pw` by identity).
+    `afterSet(user, rec, pw)` then moves it in the background:
+    - wait for queued row writes (`STORE.idle()`), then PATCH `password`/`passwordConfirm` as
+      superuser;
+    - if `user.pw` is still `rec`, edit it **in place**: delete `rec.h`, set `rec.pb = true`, and
+      save. `legacyPw` empties with that save. In-place is what a rehash already does, so a
+      check running alongside is not voided;
+    - moves for one account run one after another, so an older password can never land after a
+      newer one;
+    - an account **without an e-mail** cannot be checked by PocketBase, so it keeps its scrypt
+      hash until it adds one.
+  - `scramble`: PATCH a fresh random password (queued behind any move), so a password that no
+    longer counts cannot open the PocketBase record either.
 
 `setPassword(user, …)` in `server.js` keeps its side effects:
 - it bumps `sv`, which signs out other sessions;
@@ -131,14 +136,18 @@ Who signs in with what:
   (`loginTarget`, as today), then the account's password is checked through `verify`.
 - `POST /api/register/password` now **requires** `email`. A missing one is answered with 400
   `{ code: 'email-required' }`. The new account's password goes straight to PocketBase.
-- `POST /api/login/password-reset` (staff reset code or e-mailed code) ends in `set`.
-- `POST /api/account/password` (change) calls `verify` on the current password, then `set`.
-- `DELETE /api/account/password` calls `remove`.
+- `POST /api/login/password-reset` (staff reset code or e-mailed code) and
+  `POST /api/account/password` (change) end in `setPassword` then `afterSet`.
+- `POST /api/admin/user/password-reset` deletes `user.pw` then calls `scramble`.
+- `DELETE /api/account/password` is refused with 409 `last-way-in` (there are no passkeys left
+  to fall back on) unless the account is linked to Google; then it deletes `user.pw` and calls
+  `scramble`.
 - `POST /api/login/google` is unchanged apart from storing `google` in the `googleId` column.
 
 ## 3. Accounts with no e-mail
 
-- `GET /api/me` adds `needsEmail: true` when the signed-in account has no e-mail.
+- The user object the API hands out (`publicUser`: `GET /api/me` and every sign-in answer) adds
+  `needsEmail: true` when the account has no e-mail.
 - **Web:** after sign-in, a sheet that can't be dismissed asks for the e-mail. It uses the existing
   `POST /api/account/email`. While the account has no e-mail yet, the proof is a password field,
   or **no proof** when the account has no password at all (for example a Google profile whose
