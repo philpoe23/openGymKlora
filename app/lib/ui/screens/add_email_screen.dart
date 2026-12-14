@@ -28,6 +28,7 @@ class _AddEmailScreenState extends State<AddEmailScreen> {
 
   String _say(ApiError e) => switch (e.code) {
         'email-taken' => 'Another account already uses this e-mail address.',
+        'email-required' => 'Please enter your e-mail address.',
         'email-invalid' => 'That is not an e-mail address.',
         'current-wrong' || 'current-required' => 'Your password is not right.',
         _ => e.message,
@@ -42,11 +43,15 @@ class _AddEmailScreenState extends State<AddEmailScreen> {
       await context.read<AppStore>().addEmail(_email.text, _pw.text);
     } on ApiError catch (e) {
       if (mounted) setState(() => _error = _say(e));
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Something went wrong. Please try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  // The escape hatch: force, so owed changes never trap someone who has no e-mail and forgot
+  // the password at this gate.
   Future<void> _signOut() => context.read<AppStore>().signOut(force: true);
 
   @override
@@ -57,7 +62,7 @@ class _AddEmailScreenState extends State<AddEmailScreen> {
         child: ListView(padding: const EdgeInsets.all(24), children: [
           Text('Add your e-mail', style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 8),
-          Text('Hi $name. Klora now uses your e-mail address to sign you in. Add it once and you are done.'),
+          Text('${name.isEmpty ? 'Hi' : 'Hi $name'}. Klora now uses your e-mail address to sign you in. Add it once and you are done.'),
           const SizedBox(height: 24),
           TextField(
             key: const ValueKey('add-email-address'),
@@ -72,7 +77,7 @@ class _AddEmailScreenState extends State<AddEmailScreen> {
             controller: _pw,
             obscureText: true,
             autofillHints: const [AutofillHints.password],
-            decoration: const InputDecoration(labelText: 'Your password'),
+            decoration: const InputDecoration(labelText: 'Your password (leave blank if you have none)'),
           ),
           if (_error != null)
             Padding(

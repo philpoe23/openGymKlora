@@ -49,6 +49,9 @@ class UiServer {
   final List<JMap> emailPosts = [];
   String? emailRefusal;
 
+  /// The next N GET /api/me fail with a 500.
+  int meFailures = 0;
+
   /// GET /api/exercise-videos (null: a server without the route, 404).
   Map<String, dynamic>? videos;
 
@@ -155,6 +158,10 @@ class UiServer {
       case 'GET /api/config':
         return _json(200, {if (googleLogin) 'google_login': true});
       case 'GET /api/me':
+        if (meFailures > 0) {
+          meFailures--;
+          return _json(500, {'error': 'server error'});
+        }
         return _json(200, {
           'user': {'id': 'u1', 'name': 'Ana', 'admin': admin, if (needsEmail) 'needsEmail': true},
         });

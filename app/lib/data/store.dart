@@ -224,12 +224,15 @@ class AppStore extends ChangeNotifier {
     final api = _api;
     if (!_signedIn || api == null) throw const ApiError(401, 'auth', 'You’re not signed in.');
     await api.addEmail(email, password);
-    final me = await api.me();
-    final u = me['user'];
-    if (u is Map) {
-      user = asMap(u);
-      await _session.saveUser(user);
-    }
+    // The e-mail is saved now. If re-reading the account fails, say so locally rather than
+    // reporting a failed save; the next boot's /api/me reconciles.
+    JMap? fresh;
+    try {
+      final u = (await api.me())['user'];
+      if (u is Map) fresh = asMap(u);
+    } catch (_) {/* the save went through */}
+    user = fresh ?? ({...?user}..remove('needsEmail'));
+    await _session.saveUser(user);
     _notify();
   }
 
