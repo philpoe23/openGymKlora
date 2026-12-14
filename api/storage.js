@@ -405,6 +405,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       for (const key of OLD_DOCS) { const r = await rowByKey('documents', key); if (r) docRowsToConvert.push(r); }
     }
     if (!collsToConvert.length && !docRowsToConvert.length) return;
+    await backupOnce();
     // The codec fills a relation only for an account PocketBase has.
     const known = new Set((await rowsOf('users')).map(r => r.key));
     const conv = { userKnown: id => known.has(id) };
@@ -476,6 +477,19 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     }
     await call('DELETE', `/api/collections/${pre}`);
     log.log?.(`pocketbase: ${name} is now typed (${source.length} records)`);
+  }
+  // Step 0: a whole-database backup before the first change, once (any pre_records_*.zip counts).
+  // Not having one does not stop the conversion: nothing is deleted before its copy is checked.
+  async function backupOnce() {
+    try {
+      const list = await call('GET', '/api/backups');
+      if ((Array.isArray(list) ? list : []).some(b => String(b?.key || '').startsWith('pre_records_'))) return;
+      const name = 'pre_records_' + new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15) + '.zip';
+      await call('POST', '/api/backups', { body: { name } });
+      log.log?.(`pocketbase: made backup ${name} before converting the records`);
+    } catch (e) {
+      log.warn?.(`pocketbase: could not make a backup before converting the records (${e.message}); going on: nothing is deleted before it is checked`);
+    }
   }
   const same = (a, b) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
   const typedBody = (coll, key, item, pos, conv, ctx = {}) => {

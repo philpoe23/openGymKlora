@@ -1395,3 +1395,34 @@ test('pocketbase: a foreign <name>_pre_records stops the start, left alone', asy
   await assert.rejects(open(pb), /^Error: pocketbase: a collection named invites_pre_records exists and is not the old invites collection: rename or remove it in the dashboard$/);
   assert.ok(pb.collection('invites_pre_records'));
 });
+
+test('pocketbase: one backup before converting, none when there is nothing to convert', async t => {
+  const pb = await fake(t);
+  await open(pb);
+  assert.deepEqual(pb.backups(), []);                     // fresh: nothing to convert
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  const logs = [];
+  await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  assert.equal(pb.backups().length, 1);
+  assert.match(pb.backups()[0], /^pre_records_\d{8}_\d{6}\.zip$/);
+  assert.match(logs.join('\n'), /pocketbase: made backup pre_records_\d{8}_\d{6}\.zip before converting the records/);
+  // The backup comes before the first change.
+  const backupAt = pb.requests.findIndex(r => r.method === 'POST' && r.path === '/api/backups');
+  const firstWrite = pb.requests.findIndex(r => r.method !== 'GET' && r.path.startsWith('/api/collections/bookings/records'));
+  assert.ok(backupAt >= 0 && backupAt < firstWrite);
+  await seedOldDoc(pb, 'programs.json', { programs: [] });
+  await open(pb);
+  assert.equal(pb.backups().length, 1, 'not twice');
+  await open(pb);
+  assert.equal(pb.requests.filter(r => r.path === '/api/backups').length, 3, 'no backup call when nothing is to convert');
+});
+
+test('pocketbase: a failed backup is a warning, the conversion goes on', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  pb.fault({ count: 1, status: 500, when: r => r.path === '/api/backups' && r.method === 'POST' });
+  const warns = [];
+  const s = await open(pb, { log: { ...silent, warn: m => warns.push(m) } });
+  assert.deepEqual(JSON.parse(s.read('bookings.json')), OLD_BOOKINGS);
+  assert.ok(warns.some(w => /^pocketbase: could not make a backup before converting the records \(.*\); going on: nothing is deleted before it is checked$/.test(w)), warns.join('\n'));
+});
