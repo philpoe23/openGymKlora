@@ -123,3 +123,48 @@ export function decodeColumns(cols, row) {
   }
   return out;
 }
+
+const MIN_GAP = 1e-6;
+
+/**
+ * The `pos` of every row of a list (spec section 3). `prev`: Map key -> pos as stored; `keys`: the
+ * new list, in order. Rows of `prev` that stay in order (the longest strictly increasing run of
+ * their old pos, in the new order) keep their pos; the others get one between their neighbours
+ * (after the last kept: previous + 1; before the first: next - 1). So an append, a prepend, an
+ * insert or a move writes one row. When a gap would put two values closer than 1e-6, every row
+ * is renumbered 0…n-1 once. Returns Map key -> pos, in `keys` order.
+ */
+export function positions(prev, keys) {
+  const n = keys.length;
+  const renumber = () => new Map(keys.map((k, i) => [k, i]));
+  // Longest strictly increasing subsequence of old pos (patience sort, O(n log n)).
+  const idx = [];
+  for (let i = 0; i < n; i++) if (prev.has(keys[i]) && Number.isFinite(prev.get(keys[i]))) idx.push(i);
+  const tails = [];                 // tails[l] = index into idx of the smallest tail of a run of length l+1
+  const back = new Array(idx.length).fill(-1);
+  for (let j = 0; j < idx.length; j++) {
+    const v = prev.get(keys[idx[j]]);
+    let lo = 0, hi = tails.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (prev.get(keys[idx[tails[mid]]]) < v) lo = mid + 1; else hi = mid; }
+    if (lo > 0) back[j] = tails[lo - 1];
+    tails[lo] = j;
+  }
+  if (!tails.length) return renumber();
+  const kept = [];
+  for (let j = tails[tails.length - 1]; j >= 0; j = back[j]) kept.unshift(idx[j]);
+  const pos = new Array(n);
+  for (const i of kept) pos[i] = prev.get(keys[i]);
+  const first = kept[0], last = kept[kept.length - 1];
+  for (let i = 0; i < first; i++) pos[i] = pos[first] - (first - i);
+  for (let i = last + 1; i < n; i++) pos[i] = pos[last] + (i - last);
+  for (let a = 0; a < kept.length - 1; a++) {
+    const lo = kept[a], hi = kept[a + 1];
+    if (hi - lo < 2) continue;
+    const step = (pos[hi] - pos[lo]) / (hi - lo);
+    if (!(step >= MIN_GAP)) return renumber();
+    for (let i = lo + 1; i < hi; i++) pos[i] = pos[lo] + step * (i - lo);
+  }
+  // Very large or very far-out values can still collapse in floating point: then renumber.
+  for (let i = 1; i < n; i++) if (!(pos[i] - pos[i - 1] >= MIN_GAP)) return renumber();
+  return new Map(keys.map((k, i) => [k, pos[i]]));
+}
