@@ -88,3 +88,63 @@ test('fake pocketbase: a renamed collection keeps its index names, the indexes f
   // The name stays taken: a new collection cannot reuse it.
   assert.equal((await call(pb, tok, 'POST', '/api/collections', { name: 'users', type: 'base', fields: [{ name: 'key', type: 'text' }], indexes: ['CREATE UNIQUE INDEX idx_users_key ON users (`key`)'] })).status, 400);
 });
+
+// Relations, dates, selects, text caps and backups (spec 2026-12-14-pocketbase-records-design.md, appendix).
+const callAs = (pb, tok) => (m, p, b) => fetch(pb.url + p, { method: m, headers: { 'content-type': 'application/json', Authorization: tok }, body: b && JSON.stringify(b) })
+  .then(async r => ({ status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) }));
+
+test('fake: relation fields check the id, and a user delete cascades, empties or is refused', async t => {
+  const pb = await startFakePocketBase(); t.after(() => pb.close());
+  const c = callAs(pb, await su(pb));
+  const usersId = pb.collection('users').id;
+  for (const id of ['aaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbb']) assert.equal((await c('POST', '/api/collections/users/records', { id, email: id + '@x.test', password: 'pw-123456789', passwordConfirm: 'pw-123456789' })).status, 200);
+  const rel = (name, o) => ({ name, type: 'relation', collectionId: usersId, maxSelect: 1, ...o });
+  await c('POST', '/api/collections', { name: 'keep', type: 'base', fields: [rel('user', { cascadeDelete: false })] });
+  await c('POST', '/api/collections', { name: 'casc', type: 'base', fields: [rel('user', { cascadeDelete: true })] });
+  await c('POST', '/api/collections', { name: 'req', type: 'base', fields: [rel('user', { cascadeDelete: false, required: true })] });
+  const missing = await c('POST', '/api/collections/keep/records', { user: 'nosuchuser00000' });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.body.data.user.code, 'validation_missing_rel_records');
+  const k = (await c('POST', '/api/collections/keep/records', { user: 'aaaaaaaaaaaaaaa' })).body;
+  assert.equal(k.user, 'aaaaaaaaaaaaaaa');
+  const cs = (await c('POST', '/api/collections/casc/records', { user: 'aaaaaaaaaaaaaaa' })).body;
+  assert.equal((await c('DELETE', '/api/collections/users/records/aaaaaaaaaaaaaaa')).status, 204);
+  assert.equal((await c('GET', `/api/collections/keep/records/${k.id}`)).body.user, '');
+  assert.equal((await c('GET', `/api/collections/casc/records/${cs.id}`)).status, 404);
+  await c('POST', '/api/collections/req/records', { user: 'bbbbbbbbbbbbbbb' });
+  const refused = await c('DELETE', '/api/collections/users/records/bbbbbbbbbbbbbbb');
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.message, /required relation reference/);
+});
+
+test('fake: date, select and text caps behave like v0.40.6', async t => {
+  const pb = await startFakePocketBase(); t.after(() => pb.close());
+  const c = callAs(pb, await su(pb));
+  await c('POST', '/api/collections', { name: 'f', type: 'base', fields: [
+    { name: 'when', type: 'date' }, { name: 's', type: 'select', values: ['a', 'b'], maxSelect: 1 },
+    { name: 't', type: 'text' }, { name: 't9', type: 'text', max: 9 }] });
+  const date = async v => (await c('POST', '/api/collections/f/records', { when: v })).body.when;
+  assert.equal(await date('2026-12-14T10:00:00.123Z'), '2026-12-14 10:00:00.123Z');
+  assert.equal(await date('2026-12-14 10:00:00.123Z'), '2026-12-14 10:00:00.123Z');
+  assert.equal(await date('2026-12-14T10:00:00Z'), '2026-12-14 10:00:00.000Z');
+  assert.equal(await date('yesterday'), '');
+  assert.equal(await date(''), '');
+  assert.equal((await c('POST', '/api/collections/f/records', { s: 'z' })).body.data.s.code, 'validation_invalid_value');
+  assert.equal((await c('POST', '/api/collections/f/records', { s: '' })).status, 200);
+  assert.equal((await c('POST', '/api/collections/f/records', { t: 'x'.repeat(5001) })).body.data.t.code, 'validation_max_text_constraint');
+  assert.equal((await c('POST', '/api/collections/f/records', { t: 'x'.repeat(5000) })).status, 200);
+  assert.equal((await c('POST', '/api/collections/f/records', { t9: 'x'.repeat(10) })).status, 400);
+});
+
+test('fake: non-unique index names are taken too; backups', async t => {
+  const pb = await startFakePocketBase(); t.after(() => pb.close());
+  const c = callAs(pb, await su(pb));
+  assert.equal((await c('POST', '/api/collections', { name: 'a', type: 'base', fields: [{ name: 'k', type: 'text' }], indexes: ['CREATE INDEX idx_same ON a (`k`)'] })).status, 200);
+  assert.equal((await c('POST', '/api/collections', { name: 'b', type: 'base', fields: [{ name: 'k', type: 'text' }], indexes: ['CREATE INDEX idx_same ON b (`k`)'] })).status, 400);
+  assert.equal((await c('POST', '/api/backups', { name: 'pre_records_20261214_101010.zip' })).status, 204);
+  assert.equal((await c('POST', '/api/backups', { name: 'pre_records_20261214_101010.zip' })).body.data.name.code, 'validation_backup_name_exists');
+  assert.equal((await c('POST', '/api/backups', { name: 'Bad Name.zip' })).body.data.name.code, 'validation_match_invalid');
+  assert.deepEqual((await c('GET', '/api/backups')).body.map(b => b.key), ['pre_records_20261214_101010.zip']);
+  assert.deepEqual(pb.backups(), ['pre_records_20261214_101010.zip']);
+  assert.equal((await fetch(pb.url + '/api/backups')).status, 401);
+});

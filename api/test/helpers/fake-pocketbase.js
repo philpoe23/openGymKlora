@@ -14,13 +14,27 @@
  *   pb.expireTokens()            -> every token handed out so far stops working
  *   pb.requests                  -> [{ method, path }] seen so far
  *   pb.passwordOf(coll, id)      -> the plain password last set on an auth-collection record (test only)
+ *   pb.backups()                 -> the names of the backups made through POST /api/backups
  *
  * Auth collections (type 'auth') get the system fields, take a client `id` that fits the id
  * field's pattern/min/max, need password + passwordConfirm, hash the password (never returned),
  * hide `hidden` fields from everyone but a superuser, and answer auth-with-password.
  * Unique indexes on one column are enforced (a `WHERE col != ''` one skips empty values), and an
  * index name already used by another collection is refused (SQLite index names are global). A
- * collection renamed by PATCH {name} keeps its index names; the indexes move to the new table. Options:
+ * collection renamed by PATCH {name} keeps its index names; the indexes move to the new table.
+ * Non-unique `CREATE INDEX` names count as taken too.
+ *
+ * Field types as v0.40.6 stores them (spec 2026-12-14-pocketbase-records-design.md, appendix):
+ *   text      longer than `max` (5000 when `max` is 0 or missing) is 400 validation_max_text_constraint
+ *   date      `YYYY-MM-DD[ T]HH:MM:SS(.fff)Z` is stored as `YYYY-MM-DD HH:MM:SS.fffZ`; anything else,
+ *             'yesterday' included, is stored as '' without an error
+ *   select    '' or one of `values`, else 400 validation_invalid_value
+ *   relation  (maxSelect 1) a plain id string; a non-empty id the target collection lacks is 400
+ *             validation_missing_rel_records. Deleting a record deletes rows pointing at it through a
+ *             `cascadeDelete` relation, empties optional non-cascading ones, and is refused (400) when a
+ *             `required` non-cascading relation points at it.
+ * POST /api/backups {name} (name `[a-z0-9_-]+.zip`) makes a backup, GET /api/backups lists them;
+ * both need the superuser token. Options:
  *   emailOptional (default true)  an empty e-mail is accepted, as on the real binary
  *   authAsGuest   (default false) auth-with-password on a collection with a null authRule works
  *                                 without a superuser token (real: guest 403, superuser 200)
@@ -71,6 +85,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
   const fileTokens = new Set();
   const faults = [];
   const requests = [];
+  const backups = [];               // { key, size, modified }
   let isDown = false;
   let settings = {
     meta: { appName: 'Acme', appURL: 'http://localhost:8090', senderName: 'Support', senderAddress: 'support@example.com', hideControls: false },
@@ -92,12 +107,18 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
       case 'bool': return v === true || v === 'true' || v === '1';
       case 'json': if (typeof v === 'string') { try { return sortKeys(JSON.parse(v)); } catch { return v; } } return sortKeys(v);
       case 'text': return v == null ? '' : String(v);
+      case 'date': {
+        const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(typeof v === 'string' ? v : '');
+        return m ? `${m[1]} ${m[2]}.${(m[3] || '').padEnd(3, '0').slice(0, 3)}Z` : '';
+      }
+      case 'select': case 'relation': return v == null ? '' : String(v);
       default: return v;
     }
   }
   function blank(f) {
-    return { number: 0, bool: false, json: null, text: '', file: '' }[f.type] ?? '';
+    return { number: 0, bool: false, json: null, text: '', file: '', date: '', select: '', relation: '' }[f.type] ?? '';
   }
+  const byId = id => [...colls.values()].find(o => o.schema.id === id) || null;
 
   /** Fills `rec` from `input` (a plain object; files as { name, buf, type }). Returns an error or null. */
   function assign(c, rec, input, creating) {
@@ -121,6 +142,13 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
     }
     for (const f of c.schema.fields) {
       if (f.required && (rec[f.name] === '' || rec[f.name] == null)) return { [f.name]: { code: 'validation_required', message: 'Cannot be blank.' } };
+    }
+    for (const f of c.schema.fields) {
+      if (f.name === 'id') continue;
+      const v = rec[f.name];
+      if (f.type === 'text' && String(v ?? '').length > (f.max || 5000)) return { [f.name]: { code: 'validation_max_text_constraint', message: `Must be no more than ${f.max || 5000} character(s).` } };
+      if (f.type === 'select' && v !== '' && v != null && !(f.values || []).includes(v)) return { [f.name]: { code: 'validation_invalid_value', message: 'Invalid value ' + v + '.' } };
+      if (f.type === 'relation' && v !== '' && v != null && !byId(f.collectionId)?.rows.has(v)) return { [f.name]: { code: 'validation_missing_rel_records', message: 'Failed to find all relation records with the provided ids.' } };
     }
     for (const [col, partial] of (c.schema.indexes || []).map(uniqueIndex).filter(Boolean)) {
       if (partial && rec[col] === '') continue;
@@ -171,6 +199,26 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
     }
     return null;
   };
+  /** Every row of any collection whose relation field points at record `id` of `c`: [{ o, f, row }]. */
+  const referrers = (c, id) => {
+    const out = [];
+    for (const o of colls.values()) for (const f of o.schema.fields) {
+      if (f.type !== 'relation' || f.collectionId !== c.schema.id) continue;
+      for (const row of o.rows.values()) if (row[f.name] === id) out.push({ o, f, row });
+    }
+    return out;
+  };
+  /** Deletes record `id` of `c` the way v0.40.6 does: refused by a required non-cascading relation, else cascades or empties. */
+  function deleteRecord(c, id) {
+    const refs = referrers(c, id);
+    if (refs.some(r => r.f.required && !r.f.cascadeDelete)) return 'Failed to delete record. Make sure that the record is not part of a required relation reference.';
+    c.rows.delete(id); c.files.delete(id);
+    for (const { o, f, row } of refs) {
+      if (f.cascadeDelete) { if (o.rows.has(row.id)) { const bad = deleteRecord(o, row.id); if (bad) return bad; } }
+      else if (o.rows.has(row.id)) row[f.name] = '';
+    }
+    return null;
+  }
   const strip = (c, rec, superuser) => {
     const out = structuredClone(rec);
     for (const f of c.schema.fields) if (f.type === 'password' || f.name === 'tokenKey' || (f.hidden && !superuser)) delete out[f.name];
@@ -279,7 +327,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         if (c.schema.type === 'auth' && body.password !== undefined) passwords.set(c.schema.name + '\0' + id, { hash: sha(body.password), plain: body.password });
         return send(res, 200, strip(c, next, true));
       }
-      if (method === 'DELETE') { c.rows.delete(id); c.files.delete(id); return send(res, 204); }
+      if (method === 'DELETE') { const bad = deleteRecord(c, id); return bad ? err(res, 400, bad) : send(res, 204); }
       return err(res, 405, 'Method not allowed.');
     }
 
@@ -325,6 +373,17 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
       return err(res, 405, 'Method not allowed.');
     }
 
+    if (p === '/api/backups') {
+      if (!authed) return err(res, 401, 'The request requires valid record authorization token.');
+      if (method === 'GET') return send(res, 200, backups.map(b => ({ ...b })));
+      if (method === 'POST') {
+        const name = typeof body.name === 'string' ? body.name : '';
+        if (!/^[a-z0-9_-]+\.zip$/.test(name)) return err(res, 400, 'An error occurred while validating the submitted data.', { name: { code: 'validation_match_invalid', message: 'Must be in a valid format.' } });
+        if (backups.some(b => b.key === name)) return err(res, 400, 'An error occurred while validating the submitted data.', { name: { code: 'validation_backup_name_exists', message: 'The backup file name is invalid or already exists.' } });
+        backups.push({ key: name, size: 1024, modified: now() });
+        return send(res, 204);
+      }
+    }
     if (p === '/api/settings') {
       if (!authed) return err(res, 401, 'The request requires valid record authorization token.');
       if (method === 'GET') return send(res, 200, settings);
@@ -348,6 +407,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
   return {
     url, email, password, requests, settings: () => settings,
     passwordOf: (coll, id) => passwords.get(coll + '\0' + id)?.plain ?? null,
+    backups: () => backups.map(b => b.key),
     collection: name => colls.get(name)?.schema || null,
     rows: name => [...(colls.get(name)?.rows.values() || [])].map(r => structuredClone(r)),
     fileBytes: (name, id) => colls.get(name)?.files.get(id)?.buf || null,
