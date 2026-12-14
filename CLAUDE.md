@@ -100,7 +100,7 @@ keyed by `'METHOD /path'` (e.g. `routes['GET /api/health']`) matched against `re
 url.pathname` — add a new endpoint by adding a key here. State is two flat JSON files under
 `DATA_DIR` (`db.json`: users/credentials/subscriptions/invites; `state-<uid>.json`: per-user
 workout data), written with a write-temp-then-rename atomic pattern (`atomicWrite`). Auth is
-WebAuthn passkeys (`@simplewebauthn/server`) plus a signed session cookie (HMAC'd with a
+e-mail + password (held in PocketBase's `users` auth collection when `STORAGE=pocketbase`) and Google, plus a signed session cookie (HMAC'd with a
 `DATA_DIR/secret` generated on first boot) — no JWT/session-store dependency. Optional pieces
 gated by env vars: `ADMIN_UIDS` (admin dashboard), `INVITE_ONLY` (signup needs a code),
 `ALLOW_GUEST` (client-only guest mode never hits the server at all), plus a rotating

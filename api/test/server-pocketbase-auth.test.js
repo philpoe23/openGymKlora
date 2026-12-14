@@ -101,3 +101,14 @@ test('needsEmail, adding the address, sign-up needs an e-mail, an address cannot
   await until(catMoved);
   assert.ok(catMoved());
 });
+
+test('passkey and device-link routes are gone', async t => {
+  const pb = await startFakePocketBase(); t.after(() => pb.close());
+  const h = await start(t, pb);
+  for (const p of ['/api/register/options', '/api/register/verify', '/api/login/options', '/api/login/verify', '/api/account/passkeys/options',
+    '/api/account/passkeys/verify', '/api/account/passkeys/rename', '/api/account/device-link', '/api/device-link/options', '/api/device-link/verify']) {
+    assert.equal((await h.call('POST', p, {})).status, 404, p);
+  }
+  assert.equal((await h.call('GET', '/api/account/passkeys')).status, 404);
+  assert.equal((await h.call('DELETE', '/api/account/passkeys', {})).status, 404);
+});

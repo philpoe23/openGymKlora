@@ -16,39 +16,11 @@ import { boundPort } from './helpers.mjs';
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
 const ORIGIN = 'http://localhost:8080';
-const b64u = b => Buffer.from(b).toString('base64url');
 
 const mintSession = (uid, sv = 0) => {
   const payload = `${uid}:${Date.now() + 86400000}:${sv}`;
   return payload + '.' + crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
 };
-
-// A passkey in software: a P-256 key whose public half goes into db.json as the COSE key the
-// server stores, and whose private half signs assertions the way an authenticator would.
-function softPasskey() {
-  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
-  const cose = Buffer.concat([
-    Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]), Buffer.from(jwk.x, 'base64url'),
-    Buffer.from([0x22, 0x58, 0x20]), Buffer.from(jwk.y, 'base64url')
-  ]);
-  const id = crypto.randomBytes(16).toString('base64url');
-  let counter = 0;
-  return {
-    id,
-    row: userId => ({ id, userId, publicKey: cose.toString('base64url'), counter: 0, transports: ['internal'] }),
-    assertion(challenge) {
-      const clientDataJSON = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: ORIGIN, crossOrigin: false }));
-      const c = Buffer.alloc(4); c.writeUInt32BE(++counter);
-      const authData = Buffer.concat([crypto.createHash('sha256').update('localhost').digest(), Buffer.from([0x05]), c]);
-      const signature = crypto.sign('sha256', Buffer.concat([authData, crypto.createHash('sha256').update(clientDataJSON).digest()]), privateKey);
-      return {
-        id, rawId: id, type: 'public-key', clientExtensionResults: {}, authenticatorAttachment: 'platform',
-        response: { clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(authData), signature: b64u(signature), userHandle: null }
-      };
-    }
-  };
-}
 
 const GOOD = 'correct horse battery staple';
 let pwHash;   // one real hash of GOOD, made once — every user below that "has a password" shares it
@@ -64,15 +36,15 @@ const hashAt = (pw, ln) => new Promise((resolve, reject) => {
     : resolve(`$scrypt$v=1$ln=${ln},r=8,p=1$${salt.toString('base64')}$${key.toString('base64')}`));
 });
 
-async function startServer(t, { env = {}, users = [], creds = [], invites = [] } = {}) {
+async function startServer(t, { env = {}, users = [], invites = [] } = {}) {
   pwHash ??= await hashPassword(GOOD);
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-pw-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
-  fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({ users, creds, subs: [], invites }));
+  fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({ users, subs: [], invites }));
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
     env: {
-      ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost',
+      ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN,
       PASSWORD_LOGIN: '1', TRUST_PROXY: '1', INVITE_ONLY: '', ADMIN_UIDS: '', AUDIT_LOG: '1', ...env
     }
   });
@@ -210,10 +182,8 @@ test('a wrong current password given to change the address counts toward the sam
 });
 
 test('setting and changing the address needs the owner’s proof; removing it is refused', async t => {
-  const pk = softPasskey();
   const h = await startServer(t, {
-    users: [withPassword('u1', 'Ana'), user('u2', 'Bea')],
-    creds: [pk.row('u2')]
+    users: [withPassword('u1', 'Ana'), user('u2', 'Bea')]
   });
   const ana = `gymsid=${mintSession('u1')}`;
   const bea = `gymsid=${mintSession('u2')}`;
@@ -253,24 +223,20 @@ test('setting and changing the address needs the owner’s proof; removing it is
   assert.equal(h.db().users.find(u => u.id === 'u1').email, 'ana2@example.com');
 
   // A profile with neither an address nor a password gives its first address on the session
-  // alone (spec section 3). Changing it afterwards asks for proof: a passkey, while there are any.
+  // alone (spec section 3). Changing it afterwards asks for proof, which a profile with no password cannot give.
   r = await setEmail(h, bea, { email: 'bea@example.com' }, '198.51.100.130');
   assert.equal(r.status, 200);
   assert.equal(h.db().users.find(u => u.id === 'u2').email, 'bea@example.com');
   r = await setEmail(h, bea, { email: 'bea2@example.com' }, '198.51.100.130');
   assert.equal(r.status, 403); assert.equal(r.body.code, 'password-required');
-  const opts = await h.req('POST', '/api/login/options', { body: {} });
-  r = await setEmail(h, bea, { email: 'bea2@example.com', cid: opts.body.cid, credential: pk.assertion(opts.body.options.challenge) }, '198.51.100.131');
-  assert.equal(r.status, 200);
-  assert.equal(h.db().users.find(u => u.id === 'u2').email, 'bea2@example.com');
+  assert.equal(h.db().users.find(u => u.id === 'u2').email, 'bea@example.com');
 
   // The log says what happened and with which proof, with the address masked.
   const evs = h.audit().filter(e => e.ev.startsWith('auth.email.'));
   assert.deepEqual(evs.filter(e => e.ok).map(e => [e.ev, e.uid, e.msg]), [
     ['auth.email.set', 'u1', 'password · a…@e…'],
     ['auth.email.change', 'u1', 'password · a…@e…'],
-    ['auth.email.set', 'u2', 'session · b…@e…'],
-    ['auth.email.change', 'u2', 'passkey · b…@e…']
+    ['auth.email.set', 'u2', 'session · b…@e…']
   ]);
   assert.equal(leaks(h, 'example.com'), false);
 });

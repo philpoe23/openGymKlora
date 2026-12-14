@@ -1,4 +1,4 @@
-/* opengym-api — passkey (WebAuthn) auth + per-user state storage for openGym
+/* opengym-api — e-mail + password and Google sign-in + per-user state storage for openGym
    No framework, JSON-file storage, signed session cookies.               */
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -8,10 +8,6 @@ import https from 'node:https';
 import dns from 'node:dns';
 import net from 'node:net';
 import { pipeline } from 'node:stream/promises';
-import {
-  generateRegistrationOptions, verifyRegistrationResponse,
-  generateAuthenticationOptions, verifyAuthenticationResponse
-} from '@simplewebauthn/server';
 import webpush from 'web-push';
 import * as coachConfig from './coach/config.js';
 import * as coachJobs from './coach/jobs.js';
@@ -19,7 +15,6 @@ import { coachRoutes } from './coach/routes.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
-import { verifyError } from './verify-error.js';
 import {
   hashPassword, verifyPassword, needsRehash, passwordProblem, passwordLength, nameKey, BusyError,
   MIN_LENGTH, MAX_LENGTH, makeResetCode, hashResetCode, resetCodeMatches, RESET_TTL_MS, warmUp,
@@ -27,10 +22,6 @@ import {
 } from './password.js';
 import { createPasswords } from './passwords.js';
 import { createBackoff, createWindow } from './rate-limit.js';
-import {
-  listPasskeys, addPasskeyRecord, renamePasskeyRecord, removePasskeyRecord, passkeyRemovalRefused, MAX_PASSKEYS
-} from './passkeys-store.js';
-import { createDeviceLink, findDeviceLink, burnDeviceLink, dropDeviceLinks } from './device-link.js';
 import { createMediaStore, mediaLimits, mediaConfig, MediaError, HASH_RE } from './media.js';
 import { effectiveRoutineId } from './queue.js';
 import { stampPut } from './sync-stamps.js';
@@ -49,9 +40,7 @@ import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
 
 const PORT = +(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
-const RP_ID = process.env.RP_ID || 'localhost';
 const ORIGIN = process.env.ORIGIN || 'http://localhost:8080';
-const RP_NAME = process.env.RP_NAME || 'openGym';
 // Admin dashboard (issue): admins are matched by uid (or the admin flag FIRST_USER_ADMIN sets);
 // INVITE_ONLY gates new signups behind a code the admin generates. Off by default, so a fresh
 // self-hosted instance stays open.
@@ -91,8 +80,7 @@ function claimFirstAdmin(req, user) {
 // out of is still the wrong front door (#42). Default ON, so existing instances are unchanged;
 // the polarity is inverted from INVITE_ONLY because the safe default here is the permissive one.
 const ALLOW_GUEST = !/^(0|false|no|off)$/i.test(process.env.ALLOW_GUEST || '');
-// Name-and-password sign-in next to passkeys (#118). Off by default: it adds a second way into
-// every account that opts in, so an instance has to ask for it. While it is off every password
+// E-mail and password sign-in (#118). Off by default, so an instance has to ask for it. While it is off every password
 // route answers 404 and the app shows none of it; hashes already stored stay where they are.
 const PASSWORD_LOGIN = /^(1|true|yes|on)$/i.test(process.env.PASSWORD_LOGIN || '');
 // The language the sign-in screen, and every profile that never picked one, starts in (#303) —
@@ -171,7 +159,7 @@ coachConfig.useStorage(STORE);
 coachJobs.useStorage(STORE);
 
 const dbFile = path.join(DATA, 'db.json');
-// Every account, passkey and invite. Only a missing file starts empty: an unreadable one (a write
+// Every account and invite. Only a missing file starts empty: an unreadable one (a write
 // cut short by a power loss, a damaged restore) used to boot with no users at all, and the first
 // save then replaced it — every profile locked out, every training history orphaned, and with
 // FIRST_USER_ADMIN the first visitor made admin. Now the damaged file is kept aside and the copy
@@ -179,7 +167,7 @@ const dbFile = path.join(DATA, 'db.json');
 // refuses to start, saying why, rather than start as a new instance.
 function loadDb() {
   let raw = STORE.read('db.json');
-  if (raw == null) return { users: [], creds: [], subs: [], invites: [] };
+  if (raw == null) return { users: [], subs: [], invites: [] };
   const parse = text => { const v = JSON.parse(text); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object'); return v; };
   try { return parse(raw); } catch (err) {
     const aside = `${dbFile}.unreadable-${Date.now()}`;
@@ -197,15 +185,17 @@ function loadDb() {
 }
 let db = loadDb();
 db.users = db.users || [];
-db.creds = db.creds || [];
 db.subs = db.subs || [];
 db.invites = db.invites || [];
-db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed (device-link.js)
+// Passkeys and device links are gone. An older db.json may still carry them: they are dropped here,
+// so the first save writes the file (or the PocketBase extra document) without them.
+delete db.creds;
+delete db.deviceLinks;
 // Where a password is checked: scrypt (STORAGE=json), or PocketBase, which old hashes move to
 // (passwords.js). saveDb is a function declaration below, so this can name it already.
 const PASSWORDS = createPasswords({ store: STORE, save: () => saveDb(), log: console });
 const isAdmin = user => !!user && (user.admin === true || ADMIN_UIDS.includes(user.id));
-// 0600: db.json holds passkey credential material. It used to be covered by a blanket 0700 on
+// 0600: db.json holds password hashes and session versions. It used to be covered by a blanket 0700 on
 // the whole directory; now that the directory stays traversable, the file carries its own mode.
 // Once the new version is on disk, a second copy of it goes to db.json.bak, the same durable
 // way: loadDb falls back to it. A copy of the version being replaced, as it used to be, lost
@@ -725,17 +715,15 @@ const clearCookie = COOKIE === LEGACY_COOKIE
 // Content-Type claims, so a hostile page could reach the state-changing routes with a form-style
 // POST that needs no CORS preflight at all.
 //
-// So a state-changing request that came from a browser has to come from ORIGIN. The exemptions
-// below are not holes: each of those routes carries its own credential in the body (a WebAuthn
-// challenge id, a one-shot pairing code), none of them acts on the caller's existing session, and
-// they have to keep working from the mobile WebView, whose origin is never ORIGIN.
+// So a state-changing request that came from a browser has to come from ORIGIN. The exemption
+// below is not a hole: that route carries its own credential in the body (a one-shot pairing
+// code), does not act on the caller's existing session, and has to keep working from the mobile
+// WebView, whose origin is never ORIGIN.
 //
 // The password routes are deliberately NOT here. A name and a password are a credential too,
 // but one a hostile page can know — its own — so an exempt POST /api/login/password would let
 // any site sign a visitor into the attacker's account and collect what they log (login CSRF).
 const CSRF_EXEMPT = new Set([
-  'POST /api/register/options', 'POST /api/register/verify',
-  'POST /api/login/options', 'POST /api/login/verify',
   'POST /api/pair/redeem'
 ]);
 const originsMatch = (a, b) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
@@ -761,37 +749,9 @@ function csrfOk(req, key) {
   return originsMatch(origin, ORIGIN);
 }
 
-/* ---------- challenge store (in-memory, 5 min TTL) ---------- */
-// Every challenge says which ceremony it was handed out for (`kind`), and every route that takes
-// one back accepts only its own kind. Four ceremonies share this store — signing up, signing in,
-// adding a passkey in Settings and redeeming a device link (#95) — and the last two carry a `uid`
-// exactly like a sign-up's. When /api/register/verify asked only for a uid, the challenge that
-// POST /api/device-link/options hands to anyone holding a code finished a *sign-up* instead: a
-// passkey on the owner's profile and a session for it, without using the code up, as often as
-// wanted, and past "sign out everywhere".
-const challenges = new Map(); // cid -> {kind, challenge, name?, uid?, exp}
-// POST /api/login/options is anonymous and unthrottled, and every call leaves a challenge here
-// for five minutes, so the Map has a ceiling: past it the oldest goes. A ceremony takes seconds,
-// so only a flood far beyond any real sign-in traffic reaches back far enough to cost one.
-const MAX_CHALLENGES = 20000;
-function putChallenge(data) {
-  while (challenges.size >= MAX_CHALLENGES) challenges.delete(challenges.keys().next().value);
-  const cid = crypto.randomBytes(16).toString('base64url');
-  challenges.set(cid, { ...data, exp: Date.now() + 5 * 60000 });
-  return cid;
-}
-function takeChallenge(cid) {
-  const c = challenges.get(cid);
-  challenges.delete(cid);
-  if (!c || c.exp < Date.now()) return null;
-  return c;
-}
-setInterval(() => { for (const [k, v] of challenges) if (v.exp < Date.now()) challenges.delete(k); }, 60000).unref();
-
-// ---------- device pairing (mobile app "connect to my server", no WebAuthn ceremony) ----------
-// A passkey ceremony can't run inside the app's WebView (its origin never matches RP_ID), so the
-// app authenticates by redeeming a short code minted from an already signed-in browser tab —
-// same 5-min-TTL/one-shot shape as the WebAuthn challenge store above.
+// ---------- device pairing (mobile app "connect to my server") ----------
+// The app authenticates by redeeming a short code minted from an already signed-in browser tab:
+// one-shot, five minutes.
 const pairings = new Map(); // code -> {uid, exp}
 const PAIR_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I — read off a screen
 function makePairCode() {
@@ -874,7 +834,6 @@ function readRaw(req, cap) {
 // A caller-supplied field that is meant to be text. String() alone is not safe on a parsed body:
 // `{"code":{"toString":1}}` is valid JSON and String() throws on it.
 const text = v => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
-const b64uToBuf = s => Buffer.from(s, 'base64url');
 
 /* ---------- live presence (in-memory) ---------- */
 // Clients heartbeat /api/activity while a workout is on screen; the admin dashboard reads who's
@@ -984,7 +943,7 @@ function audit(req, ev, f = {}) {
   }
   if (f.target) { rec.tgt = f.target.id; rec.tname = String(f.target.name || '').slice(0, 40); }
   if (f.msg) rec.msg = String(f.msg).slice(0, 120);
-  // What a failed proof of ownership was guarding (proveOwner): 'email', 'passkey-add', …
+  // What a failed proof of ownership was guarding (proveOwner): 'email', 'password', …
   if (f.act) rec.act = String(f.act).slice(0, 40);
   const ip = clientIp(req);
   if (ip) rec.ip = ip;
@@ -1000,23 +959,19 @@ if (AUDIT_ON) {
 
 /* ---------- sign-in throttle ---------- */
 // The password routes are counted (rate-limit.js) — only on an instance with PASSWORD_LOGIN on,
-// since none of them exists otherwise — and so are the two that redeem a device link (#95).
-// Passkey sign-in, passkey registration and phone pairing stay out of it, as they always were:
-// nothing there is worth guessing (an assertion is a signature, an invite code 64 random bits, a
-// pairing code 40 bits that live five minutes, one per profile), and behind a proxy that hands the
-// API one address for every visitor a per-address count on them would let one stranger pause
-// everybody's way in. Their failures are still written to the audit log, but only a few per
-// address a minute (auditFail below), so a flood of junk cannot push everything else out of it. A
-// device-link code is 60 bits that live ten minutes, no more worth guessing than a pairing code,
-// but it is counted the way a reset code is: every wrong one is a guess at a way into somebody's
-// profile, and the pause it can start only ever stops link redemption, never a sign-in.
+// since none of them exists otherwise. Phone pairing stays out of it: nothing there is worth
+// guessing (an invite code is 64 random bits, a pairing code 40 bits that live five minutes, one
+// per profile), and behind a proxy that hands the API one address for every visitor a
+// per-address count on them would let one stranger pause everybody's way in. Their failures are
+// still written to the audit log, but only a few per address a minute (auditFail below), so a
+// flood of junk cannot push everything else out of it.
 // Three counts:
 //
 //   AUTH_BURST   every request to a counted route, 60 a minute per address. Enough for a
 //                household behind one proxy; not enough to run scrypt as fast as one client
 //                can ask.
 //   ADDR_FAILS   wrong answers per address and per kind (a password or reset code, an invite
-//                code on password signup, a device-link code): 20 free, then a pause of 30 s
+//                code on password signup): 20 free, then a pause of 30 s
 //                that doubles up to 15 min.
 //   ACCOUNT_FAILS  wrong passwords per *account*, whoever sends them: 5 free, then 1 min
 //                doubling up to 1 h, forgotten after a day without one or on the next success.
@@ -1025,8 +980,7 @@ if (AUDIT_ON) {
 //                (`acct:<id>`), so typing the e-mail after the name was paused meets the same
 //                pause; an identifier that resolves to nobody is counted as typed (`id:<fold>`),
 //                so a pause looks the same whether an account is there or not. The count of an
-//                account with a password is never evicted to make room for others. Passkeys
-//                are never paused by it.
+//                account with a password is never evicted to make room for others.
 //
 // A password check is counted against the name and the address the moment it starts, not when
 // its answer comes back (passwordAttempt below): scrypt takes a tenth of a second, and counting
@@ -1055,12 +1009,7 @@ const THROTTLED = {
   'POST /api/account/password': 'password', 'DELETE /api/account/password': null,
   // Setting an e-mail only spends the budget and asks the address's e-mail pause; an address
   // already in use counts against it (see POST /api/account/email).
-  'POST /api/account/email': 'email', 'DELETE /api/account/email': null,
-  // Redeeming a device link (#95). Adding or removing a passkey and making a link only spend the
-  // budget: the password that may prove them counts its own failures (passwordAttempt).
-  'POST /api/device-link/options': 'link', 'POST /api/device-link/verify': 'link',
-  'POST /api/account/passkeys/options': null, 'POST /api/account/device-link': null,
-  'DELETE /api/account/passkeys': null
+  'POST /api/account/email': 'email', 'DELETE /api/account/email': null
 };
 
 // Which address the throttle counts against. Unlike clientIp() above, which only labels a log
@@ -1103,10 +1052,10 @@ function strikeAddress(req, kind) {
   if (lock) audit(req, 'auth.throttled', { ok: false, msg: kind });
 }
 
-// A failure on a route anyone can call without a session (passkey sign-in and sign-up, pairing)
+// A failure on a route anyone can call without a session (pairing)
 // is audited like any other, but only the first few per address and event a minute, and only so
 // many from everybody together. The log keeps the newest AUDIT_MAX rows, so without this a few
-// thousand junk requests (no Origin needed: these routes are CSRF-exempt) pushed every sign-in,
+// thousand junk requests (no Origin needed: pairing is CSRF-exempt) pushed every sign-in,
 // admin action and deletion out of it in seconds. Nobody is refused anything here: what is
 // dropped is a row that says the same thing as the ten before it.
 const FAIL_AUDIT = createWindow({ max: 10, windowMs: 60000 });
@@ -1127,10 +1076,9 @@ function auditFail(req, ev, f) {
 
 /* ---------- password sign-in (#118) ---------- */
 // Optional, per instance (PASSWORD_LOGIN) and per profile: nobody has a password until they set
-// one. Passkeys stay the default and the recommended way in. What a password needs that a
-// passkey does not — hashing, a policy, the throttle above, a reset an admin can hand out — lives
-// in password.js and rate-limit.js; the routes are here because they share the session, invite
-// and audit machinery of the passkey routes.
+// one. A password needs hashing, a policy, the throttle above and a reset an admin can hand out;
+// that lives in password.js, passwords.js and rate-limit.js, and the routes are here because they
+// share the session, invite and audit machinery.
 //
 // The name someone signs in with is their profile name, compared the way nameKey() folds it.
 // Profile names were never unique, so the rule is narrower than that: no two profiles *with a
@@ -1145,7 +1093,7 @@ function auditFail(req, ev, f) {
 const hasPassword = u => !!(u && u.pw && (typeof u.pw.h === 'string' || u.pw.pb === true));
 // A password that counts for anything: one the instance still lets people sign in with. With
 // PASSWORD_LOGIN off, a password kept from when it was on neither signs in nor proves anything
-// (proveOwner), and does not keep a profile's last passkey in place.
+// (proveOwner), and does not count as a way in.
 const passwordWayIn = u => PASSWORD_LOGIN && hasPassword(u);
 const passwordHolder = k => db.users.find(u => hasPassword(u) && nameKey(u.name) === k) || null;
 const holdsName = u => hasPassword(u) || !!(u.pwReset && u.pwReset.exp > Date.now());
@@ -1170,7 +1118,7 @@ const nameTaken = (name, exceptId) => {
    leave it pointing nowhere — but then someone who typed their own address on a second profile
    would be told it was saved and find it did not sign in, which is worse. So it answers, and the
    answer is made expensive instead: in Settings only a signed-in owner can ask (session +
-   proveOwner, a passkey prompt or a checked password per try), an address already in use counts
+   proveOwner, a checked password per try), an address already in use counts
    against the caller's address and account (20 free, then 30 s doubling to 15 min), and profile
    creation with a password and an address counts the same way against the caller's address.
    Signup needs no session, so it is the cheaper place to ask: it answers only after hashing the
@@ -1204,7 +1152,6 @@ function loginTarget(body) {
   return { k, user, resolve, email: k.includes('@'), key: user ? acctKey(user) : 'id:' + k };
 }
 const acctKey = u => 'acct:' + u.id;
-const passkeyCount = u => db.creds.filter(c => c.userId === u.id).length;
 // `needsEmail`: the account has no e-mail yet, which sign-in by password needs; the app asks for one.
 const publicUser = u => ({ id: u.id, name: u.name, admin: isAdmin(u), ...(u.email ? {} : { needsEmail: true }) });
 const POLICY_ERRORS = {
@@ -1216,7 +1163,7 @@ const policyError = (res, problem) => json(res, 400, { error: POLICY_ERRORS[prob
 const WRONG = { error: 'wrong name or password', code: 'bad-credentials' };
 
 // A new password ends every other session of the account, the way "sign out everywhere" does,
-// pending pairing codes and device links included; the caller's own is re-issued by the route.
+// pending pairing codes included; the caller's own is re-issued by the route.
 // Always a new record, never an edit of the old one: a check still running against the old one
 // tells the two apart by that (see POST /api/login/password).
 function setPassword(user, h) {
@@ -1225,29 +1172,6 @@ function setPassword(user, h) {
   delete user.pwMail;
   user.sv = sessionVersion(user) + 1;
   for (const [k, v] of pairings) if (v.uid === user.id) pairings.delete(k);
-  dropDeviceLinks(db, user.id);
-}
-
-// A passkey assertion made just now by the signed-in account itself — how someone who has no
-// password yet proves it is them before setting one. A session alone is not enough for that:
-// it may be a cookie someone walked off with, and a password would turn it into a way in that
-// outlives "sign out everywhere". Same ceremony as /api/login/verify, and the credential has
-// to belong to this account.
-async function passkeyStepUp(user, body) {
-  const c = takeChallenge(body.cid);
-  const cred = c?.kind === 'login' && db.creds.find(x => x.id === body.credential?.id && x.userId === user.id);
-  if (!cred) return false;
-  try {
-    const v = await verifyAuthenticationResponse({
-      response: body.credential, expectedChallenge: c.challenge, expectedOrigin: ORIGIN, expectedRPID: RP_ID,
-      requireUserVerification: false,
-      credential: { id: cred.id, publicKey: b64uToBuf(cred.publicKey), counter: cred.counter, transports: cred.transports }
-    });
-    if (!v.verified) return false;
-    cred.counter = v.authenticationInfo.newCounter;
-    cred.lastUsed = new Date().toISOString();
-    return true;
-  } catch { return false; }
 }
 
 // One password check against the account key `k` (loginTarget), counted as a failure for it and for the caller's
@@ -1289,31 +1213,20 @@ function passwordAttempt(req, res, k) {
 }
 
 // Proof that whoever holds this session is the account's owner right now, for the changes that
-// add or take away a lasting way in — setting a password, adding a passkey, making a device link,
-// removing a passkey or the password. A session on its own is not enough for those: it may be a
-// cookie someone walked off with. An addition would outlive "sign out everywhere"; a removal
-// would let whoever holds the cookie choose which of the owner's ways in is left — an old
-// security key rather than the phone the owner carries — or take away the password that signs
-// them in where passkeys do not work.
+// add or take away a lasting way in — setting a password, changing the e-mail address, removing
+// the password. A session on its own is not enough for those: it may be a cookie someone walked
+// off with, and a change would outlive "sign out everywhere".
 //
-// Either a passkey assertion made for this request (`cid` from /api/login/options, `credential`
-// signed by one of this account's passkeys), or the current password — only while the instance
-// offers password sign-in. With PASSWORD_LOGIN off, a password kept from when it was on is a
-// secret nothing else checks any more, possibly an old or reused one, so it proves nothing either:
-// a stolen cookie and a guessed password must not add a passkey on an instance that switched
-// passwords off. A profile that only ever had a password is moved onto a passkey while the flag
-// is still on (docs/SELF_HOSTING.md). Answers the refusal itself and returns null, or says which
-// proof it was ('passkey' | 'password'). Wrong passwords count toward the sign-in pause.
-// `act` names the change being confirmed ('email', 'password-set', 'passkey-remove', …): a failed
-// proof is logged as `auth.proof.fail` for that change, not as a failed sign-in — the owner was
-// signed in all along, and "Password sign-in failed" sent an admin looking for the wrong thing.
+// The proof is the current password, and only while the instance offers password sign-in. With
+// PASSWORD_LOGIN off, a password kept from when it was on is a secret nothing else checks any
+// more, possibly an old or reused one, so it proves nothing either. An account with no password
+// (a Google profile) has nothing to prove with; the routes that allow that say so themselves.
+// Answers the refusal itself and returns null, or 'password'. Wrong passwords count toward the
+// sign-in pause. `act` names the change being confirmed ('email', 'password', 'password-remove',
+// …): a failed proof is logged as `auth.proof.fail` for that change, not as a failed sign-in —
+// the owner was signed in all along, and "Password sign-in failed" sent an admin looking for the
+// wrong thing.
 async function proveOwner(req, res, user, body, act) {
-  if (body.credential) {
-    if (await passkeyStepUp(user, body)) return 'passkey';
-    audit(req, 'auth.proof.fail', { ok: false, user, msg: 'step-up-failed', act });
-    json(res, 403, { error: 'the passkey could not be verified', code: 'passkey' });
-    return null;
-  }
   if (!passwordWayIn(user)) {
     json(res, 403, { error: 'set a password first: use "Forgot password"', code: 'password-required' });
     return null;
@@ -1393,8 +1306,7 @@ const passwordRoutes = {
       { 'Set-Cookie': sessionCookie(user, session) });
   },
 
-  // For browsers that cannot make a passkey at all: plain http on a LAN address, some Firefox
-  // setups. Same invite rules as /api/register/*, checked again and burned after the hash.
+  // Sign-up by e-mail and password. Invite rules as ever: checked again and burned after the hash.
   'POST /api/register/password': async (req, res) => {
     const body = await readBody(req);
     const name = text(body.name).trim().slice(0, 40);
@@ -1454,15 +1366,14 @@ const passwordRoutes = {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     json(res, 200, {
-      set: hasPassword(user), setAt: user.pw?.set || null, passkeys: passkeyCount(user),
+      set: hasPassword(user), setAt: user.pw?.set || null,
       name: user.name, nameTaken: nameTaken(user.name, user.id),
       // Only the owner's own session is ever handed their address.
       email: user.email || null
     });
   },
 
-  // Set or change. Proof first: the current password when there is one, or a passkey assertion
-  // made for this request (which is also how a forgotten password is replaced by its owner).
+  // Set or change. Proof first: the current password (a forgotten one is replaced through the reset).
   'POST /api/account/password': async (req, res) => {
     const s = sessionOf(req);
     if (!s) return json(res, 401, { error: 'not signed in' });
@@ -1491,10 +1402,9 @@ const passwordRoutes = {
     json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(user) });
   },
 
-  // Never the last way in: a profile with no passkey keeps its password, because nothing else
-  // could sign it in again. Same proof as setting one (proveOwner) — the password itself, or a
-  // passkey assertion made for this request — asked only once the removal could go ahead, so a
-  // refusal the profile's state already decides spends no passkey prompt and no password check.
+  // Never the last way in: a profile without Google keeps its password, because nothing else
+  // could sign it in again. Same proof as setting one (proveOwner), asked only once the removal
+  // could go ahead, so a refusal the profile's state already decides spends no password check.
   // Existing sessions are left alone; "sign out everywhere" ends them.
   'DELETE /api/account/password': async (req, res) => {
     const user = readSession(req);
@@ -1502,15 +1412,14 @@ const passwordRoutes = {
     const body = await readBody(req);
     const lastWayIn = () => json(res, 409, { error: 'the password is the only way into this profile', code: 'last-way-in' });
     if (!hasPassword(user)) return json(res, 200, { ok: true });
-    if (!passkeyCount(user) && !user.google) return lastWayIn();
+    if (!user.google) return lastWayIn();
     const proof = await proveOwner(req, res, user, body, 'password-remove');
     if (!proof) return;
-    // Everything above awaited: the session may have ended, and the profile's last passkey may
-    // have been removed by a request that ran alongside this one.
+    // Everything above awaited: the session may have ended, or a request that ran alongside this
+    // one may have changed the profile.
     if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
-    if (proof === 'passkey') saveDb();   // the confirming passkey's counter and last use
     if (!hasPassword(user)) return json(res, 200, { ok: true });
-    if (!passkeyCount(user) && !user.google) return lastWayIn();
+    if (!user.google) return lastWayIn();
     delete user.pw;
     saveDb();
     PASSWORDS.scramble(user);
@@ -1552,7 +1461,6 @@ const passwordRoutes = {
     if (sessionOf(req)?.user !== user) return json(res, 401, { error: 'not signed in' });
     if (paused()) return;
     if (emailTaken(email, user.id)) {
-      if (proof === 'passkey') saveDb();   // the confirming passkey's counter and last use
       strikeAddress(req, 'email');
       ADDR_FAILS.fail(acct);
       audit(req, 'auth.email.fail', { ok: false, user, msg: 'email-taken' });
@@ -1576,7 +1484,7 @@ const passwordRoutes = {
   // An admin hands out a one-time code; the person redeems it below with a password of their
   // choosing. Issuing it ends the old password and every session of the account at once: a
   // reset is asked for when access is lost or in doubt, and a password someone else may know
-  // should not keep working for the day the code is valid. Passkeys are left alone. The code is
+  // should not keep working for the day the code is valid. The code is
   // shown once and stored only as a hash. Admin accounts are refused, as they are by disable —
   // one admin must not be able to take over another's login.
   'POST /api/admin/user/password-reset': async (req, res) => {
@@ -1591,7 +1499,6 @@ const passwordRoutes = {
     u.pwReset = { h: hashResetCode(code), exp: Date.now() + RESET_TTL_MS, by: admin.id };
     u.sv = sessionVersion(u) + 1;
     for (const [k, v] of pairings) if (v.uid === u.id) pairings.delete(k);
-    dropDeviceLinks(db, u.id);
     presence.delete(u.id);
     saveDb();
     PASSWORDS.scramble(u);
@@ -1680,250 +1587,6 @@ If it wasn't you, ignore this e-mail: your password stays as it is.
     saveDb();
     PASSWORDS.afterSet(user, user.pw, body.next);
     audit(req, 'auth.password.reset', { user });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
-  }
-};
-
-/* ---------- more than one passkey, and one-time device links (#95) ---------- */
-// A passkey lives where it was made — Windows Hello on one PC, one phone's keychain, one security
-// key — so a profile that only had the passkey it was created with could not be reached from a
-// second device, and "Create profile" there made a new, empty one. Two ways to add another:
-//
-//   Settings → Passkeys → Add: a registration ceremony in the signed-in browser, for any other
-//   authenticator it can reach — a security key, a password manager, a phone through the
-//   browser's own QR prompt.
-//
-//   A device link: the signed-in device shows a one-time code (device-link.js), and the other
-//   device redeems it by creating a passkey of its own, which is what then signs it in. The code
-//   never opens a session by itself: whoever redeems it leaves a passkey on the profile, listed
-//   in Settings where the owner sees it and can remove it.
-//
-// Either way the new passkey is a way into the profile that outlives "sign out everywhere", so
-// both ask for the proof a first password does (proveOwner). So does removing one: a stolen
-// cookie must not choose which of the owner's passkeys is left. Removing one never leaves a
-// profile without a way in: its last passkey stays unless a password can sign in instead.
-//
-// Sessions are not tied to the passkey that opened them — a session is `uid:expiry:version`,
-// nothing more — so removing a passkey stops it signing in again but does not end a session it
-// already opened. "Sign out everywhere" does that, and Settings says so where a passkey is removed.
-const passkeyState = u => {
-  const passkeys = listPasskeys(db, u.id);
-  // `password`: whether the password can confirm an addition or a removal (proveOwner) — only
-  // while password sign-in is on. `lastWayIn`: whether removing any one passkey would be refused.
-  return { passkeys, password: passwordWayIn(u), lastWayIn: passkeys.length + (passwordWayIn(u) ? 1 : 0) <= 1 };
-};
-const LIMIT = { error: `a profile can have at most ${MAX_PASSKEYS} passkeys`, code: 'passkey-limit' };
-const LINK_INVALID = { error: 'that code is wrong, used or expired', code: 'link-invalid' };
-const notSignedIn = res => json(res, 401, { error: 'not signed in' });
-
-// Creation options for another passkey of `user`. The user handle is the profile's id, exactly as
-// at sign-up, so an authenticator files the new passkey under the same account; the passkeys the
-// profile has already are excluded, so an authenticator that holds one of them says so instead of
-// making a second.
-const moreOptions = user => generateRegistrationOptions({
-  rpName: RP_NAME, rpID: RP_ID,
-  userID: Buffer.from(user.id), userName: user.name, userDisplayName: user.name,
-  attestationType: 'none',
-  authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
-  excludeCredentials: db.creds.filter(c => c.userId === user.id).map(c => ({ id: c.id, transports: c.transports || [] }))
-});
-
-// The second half of either ceremony: the new passkey as a db.creds row, or null once the
-// refusal has been answered and audited as `ev`.
-async function newPasskey(req, res, c, body, ev, user) {
-  let verification;
-  try {
-    verification = await verifyRegistrationResponse({
-      response: body.credential, expectedChallenge: c.challenge, expectedOrigin: ORIGIN, expectedRPID: RP_ID,
-      requireUserVerification: false
-    });
-  } catch (e) {
-    // e.message can echo attacker-supplied response fields, so only the reason code is kept.
-    audit(req, ev, { ok: false, user, msg: 'verify-error' });
-    json(res, 400, { error: verifyError(e, { rpId: RP_ID, origin: ORIGIN }) });
-    return null;
-  }
-  if (!verification.verified) {
-    audit(req, ev, { ok: false, user, msg: 'not-verified' });
-    json(res, 400, { error: 'not verified' });
-    return null;
-  }
-  const { credential } = verification.registrationInfo;
-  return {
-    id: credential.id,
-    publicKey: Buffer.from(credential.publicKey).toString('base64url'),
-    counter: credential.counter || 0,
-    transports: body.credential?.response?.transports,
-    name: body.name
-  };
-}
-
-const passkeyRoutes = {
-  'GET /api/account/passkeys': async (req, res) => {
-    const user = readSession(req);
-    if (!user) return notSignedIn(res);
-    json(res, 200, passkeyState(user));
-  },
-
-  // Adding one from Settings, step one: the proof, then the options. The proof is spent here; the
-  // challenge that comes back is good for five minutes, for this profile, under this session
-  // version — "sign out everywhere" in between ends the ceremony with everything else.
-  'POST /api/account/passkeys/options': async (req, res) => {
-    const user = readSession(req);
-    if (!user) return notSignedIn(res);
-    const body = await readBody(req);
-    if (passkeyCount(user) >= MAX_PASSKEYS) return json(res, 409, LIMIT);
-    const proof = await proveOwner(req, res, user, body, 'passkey-add');
-    if (!proof) return;
-    // Awaited: a sign-out everywhere, a disable or an admin reset may have ended this session.
-    if (readSession(req) !== user) return notSignedIn(res);
-    if (proof === 'passkey') saveDb();   // the confirming passkey's counter and last use
-    const options = await moreOptions(user);
-    const cid = putChallenge({ challenge: options.challenge, uid: user.id, kind: 'add', sv: sessionVersion(user), proof });
-    json(res, 200, { cid, options });
-  },
-
-  'POST /api/account/passkeys/verify': async (req, res) => {
-    const user = readSession(req);
-    if (!user) return notSignedIn(res);
-    const body = await readBody(req);
-    const c = takeChallenge(text(body.cid));
-    if (!c || c.kind !== 'add' || c.uid !== user.id) {
-      audit(req, 'auth.passkey.fail', { ok: false, user, msg: 'challenge-expired' });
-      return json(res, 400, { error: 'challenge expired, try again', code: 'challenge-expired' });
-    }
-    const cred = await newPasskey(req, res, c, body, 'auth.passkey.fail', user);
-    if (!cred) return;
-    if (readSession(req) !== user || sessionVersion(user) !== c.sv) return notSignedIn(res);
-    const added = addPasskeyRecord(db, user.id, cred);
-    if (added.error) {
-      audit(req, 'auth.passkey.fail', { ok: false, user, msg: added.code });
-      return json(res, 409, { error: added.error, code: added.code });
-    }
-    saveDb();
-    audit(req, 'auth.passkey.add', { user, msg: c.proof });
-    json(res, 200, { ok: true, ...passkeyState(user) });
-  },
-
-  'POST /api/account/passkeys/rename': async (req, res) => {
-    const user = readSession(req);
-    if (!user) return notSignedIn(res);
-    const body = await readBody(req);
-    const r = renamePasskeyRecord(db, user.id, text(body.id), body.name);
-    if (r.error) return json(res, 404, { error: r.error, code: r.code });
-    saveDb();
-    json(res, 200, { ok: true, ...passkeyState(user) });
-  },
-
-  // `?id=` — the credential id from the list; the body carries the same proof adding one takes
-  // (proveOwner), asked only once the removal could go ahead, so a refusal the list already
-  // decides spends no passkey prompt and no password check. The last one is never removed
-  // (removePasskeyRecord), checked again after the proof, since a request running alongside may
-  // have removed another passkey or the password meanwhile. An unused device code goes with it: a
-  // passkey is removed because it is lost or not trusted, and a code made with it just before — by
-  // whoever holds it — would otherwise add a fresh one right after.
-  'DELETE /api/account/passkeys': async (req, res) => {
-    const user = readSession(req);
-    if (!user) return notSignedIn(res);
-    const id = new URL(req.url, 'http://x').searchParams.get('id') || '';
-    const body = await readBody(req);
-    const refuse = r => json(res, r.code === 'last-way-in' ? 409 : 404, { error: r.error, code: r.code });
-    const refused = passkeyRemovalRefused(db, user.id, id, passwordWayIn(user) ? 1 : 0);
-    if (refused) return refuse(refused);
-    const proof = await proveOwner(req, res, user, body, 'passkey-remove');
-    if (!proof) return;
-    if (readSession(req) !== user) return notSignedIn(res);
-    if (proof === 'passkey') saveDb();   // the confirming passkey's counter and last use
-    const r = removePasskeyRecord(db, user.id, id, passwordWayIn(user) ? 1 : 0);
-    if (r.error) return refuse(r);
-    dropDeviceLinks(db, user.id);
-    saveDb();
-    audit(req, 'auth.passkey.remove', { user, msg: r.row.name || null });
-    json(res, 200, { ok: true, ...passkeyState(user) });
-  },
-
-  // Makes the code another device redeems below. Same proof as adding a passkey here, because the
-  // code is how a passkey gets added there.
-  'POST /api/account/device-link': async (req, res) => {
-    const user = readSession(req);
-    if (!user) return notSignedIn(res);
-    const body = await readBody(req);
-    if (passkeyCount(user) >= MAX_PASSKEYS) return json(res, 409, LIMIT);
-    const proof = await proveOwner(req, res, user, body, 'device-link');
-    if (!proof) return;
-    if (readSession(req) !== user) return notSignedIn(res);
-    const { code, link } = createDeviceLink(db, user.id);
-    saveDb();
-    audit(req, 'auth.link.create', { user, msg: proof });
-    json(res, 200, { code, expires: link.exp });
-  },
-
-  // Redeeming, from the other device, which has no session: the code is the credential. Step one
-  // checks it and hands back creation options for the profile it belongs to, and that profile's
-  // name and id, so the screen can say where this device is being added — and tell it apart from
-  // the profile this browser is signed in as by the id, since names are not unique and whoever
-  // sends a code chooses the name of theirs. The id is the options' user handle anyway, so it
-  // tells the holder of the code nothing new. It does not use the code up —
-  // a passkey prompt dismissed by mistake can be tried again — and wrong codes pause the address.
-  // Not CSRF-exempt: only the app's own origin can create a passkey for it anyway, and a code
-  // redeemed from anywhere else is not one the owner meant to hand over.
-  'POST /api/device-link/options': async (req, res) => {
-    const body = await readBody(req);
-    if (addressPaused(req, res, 'link')) return;
-    const link = findDeviceLink(db, text(body.code));
-    if (!link) {
-      strikeAddress(req, 'link');
-      audit(req, 'auth.link.fail', { ok: false, msg: 'link-invalid' });
-      return json(res, 400, LINK_INVALID);
-    }
-    const user = db.users.find(u => u.id === link.userId);
-    if (!user || user.disabled) {
-      audit(req, 'auth.link.fail', { ok: false, uid: link.userId, msg: 'user-unavailable' });
-      return json(res, 400, LINK_INVALID);
-    }
-    if (passkeyCount(user) >= MAX_PASSKEYS) return json(res, 409, LIMIT);
-    const options = await moreOptions(user);
-    const cid = putChallenge({ challenge: options.challenge, uid: user.id, kind: 'link', lh: link.h });
-    json(res, 200, { cid, options, id: user.id, name: user.name });
-  },
-
-  // Step two: the new passkey is stored, the code is burned, and this device is signed in by the
-  // passkey it just made — the same cookie a passkey sign-in sets. Of two requests racing with one
-  // code, the first to finish wins and the other finds it gone.
-  'POST /api/device-link/verify': async (req, res) => {
-    const body = await readBody(req);
-    if (addressPaused(req, res, 'link')) return;
-    const code = text(body.code);
-    const c = takeChallenge(text(body.cid));
-    const link = findDeviceLink(db, code);
-    if (!link) {
-      strikeAddress(req, 'link');
-      audit(req, 'auth.link.fail', { ok: false, msg: 'link-invalid' });
-      return json(res, 400, LINK_INVALID);
-    }
-    if (!c || c.kind !== 'link' || c.lh !== link.h || c.uid !== link.userId) {
-      audit(req, 'auth.link.fail', { ok: false, uid: link.userId, msg: 'challenge-expired' });
-      return json(res, 400, { error: 'challenge expired, try again', code: 'challenge-expired' });
-    }
-    const owner = db.users.find(u => u.id === link.userId);
-    const cred = await newPasskey(req, res, c, body, 'auth.link.fail', owner || { id: link.userId });
-    if (!cred) return;
-    // Everything above awaited: the code may have been used, replaced or dropped since (a sign-out
-    // everywhere, a new password, a disable), and the profile may be gone or locked.
-    const user = db.users.find(u => u.id === link.userId);
-    if (findDeviceLink(db, code) !== link || !user || user.disabled) {
-      audit(req, 'auth.link.fail', { ok: false, uid: link.userId, msg: 'link-invalid' });
-      return json(res, 400, LINK_INVALID);
-    }
-    const added = addPasskeyRecord(db, user.id, cred);
-    if (added.error) {
-      audit(req, 'auth.link.fail', { ok: false, user, msg: added.code });
-      return json(res, 409, { error: added.error, code: added.code });
-    }
-    added.row.lastUsed = added.row.created;
-    burnDeviceLink(db, link);
-    saveDb();
-    audit(req, 'auth.link.ok', { user, msg: added.row.name || null });
     json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   }
 };
@@ -2199,151 +1862,6 @@ const routes = {
     json(res, 200, { user: publicUser(user), ...(renew ? { token: makeSession(user) } : {}) });
   },
 
-  'POST /api/register/options': async (req, res) => {
-    const body = await readBody(req);
-    const name = text(body.name).trim().slice(0, 40);
-    if (!name) return json(res, 400, { error: 'name required' });
-    const code = text(body.code).trim().toUpperCase();
-    if (inviteNeeded() && !db.invites.some(i => i.code === code && !i.usedBy && !i.revoked)) {
-      // The rejected code itself is never recorded — a near-miss guess in the log is a liability.
-      audit(req, 'auth.register.denied', { ok: false, name, msg: 'invite-rejected' });
-      return json(res, 403, { error: 'a valid invite code is required', code: 'invite' });
-    }
-    const uid = crypto.randomBytes(12).toString('base64url');
-    const options = await generateRegistrationOptions({
-      rpName: RP_NAME, rpID: RP_ID,
-      userID: Buffer.from(uid), userName: name, userDisplayName: name,
-      attestationType: 'none',
-      authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
-      excludeCredentials: []
-    });
-    const cid = putChallenge({ kind: 'register', challenge: options.challenge, name, uid, code });
-    json(res, 200, { cid, options });
-  },
-
-  'POST /api/register/verify': async (req, res) => {
-    const body = await readBody(req);
-    const c = takeChallenge(body.cid);
-    if (!c || c.kind !== 'register' || !c.uid) {
-      auditFail(req, 'auth.register.fail', { ok: false, msg: 'challenge-expired' });
-      return json(res, 400, { error: 'challenge expired, try again', code: 'challenge-expired' });
-    }
-    let verification;
-    try {
-      verification = await verifyRegistrationResponse({
-        response: body.credential,
-        expectedChallenge: c.challenge,
-        expectedOrigin: ORIGIN,
-        expectedRPID: RP_ID,
-        requireUserVerification: false
-      });
-    } catch (e) {
-      // e.message can echo attacker-supplied response fields, so only the reason code is kept.
-      auditFail(req, 'auth.register.fail', { ok: false, name: c.name, msg: 'verify-error' });
-      return json(res, 400, { error: verifyError(e, { rpId: RP_ID, origin: ORIGIN }) });
-    }
-    if (!verification.verified) {
-      auditFail(req, 'auth.register.fail', { ok: false, name: c.name, msg: 'not-verified' });
-      return json(res, 400, { error: 'not verified' });
-    }
-    const { credential } = verification.registrationInfo;
-    if (db.creds.find(x => x.id === credential.id)) {
-      audit(req, 'auth.register.fail', { ok: false, name: c.name, msg: 'credential-exists' });
-      return json(res, 409, { error: 'credential already registered' });
-    }
-    // Re-check the invite at the last moment (it may have been used/revoked since options), then burn it.
-    let invite = null;
-    if (inviteNeeded()) {
-      invite = db.invites.find(i => i.code === c.code && !i.usedBy && !i.revoked);
-      if (!invite) {
-        audit(req, 'auth.register.fail', { ok: false, name: c.name, msg: 'invite-invalid' });
-        return json(res, 403, { error: 'invite code is no longer valid, ask for a new one', code: 'invite' });
-      }
-    }
-    const user = { id: c.uid, name: c.name, created: new Date().toISOString() };
-    if (invite) { user.invitedBy = invite.code; invite.usedBy = user.id; invite.usedAt = user.created; }
-    if (STAFF_ONLY_WEB) user.admin = true;   // a profile made on the web is staff (see STAFF_ONLY_WEB)
-    claimFirstAdmin(req, user);
-    db.users.push(user);
-    db.creds.push({
-      id: credential.id, userId: user.id,
-      publicKey: Buffer.from(credential.publicKey).toString('base64url'),
-      counter: credential.counter || 0,
-      transports: body.credential?.response?.transports || [],
-      // What Settings → Passkeys shows (#95); a passkey from before then has neither.
-      created: user.created, lastUsed: user.created
-    });
-    saveDb();
-    audit(req, 'auth.register.ok', { user, msg: invite ? invite.code : null });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
-  },
-
-  'POST /api/login/options': async (req, res) => {
-    const options = await generateAuthenticationOptions({
-      rpID: RP_ID, userVerification: 'preferred', allowCredentials: []
-    });
-    const cid = putChallenge({ kind: 'login', challenge: options.challenge });
-    json(res, 200, { cid, options });
-  },
-
-  'POST /api/login/verify': async (req, res) => {
-    const body = await readBody(req);
-    const c = takeChallenge(body.cid);
-    if (c?.kind !== 'login') {
-      auditFail(req, 'auth.login.fail', { ok: false, msg: 'challenge-expired' });
-      return json(res, 400, { error: 'challenge expired, try again', code: 'challenge-expired' });
-    }
-    const cred = db.creds.find(x => x.id === body.credential?.id);
-    if (!cred) {
-      // No credential id goes in the log: it is a stable handle for one passkey, and recording it
-      // would let an admin correlate an unknown device across attempts. Nothing here identifies
-      // the caller beyond the timestamp (and the network, if AUDIT_IP is on).
-      auditFail(req, 'auth.login.fail', { ok: false, msg: 'unknown-credential' });
-      return json(res, 404, { error: 'unknown passkey, create a profile first', code: 'unknown-credential' });
-    }
-    let verification;
-    try {
-      verification = await verifyAuthenticationResponse({
-        response: body.credential,
-        expectedChallenge: c.challenge,
-        expectedOrigin: ORIGIN,
-        expectedRPID: RP_ID,
-        requireUserVerification: false,
-        credential: {
-          id: cred.id,
-          publicKey: b64uToBuf(cred.publicKey),
-          counter: cred.counter,
-          transports: cred.transports
-        }
-      });
-    } catch (e) {
-      auditFail(req, 'auth.login.fail', { ok: false, user: db.users.find(u => u.id === cred.userId), uid: cred.userId, msg: 'verify-error' });
-      return json(res, 400, { error: verifyError(e, { rpId: RP_ID, origin: ORIGIN }) });
-    }
-    if (!verification.verified) {
-      auditFail(req, 'auth.login.fail', { ok: false, user: db.users.find(u => u.id === cred.userId), uid: cred.userId, msg: 'not-verified' });
-      return json(res, 400, { error: 'not verified' });
-    }
-    cred.counter = verification.authenticationInfo.newCounter;
-    cred.lastUsed = new Date().toISOString();
-    saveDb();
-    const user = db.users.find(u => u.id === cred.userId);
-    if (!user) {
-      audit(req, 'auth.login.fail', { ok: false, uid: cred.userId, msg: 'user-missing' });
-      return json(res, 500, { error: 'user missing' });
-    }
-    if (user.disabled) {
-      audit(req, 'auth.login.fail', { ok: false, user, msg: 'account-disabled' });
-      return json(res, 403, { error: 'this account has been disabled', code: 'disabled' });
-    }
-    if (STAFF_ONLY_WEB && !isAdmin(user)) {
-      audit(req, 'auth.login.fail', { ok: false, user, msg: 'staff-only' });
-      return json(res, 403, STAFF_ONLY);
-    }
-    audit(req, 'auth.login.ok', { user });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
-  },
-
   // Reads the session purely so the sign-out can be recorded; the cookie is cleared either way.
   // A logout with no valid cookie is a no-op and isn't worth an entry.
   'POST /api/logout': async (req, res) => {
@@ -2355,15 +1873,13 @@ const routes = {
   // "Sign out everywhere" — bumps this user's session version, which invalidates every cookie
   // ever issued for the account, on every device, including a copy someone else walked off with.
   // The caller's own cookie is cleared here too, so the browser doing it doesn't sit on a token
-  // it no longer accepts. Passkeys are untouched: signing back in works immediately.
+  // it no longer accepts. Signing back in works immediately.
   'POST /api/logout/all': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     user.sv = sessionVersion(user) + 1;
-    // An unredeemed pairing code is a session-in-waiting for this account; it goes too, and so
-    // does an unused device link.
+    // An unredeemed pairing code is a session-in-waiting for this account; it goes too.
     for (const [k, v] of pairings) if (v.uid === user.id) pairings.delete(k);
-    dropDeviceLinks(db, user.id);
     saveDb();
     audit(req, 'auth.logout.all', { user });
     json(res, 200, { ok: true }, { 'Set-Cookie': clearCookie });
@@ -2384,7 +1900,7 @@ const routes = {
   },
 
   // Called from the mobile app itself with the code shown in the browser. No session required —
-  // the code IS the credential, one-shot and 5-minute-lived like a WebAuthn challenge.
+  // the code IS the credential, one-shot and five minutes at most.
   // Klora's client app: Google Sign-In (google.js). `{idToken, code?}` → `{user, token, created}`.
   // Open sign-up: an unknown Google account becomes a new client (an invite code only on an
   // INVITE_ONLY instance); one whose e-mail a profile already has is linked to that profile.
@@ -2453,9 +1969,6 @@ const routes = {
 
   // Absent entirely while PASSWORD_LOGIN is off, so each of them is a plain 404.
   ...(PASSWORD_LOGIN ? passwordRoutes : {}),
-
-  // Always there: more passkeys and device links need nothing an instance has to switch on.
-  ...passkeyRoutes,
 
   // `rev` is the server's own count of writes to this profile (also stored inside the document as
   // `_rev`, so every other reader of the file — reminder tick, admin, Coach, MCP — is unaffected).
@@ -2751,8 +2264,6 @@ const routes = {
     if (isAdmin(u)) return json(res, 400, { error: 'cannot disable an admin' });
     u.disabled = !!body.disabled;
     if (u.disabled) presence.delete(u.id);   // drop them off "training now" at once
-    // A device link made before the lock would otherwise still be waiting when it is lifted.
-    if (u.disabled) dropDeviceLinks(db, u.id);
     saveDb();
     audit(req, u.disabled ? 'admin.user.disable' : 'admin.user.enable', { user: admin, target: u });
     json(res, 200, { ok: true, id: u.id, disabled: u.disabled });
@@ -2793,9 +2304,7 @@ const routes = {
     if (isAdmin(u) && db.users.filter(isAdmin).length <= 1) return json(res, 400, { error: 'cannot delete the last admin' });
     const name = u.name;
     db.users = db.users.filter(x => x.id !== u.id);
-    db.creds = (db.creds || []).filter(c => c.userId !== u.id);
     db.subs = (db.subs || []).filter(x => x.userId !== u.id);
-    dropDeviceLinks(db, u.id);
     presence.delete(u.id);
     // The training history and any Coach credential of theirs, both outside db.json.
     STORE.remove(stateKey(u.id));
@@ -2824,8 +2333,8 @@ const routes = {
     const admin = requireAdmin(req, res); if (!admin) return;
     const body = await readBody(req);
     let code;
-    // 16 hex chars = 64 bits, up from 8 chars / 32 bits. Passkey signup has no rate limiting by
-    // design (that's the reverse proxy's job) and /api/register/options tells a caller whether a
+    // 16 hex chars = 64 bits, up from 8 chars / 32 bits. Signup has no rate limiting by
+    // design (that's the reverse proxy's job) and sign-up tells a caller whether a
     // code is good, so the code itself has to be the thing that isn't worth guessing. Codes already
     // in db.json keep working — validation is an exact string compare, never a length or format check.
     do { code = crypto.randomBytes(8).toString('hex').toUpperCase(); } while (db.invites.some(i => i.code === code));
@@ -3549,4 +3058,4 @@ server.headersTimeout = 60000;
 // port that was actually bound: with PORT=0 the OS picks one, and a caller that did not choose it
 // (the tests spawn the server that way, and so does anyone running two instances on one box) has
 // no other way to learn it.
-server.listen(PORT, () => console.log(`gym-api on :${server.address().port} (rpID=${RP_ID}, origin=${ORIGIN})`));
+server.listen(PORT, () => console.log(`gym-api on :${server.address().port} (origin=${ORIGIN})`));
