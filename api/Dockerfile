@@ -53,7 +53,7 @@ RUN npm ci --omit=dev --omit=optional && npm cache clean --force
 
 # Every module server.js imports from the api root has to be named here: the image carries nothing
 # else, and one that is missing only shows at boot, as ERR_MODULE_NOT_FOUND.
-COPY server.js push-messages.js nudge.js nudge-copy.js password.js passwords.js rate-limit.js media.js queue.js sync-stamps.js durable.js training.js intake.js realtime.js google.js bookings.js photos.js storage.js mail.js forms.js screening.js form-templates.js ./
+COPY server.js push-messages.js nudge.js nudge-copy.js password.js passwords.js rate-limit.js media.js queue.js sync-stamps.js durable.js training.js intake.js realtime.js google.js bookings.js photos.js storage.js records.js mail.js forms.js screening.js form-templates.js ./
 COPY coach ./coach
 # The way back out of PocketBase (storage.js): copies it into files, see the script's header.
 COPY scripts/storage-copy.mjs ./scripts/
