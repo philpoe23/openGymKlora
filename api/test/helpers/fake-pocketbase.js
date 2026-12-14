@@ -17,7 +17,9 @@
  *
  * Auth collections (type 'auth') get the system fields, take a client `id` that fits the id
  * field's pattern/min/max, need password + passwordConfirm, hash the password (never returned),
- * hide `hidden` fields from everyone but a superuser, and answer auth-with-password. Options:
+ * hide `hidden` fields from everyone but a superuser, and answer auth-with-password.
+ * Unique indexes on one column are enforced (a `WHERE col != ''` one skips empty values), and an
+ * index name already used by another collection is refused (SQLite index names are global). Options:
  *   emailOptional (default true)  an empty e-mail is accepted, as on the real binary
  *   authAsGuest   (default false) auth-with-password on a collection with a null authRule works
  *                                 without a superuser token (real: guest 403, superuser 200)
@@ -50,6 +52,13 @@ function parseFilter(f) {
   if (!m) return null;
   return [m[1], m[2].replace(/\\(.)/g, '$1')];
 }
+
+/** A single-column unique index -> [column, partial (WHERE `col` != '')], else null. */
+function uniqueIndex(sql) {
+  const m = /^\s*CREATE\s+UNIQUE\s+INDEX\s+`?\w+`?\s+ON\s+`?\w+`?\s*\(\s*`?(\w+)`?\s*\)\s*(?:WHERE\s+`?(\w+)`?\s*!=\s*''\s*)?$/i.exec(sql);
+  return m ? [m[1], m[2] === m[1]] : null;
+}
+const indexName = sql => (/INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)`?/i.exec(sql) || [])[1] || null;
 
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 
@@ -112,8 +121,9 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
     for (const f of c.schema.fields) {
       if (f.required && (rec[f.name] === '' || rec[f.name] == null)) return { [f.name]: { code: 'validation_required', message: 'Cannot be blank.' } };
     }
-    if (c.schema.indexes?.some(i => /UNIQUE/i.test(i) && /`key`/.test(i))) {
-      for (const other of c.rows.values()) if (other.id !== rec.id && other.key === rec.key) return { key: { code: 'validation_not_unique', message: 'Value must be unique.' } };
+    for (const [col, partial] of (c.schema.indexes || []).map(uniqueIndex).filter(Boolean)) {
+      if (partial && rec[col] === '') continue;
+      for (const other of c.rows.values()) if (other.id !== rec.id && other[col] === rec[col]) return { [col]: { code: 'validation_not_unique', message: 'Value must be unique.' } };
     }
     return null;
   }
@@ -152,6 +162,14 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
     if (rec.email) for (const o of c.rows.values()) if (o.id !== rec.id && o.email === rec.email) return { email: { code: 'validation_not_unique', message: 'Value must be unique.' } };
     return null;
   }
+  /** The first index name in `indexes` that a collection other than `self` already has. */
+  const indexClash = (indexes, self) => {
+    for (const sql of indexes || []) {
+      const n = indexName(sql);
+      for (const o of colls.values()) if (o !== self && (o.schema.indexes || []).some(i => indexName(i) === n)) return n;
+    }
+    return null;
+  };
   const strip = (c, rec, superuser) => {
     const out = structuredClone(rec);
     for (const f of c.schema.fields) if (f.type === 'password' || f.name === 'tokenKey' || (f.hidden && !superuser)) delete out[f.name];
@@ -270,6 +288,8 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
       if (method === 'GET' && name) { const c = colls.get(name); return c ? send(res, 200, c.schema) : err(res, 404, "The requested resource wasn't found."); }
       if (method === 'POST' && !name) {
         if (!body.name || colls.has(body.name)) return err(res, 400, 'An error occurred while validating the submitted data.', { name: { code: 'validation_collection_name_exists', message: 'Collection name must be unique (case insensitive).' } });
+        const taken = indexClash(body.indexes, null);
+        if (taken) return err(res, 400, 'An error occurred while validating the submitted data.', { indexes: { code: 'validation_existing_index_name', message: 'Index name ' + taken + ' is already used.' } });
         const sys = body.type === 'auth' ? ['password:password', 'tokenKey:text', 'email:email', 'emailVisibility:bool', 'verified:bool'] : [];
         const given = structuredClone(body.fields || []);
         const idField = given.find(f => f.name === 'id') || { name: 'id', type: 'text', primaryKey: true, system: true };
@@ -286,6 +306,8 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
           if (colls.has(body.name)) return err(res, 400, 'An error occurred while validating the submitted data.', { name: { code: 'validation_collection_name_exists', message: 'Collection name must be unique (case insensitive).' } });
           colls.delete(name); c.schema.name = body.name; c.schema.id = c.schema.id || 'pbc_' + body.name; colls.set(body.name, c);
         }
+        const taken = body.indexes && indexClash(body.indexes, c);
+        if (taken) return err(res, 400, 'An error occurred while validating the submitted data.', { indexes: { code: 'validation_existing_index_name', message: 'Index name ' + taken + ' is already used.' } });
         if (body.fields) c.schema.fields = structuredClone(body.fields);
         for (const k of ['indexes', 'authRule', 'listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule', 'passwordAuth']) if (k in body) c.schema[k] = structuredClone(body[k]);
         return send(res, 200, c.schema);

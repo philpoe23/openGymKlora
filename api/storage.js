@@ -153,12 +153,19 @@ function docKeyOf(coll, rowKey) {
   const d = DOCS.find(x => x[0] === coll);
   return d ? d[2](rowKey) : rowKey;
 }
+const USERS_INDEXES = [
+  'CREATE UNIQUE INDEX idx_users_auth_key ON users (`key`)',
+  // A Google account signs in to one user only; most users have none (spec section 1).
+  "CREATE UNIQUE INDEX idx_users_auth_google ON users (`googleId`) WHERE `googleId` != ''"
+];
+// The column a single-column unique index is on, whatever it is named: what the start-up check compares.
+const uniqueOn = sql => (/^\s*CREATE\s+UNIQUE\s+INDEX\b[^(]*\(\s*`?(\w+)`?\s*\)/i.exec(sql) || [])[1] || null;
 function usersSchema({ emailOptional = true } = {}) {
   const fields = [
     { name: 'id', type: 'text', primaryKey: true, system: true, required: true, pattern: '^[A-Za-z0-9_-]+$', min: 15, max: 32, autogeneratePattern: '[a-z0-9]{15}' },
     { name: 'email', type: 'email', system: true, required: !emailOptional },
     { name: 'key', type: 'text', required: true, max: 4000 },
-    ...Object.entries(COLUMN_TYPES.users).map(([name, type]) => ({ name, type })),
+    ...Object.entries(COLUMN_TYPES.users).map(([name, type]) => ({ name, type, ...(name === 'name' ? { max: 40 } : {}) })),
     { name: 'legacyPw', type: 'text', hidden: true, max: 1000 },
     { name: 'secrets', type: 'json', hidden: true, maxSize: 65536 },
     { name: 'pos', type: 'number' }, { name: 'raw', type: 'text', max: JSON_MAX }, { name: 'data', type: 'json', maxSize: JSON_MAX },
@@ -166,7 +173,9 @@ function usersSchema({ emailOptional = true } = {}) {
     { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true }
   ];
   // Only a superuser (the API, and you in the dashboard) reads or writes; nobody signs in to PocketBase directly yet (sub-project 4).
-  return { name: 'users', type: 'auth', fields, indexes: ['CREATE UNIQUE INDEX idx_users_key ON users (`key`)'],
+  // Index names are global in SQLite: the base `users` from before (idx_users_key) may still exist
+  // under another name while it is converted, so the auth collection's indexes have names of their own.
+  return { name: 'users', type: 'auth', fields, indexes: USERS_INDEXES.slice(),
     listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null, authRule: null,
     passwordAuth: { enabled: true, identityFields: ['email'] }, oauth2: { enabled: false }, otp: { enabled: false }, mfa: { enabled: false } };
 }
@@ -190,9 +199,11 @@ function schemaFor(name, opts) {
 }
 
 class PbError extends Error {
-  constructor(status, message, transient) { super(message); this.status = status; this.transient = transient; }
+  constructor(status, message, transient, data = null) { super(message); this.status = status; this.transient = transient; this.data = data; }
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// An address for a log line: enough to recognise it, not enough to read it (e-mails are private).
+const maskEmail = e => { const [u, d = ''] = String(e || '').split('@'); return (u ? u[0] + '***' : '') + (d ? '@' + d.replace(/^[^.]*/, m => (m ? m[0] + '***' : '')) : ''); };
 const quote = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
 
 /**
@@ -234,7 +245,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     let j = null; try { j = text ? JSON.parse(text) : {}; } catch { /* not JSON */ }
     if (!res.ok) {
       const detail = j?.data && Object.keys(j.data).length ? ' ' + JSON.stringify(j.data).slice(0, 300) : '';
-      throw new PbError(res.status, `PocketBase ${method} ${p.split('?')[0]}: ${res.status} ${j?.message || text.slice(0, 200)}${detail}`, res.status >= 500 || res.status === 429);
+      throw new PbError(res.status, `PocketBase ${method} ${p.split('?')[0]}: ${res.status} ${j?.message || text.slice(0, 200)}${detail}`, res.status >= 500 || res.status === 429, j?.data || null);
     }
     return j;
   }
@@ -273,10 +284,13 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       // And the file size cap, raised when exercise videos moved in.
       const fileField = have.fields.find(f => f.name === 'file' && f.type === 'file');
       const grow = fileField && (fileField.maxSize || 0) < FILE_MAX;
-      if (want.length || grow) {
+      // And a unique index added since (users: googleId), matched by its column, not its name.
+      const haveIdx = have.indexes || [];
+      const wantIdx = (schemaFor(name, schemaOpts).indexes || []).filter(sql => !haveIdx.some(h => uniqueOn(h) && uniqueOn(h) === uniqueOn(sql)));
+      if (want.length || grow || wantIdx.length) {
         const fields = have.fields.map(f => (f === fileField && grow ? { ...f, maxSize: FILE_MAX } : f));
-        await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want] } });
-        log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : [])].join(', ')})`);
+        await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want], ...(wantIdx.length ? { indexes: [...haveIdx, ...wantIdx] } : {}) } });
+        log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : []), ...wantIdx.map(i => 'unique ' + uniqueOn(i))].join(', ')})`);
       }
     }
   }
@@ -330,12 +344,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   // A row's record as the API wrote it: `raw`, or, for a row without one, its `data`.
   const rawOf = r => (typeof r.raw === 'string' && r.raw ? r.raw : JSON.stringify(r.data));
   // A user row back together: `raw` plus the hidden fields. `raw` holds the e-mail the API wrote
-  // (or none); the column may hold the placeholder, which never goes back to db.json.
-  const userOf = r => {
-    const u = orderPw(joinUser(JSON.parse(rawOf(r)) || {}, r.legacyPw, r.secrets));
-    if (typeof u.email === 'string' && u.email.endsWith(NO_EMAIL)) delete u.email;
-    return u;
-  };
+  // (or none); the e-mail column is only a copy, which may be empty or the placeholder (see apply).
+  const userOf = r => orderPw(joinUser(JSON.parse(rawOf(r)) || {}, r.legacyPw, r.secrets));
 
   for (const [field, coll] of DB_PARTS) {
     for (const r of await listAll(coll)) {
@@ -408,8 +418,23 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       ids.delete(k); sigs.delete(k);
       return;
     }
+    try { await write(op, op.payload); }
+    catch (e) {
+      // PocketBase validates the e-mail column (format, unique). A user it refuses there is still
+      // saved, with the column empty (or the placeholder): db.json, and `raw`, keep the address.
+      const noEmail = emailOptional ? '' : rowKey + NO_EMAIL;
+      if (coll !== 'users' || e.status !== 400 || !e.data?.email || op.payload.email === noEmail) throw e;
+      log.error?.(`pocketbase: PocketBase refused the e-mail of user ${rowKey} (${maskEmail(op.payload.email)}: ${e.data.email.code || e.data.email.message || 'invalid'}); saved without it. Sign-in by password needs it: fix the address.`);
+      await write(op, { ...op.payload, email: noEmail });
+    }
+    if (!op.blob) sigs.set(k, op.sig);
+  }
+  async function write(op, payload) {
+    const { coll, rowKey } = op;
+    const k = rk(coll, rowKey);
+    const id = ids.get(k);
     const send = async (method, p) => {
-      if (!op.blob) return call(method, p, { body: op.payload });
+      if (!op.blob) return call(method, p, { body: payload });
       const form = new FormData();
       form.append('key', rowKey);
       form.append('mime', op.mime || '');
@@ -422,7 +447,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     if (!rec) {
       // A user record is created under the user's id, with a random password nobody knows
       // (PocketBase requires one; the real one is set later through userPasswordSet).
-      const body = coll === 'users' ? (() => { const pw = crypto.randomBytes(48).toString('base64url'); return { ...op.payload, id: rowKey, password: pw, passwordConfirm: pw }; })() : null;
+      const body = coll === 'users' ? (() => { const pw = crypto.randomBytes(48).toString('base64url'); return { ...payload, id: rowKey, password: pw, passwordConfirm: pw }; })() : null;
       try { rec = body ? await call('POST', `/api/collections/${coll}/records`, { body }) : await send('POST', `/api/collections/${coll}/records`); }
       catch (e) {
         // Already there under another id (written by an earlier run that stopped mid-way).
@@ -436,7 +461,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     if (op.blob) {
       const b = blobs.get(rowKey);
       if (b && b.pending === op.blob) { b.id = rec.id; b.filename = rec.file; delete b.pending; }
-    } else sigs.set(k, op.sig);
+    }
   }
   async function pump() {
     running = true;
@@ -454,7 +479,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
         inflight = null;
         if (e instanceof PbError && !e.transient) {
           rejected++;
-          log.error?.(`pocketbase: write of ${op.coll}/${op.rowKey} refused, dropped: ${e.message}`);
+          if (op.coll === 'users') log.error?.(`pocketbase: USER ${op.rowKey} WAS NOT SAVED: PocketBase refused the row, and the account will be missing after a restart: ${e.message}`);
+          else log.error?.(`pocketbase: write of ${op.coll}/${op.rowKey} refused, dropped: ${e.message}`);
           if (queue.get(k) === op) queue.delete(k);
           continue;
         }

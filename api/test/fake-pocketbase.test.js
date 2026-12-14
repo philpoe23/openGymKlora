@@ -55,3 +55,24 @@ test('fake pocketbase: emailOptional and authAsGuest switches', async t => {
   assert.equal((await call(pb, null, 'POST', '/api/collections/users/auth-with-password', { identity: 'a@x.test', password: 'pass-word-1' })).status, 403);
   assert.equal((await call(pb, tok, 'POST', '/api/collections/users/auth-with-password', { identity: 'a@x.test', password: 'pass-word-1' })).status, 200);
 });
+
+test('fake pocketbase: partial unique indexes, and index names are global', async t => {
+  const pb = await startFakePocketBase({ withStockUsers: false });
+  t.after(() => pb.close());
+  const tok = await su(pb);
+  const coll = { name: 'things', fields: [{ name: 'key', type: 'text' }, { name: 'g', type: 'text' }], indexes: ['CREATE UNIQUE INDEX idx_things_key ON things (`key`)', "CREATE UNIQUE INDEX idx_things_g ON things (`g`) WHERE `g` != ''"] };
+  assert.equal((await call(pb, tok, 'POST', '/api/collections', coll)).status, 200);
+  const add = body => call(pb, tok, 'POST', '/api/collections/things/records', body);
+  assert.equal((await add({ key: 'a', g: 'x' })).status, 200);
+  const dup = await add({ key: 'b', g: 'x' });
+  assert.equal(dup.status, 400);
+  assert.equal(dup.body.data.g.code, 'validation_not_unique');
+  assert.equal((await add({ key: 'c', g: '' })).status, 200);
+  assert.equal((await add({ key: 'd', g: '' })).status, 200);             // empty values never clash
+  assert.equal((await add({ key: 'a', g: '' })).status, 400);             // the plain unique index
+  // Renamed, a collection keeps its index names: another may not reuse them.
+  assert.equal((await call(pb, tok, 'PATCH', '/api/collections/things', { name: 'things_old' })).status, 200);
+  const again = await call(pb, tok, 'POST', '/api/collections', coll);
+  assert.equal(again.status, 400);
+  assert.equal(again.body.data.indexes.code, 'validation_existing_index_name');
+});

@@ -633,3 +633,61 @@ test('pocketbase: a base users collection of ours (from before) is not used as i
   await assert.rejects(open(pb), /users needs converting/);
   assert.equal(pb.collection('users').type, 'base');                 // left alone
 });
+
+test('pocketbase: googleId is unique when set; a user PocketBase refuses is logged as not saved', async t => {
+  const pb = await fake(t);
+  const errors = [];
+  const s = await open(pb, { log: { ...silent, error: m => errors.push(m) } });
+  assert.ok(pb.collection('users').indexes.some(i => /UNIQUE INDEX \w+ ON users \(`googleId`\) WHERE `googleId` != ''/.test(i)));
+  const U4 = 'user-four-000004';
+  s.write('db.json', JSON.stringify({ users: [{ id: U1, google: 'g-1' }, { id: U2, google: 'g-1' }, { id: U3 }, { id: U4, google: '' }], subs: [], invites: [] }));
+  await s.idle();
+  assert.deepEqual(pb.rows('users').map(r => r.key), [U1, U3, U4]);       // empty googleIds don't clash
+  assert.equal(s.health().rejected, 1);
+  assert.match(errors.join('\n'), new RegExp(`USER ${U2} WAS NOT SAVED`));
+});
+
+test('pocketbase: an auth users collection without the googleId index gets it at start-up', async t => {
+  const pb = await fake(t);
+  await open(pb);
+  const tok = await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json();
+  // As the first version of the auth collection had it: one key index, under the old name.
+  await fetch(pb.url + '/api/collections/users', { method: 'PATCH', headers: { 'content-type': 'application/json', Authorization: tok.token }, body: JSON.stringify({ indexes: ['CREATE UNIQUE INDEX idx_users_key ON users (`key`)'] }) });
+  await open(pb);
+  const idx = pb.collection('users').indexes;
+  assert.equal(idx.length, 2, idx.join(' | '));                        // no second index on `key`
+  assert.ok(idx.includes('CREATE UNIQUE INDEX idx_users_key ON users (`key`)'));
+  assert.ok(idx.some(i => i.includes('(`googleId`)')));
+  await open(pb);                                                        // a third start changes nothing
+  assert.equal(pb.collection('users').indexes.length, 2);
+});
+
+test('pocketbase: a user whose e-mail PocketBase refuses is saved without it; db.json keeps the address', async t => {
+  const pb = await fake(t);
+  const errors = [];
+  const s = await open(pb, { log: { ...silent, error: m => errors.push(m) } });
+  const db = { users: [{ id: U1, email: 'same@x.test' }, { id: U2, name: 'Twin', email: 'same@x.test' }], subs: [], invites: [] };
+  s.write('db.json', JSON.stringify(db));
+  await s.idle();
+  assert.deepEqual(pb.rows('users').map(r => [r.key, r.email]), [[U1, 'same@x.test'], [U2, '']]);
+  assert.equal(s.health().rejected, 0);
+  const log = errors.join('\n');
+  assert.match(log, new RegExp(`e-mail of user ${U2}`));
+  assert.ok(!log.includes('same@x.test'), 'the address is masked');
+  assert.equal(JSON.parse(row(pb, 'users', U2).raw).email, 'same@x.test');
+  const again = await open(pb, { log: silent });
+  assert.deepEqual(JSON.parse(again.read('db.json')), db);
+  const before = writesSeen(pb);
+  again.write('db.json', again.read('db.json'));
+  await again.idle();
+  assert.equal(writesSeen(pb), before);
+});
+
+test('pocketbase: the same, when PocketBase needs an e-mail: the placeholder goes in the column', async t => {
+  const pb = await fake(t, { emailOptional: false });
+  const s = await open(pb, { emailOptional: false, log: silent });
+  s.write('db.json', JSON.stringify({ users: [{ id: U1, email: 'same@x.test' }, { id: U2, email: 'same@x.test' }], subs: [], invites: [] }));
+  await s.idle();
+  assert.deepEqual(pb.rows('users').map(r => r.email), ['same@x.test', `${U2}@no-email.invalid`]);
+  assert.equal(JSON.parse((await open(pb, { emailOptional: false })).read('db.json')).users[1].email, 'same@x.test');
+});
