@@ -3,7 +3,7 @@
 media/img/
 media/gif/
 
-# Runtime data — users, passkeys, per-user state, session secret
+# Runtime data — users, password hashes, per-user state, session secret
 /data/
 # PocketBase's database and backups (STORAGE=pocketbase)
 /pb_data/

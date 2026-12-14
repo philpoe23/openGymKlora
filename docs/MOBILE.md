@@ -45,8 +45,8 @@ or Settings → Account → **"Connect to my server"** later) to finish. Notes:
   network works too since v1.3.11 (Android; #428): type the address with `http://` in front, for
   example `http://192.168.1.20:8080`. An address without a scheme is tried as `https://`, and when
   that gets nowhere on a home address, pairing tells you to add `http://`. The app also reminds
-  you that http is not encrypted, so keep it to your own network. Your browser still needs a
-  password to sign in there and make the code: passkeys only work over https (or `localhost`).
+  you that http is not encrypted, so keep it to your own network. Your browser signs in there
+  with your password to make the code.
 - Pairing says your server "refused the app's request (CORS)", or that "a login page or proxy
   rule replied instead of openGym", or fails with "Failed to fetch" on an older version, while
   the browser works? Something in front of openGym is answering the app instead: a reverse proxy

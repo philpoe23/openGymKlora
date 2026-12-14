@@ -8,7 +8,7 @@ to keep it that way: easy to read, easy to self-host.
 ```
 frontend/  React + Vite app (src/views, src/components, src/store, src/lib). Builds to static files.
            android/ and ios/ are the Capacitor shells for the standalone app (docs/MOBILE.md).
-api/       Backend: server.js on plain node:http, two dependencies (@simplewebauthn/server, web-push).
+api/       Backend: server.js on plain node:http, two dependencies (web-push, undici).
            coach/ is the optional AI coach; openapi.yaml documents every route.
 web/       Multi-stage Dockerfile (builds the frontend, serves it with nginx) and the nginx template.
 mcp/       Optional read-only MCP server for LLM clients (Claude Desktop, Cursor, ...). Not in the
@@ -103,13 +103,13 @@ should come as a GitHub pull request.
 | A security problem | [Private report](https://github.com/DuarteSantos8/openGym/security/advisories/new), see [SECURITY.md](SECURITY.md) |
 
 An answered question in Discussions is worth more than the same answer in a chat log, because the
-next person searching "passkey login fails behind my reverse proxy" finds it. If a Discord answer
+next person searching "login fails behind my reverse proxy" finds it. If a Discord answer
 turns out to be worth keeping, it belongs in Discussions afterwards.
 
 ## Reporting bugs
 
 Open an issue with what you did, what you expected, what happened, and your browser and OS. For
-login or passkey problems, include your `RP_ID` and `ORIGIN` (not the contents of `data/`); most
+login problems, include your `ORIGIN` (not the contents of `data/`); most
 login issues are an origin mismatch.
 
 ## Contributor License Agreement
