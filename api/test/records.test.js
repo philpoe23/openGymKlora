@@ -129,3 +129,69 @@ test('positions: after any run of edits, sorting by pos gives the list back', ()
     list = l; prev = p;
   }
 });
+
+import { RECORD_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, schemaOf } from '../records.js';
+import * as bookings from '../bookings.js';
+import * as training from '../training.js';
+import * as forms from '../forms.js';
+
+const U = 'user-one-0000001';
+const kctx = { userKnown: id => id === U, owner: U };
+const back = (coll, item, key = 'k') => { const e = encodeItem(coll, item, { ...kctx, key }); return decodeItem(coll, { key, ...e.columns, extra: e.extra }); };
+const bundle = { opengym_plan: 1, routines: [{ id: 'r1', name: 'Day A', ex: [{ id: 'squat' }], blockWeeks: 6 }] };
+const NOW = Date.parse('2026-12-14T09:00:00.000Z');
+
+test('collections: the thirteen, each with key, pos, extra and its own index names', () => {
+  assert.deepEqual(Object.keys(RECORD_COLLECTIONS).sort(), ['bookings', 'exercise_howtos', 'exercise_videos', 'form_responses', 'forms', 'invites', 'programs', 'push_subscriptions', 'training', 'training_assignments', 'training_goals', 'training_messages', 'training_notes']);
+  const names = new Set();
+  for (const coll of Object.keys(RECORD_COLLECTIONS)) {
+    const s = schemaOf(coll, { usersId: 'pbc_users' });
+    for (const f of ['key', 'pos', 'extra', 'created', 'updated']) assert.ok(s.fields.some(x => x.name === f), coll + ' ' + f);
+    assert.ok(s.indexes.some(i => /CREATE UNIQUE INDEX idx_\w+_rec_key/.test(i)), coll);
+    for (const i of s.indexes) { const n = /INDEX (\w+)/.exec(i)[1]; assert.ok(!names.has(n), n); names.add(n); assert.ok(!/^idx_\w+_key$/.test(n) || n.endsWith('_rec_key')); }
+    for (const f of s.fields.filter(x => x.type === 'relation')) { assert.equal(f.collectionId, 'pbc_users'); assert.equal(f.required, false); }
+    for (const f of s.fields.filter(x => x.type === 'text')) assert.ok(f.max > 0, coll + '.' + f.name + ' needs its own cap');
+    assert.equal(s.listRule, null);
+  }
+  assert.deepEqual([...REFS_USERS].sort(), ['bookings', 'form_responses', 'push_subscriptions', 'training', 'training_assignments', 'training_goals', 'training_messages', 'training_notes']);
+  const rel = c => schemaOf(c, { usersId: 'x' }).fields.find(f => f.type === 'relation');
+  assert.equal(rel('push_subscriptions').cascadeDelete, true);
+  assert.equal(rel('bookings').cascadeDelete, false);
+  assert.equal(rel('training_messages').cascadeDelete, true);
+  for (const c of ['invites', 'programs']) assert.ok(!schemaOf(c, { usersId: 'x' }).fields.some(f => f.type === 'relation'), c + ' keeps its user ids as text');
+});
+
+test('collections: records made by the real helpers fill their columns and come back identical', () => {
+  const lib = { slots: [] };
+  const [slot] = bookings.addSlots(lib, { start: NOW + 86400000, minutes: 45, kind: 'consult', note: 'first', repeat: 0 }, NOW);
+  const open = structuredClone(slot);
+  bookings.book(lib, slot.id, U, 'trainer', NOW);
+  const prog = training.saveProgram({ programs: [] }, { name: 'Strength', note: 'n', bundle, forClient: 'client-x-000001' }, U, NOW);
+  const formLib = forms.normalizeForms(null); forms.seedBuiltins(formLib, NOW);
+  const rec = training.normalize(null);
+  const note = training.addNote(rec, 'watch the knees', NOW);
+  const msg = training.addMessage(rec, 'client', 'hello', NOW);
+  const a = training.addAssignment(rec, { name: 'Block 1', note: '', bundle, schedule: { mode: 'perWeek', days: 3 } }, NOW);
+  const a2 = structuredClone(training.acceptAssignment(rec, a.id, NOW + 5));
+  const goals = ['lift', 'reps', 'hold', 'cardio'].map((kind, i) => training.setGoal(rec, { kind, ex: 'squat', w: 100, r: 5, sec: 60, km: 5, min: i === 3 ? 25 : undefined, due: '2027-01-01' }, 'trainer', NOW));
+  const resp = forms.addResponse(rec, formLib.forms[0], {}, NOW);
+  const cases = [
+    ['bookings', open], ['bookings', slot], ['programs', prog], ...formLib.forms.map(f => ['forms', f]),
+    ['training_notes', note], ['training_messages', msg], ['training_assignments', a], ['training_assignments', a2],
+    ...goals.map(g => ['training_goals', g]), ['form_responses', resp],
+    ['push_subscriptions', { userId: U, endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' }, deviceId: 'dev1', created: '2026-12-14T09:00:00.000Z' }],
+    ['invites', { code: 'ABCDEF0123456789', note: 'gym', createdBy: U, created: '2026-12-14T09:00:00.000Z', usedBy: 'gone-user-000001', usedAt: '2026-12-14T09:30:00.000Z' }],
+    ['exercise_videos', { url: 'https://youtu.be/x', at: NOW }], ['exercise_howtos', { steps: ['one', 'two'], at: NOW }],
+    ['training', { seen: { trainer: NOW, client: 0 }, intake: null, onboarded: 0 }]
+  ];
+  for (const [coll, item] of cases) {
+    const e = encodeItem(coll, item, { ...kctx, key: 'squat' });
+    assert.equal(e.extra, null, coll + ' should need no extra: ' + JSON.stringify(e.extra));
+    assert.deepEqual(back(coll, item, 'squat'), item, coll);
+  }
+});
+
+test('collections: an invite keeps used-by as text, even for an account that is gone', () => {
+  const inv = { code: 'X1', usedBy: 'gone-user-000001' };
+  assert.equal(encodeItem('invites', inv, kctx).columns.usedBy, 'gone-user-000001');
+});

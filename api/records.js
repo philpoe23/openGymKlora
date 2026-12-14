@@ -168,3 +168,111 @@ export function positions(prev, keys) {
   for (let i = 1; i < n; i++) if (!(pos[i] - pos[i - 1] >= MIN_GAP)) return renumber();
   return new Map(keys.map((k, i) => [k, pos[i]]));
 }
+
+/* ---------- the thirteen typed collections (spec section 1) ----------
+ * One column def per column, in the order the API's own normalizers write the record. `empty` is
+ * what an empty column reads back as; where the spec's table says nothing, the kind's plain value
+ * (text '', number 0, bool false, json null, date 0), except `ref`, which is left out. */
+const ref = { col: 'ref', prop: 'id', kind: 'text', max: 200, empty: ABSENT };
+const owner = { col: 'user', kind: 'relation', from: 'owner', empty: ABSENT };
+const text = (col, max, empty = '', prop) => ({ col, kind: 'text', max, empty, ...(prop ? { prop } : {}) });
+const num = (col, empty = 0) => ({ col, kind: 'number', empty });
+const bool = col => ({ col, kind: 'bool', empty: false });
+const json = (col, empty = null) => ({ col, kind: 'json', empty });
+const ms = (col, empty = 0, prop) => ({ col, kind: 'ms', empty, ...(prop ? { prop } : {}) });
+const iso = (col, empty = ABSENT, prop) => ({ col, kind: 'iso', empty, ...(prop ? { prop } : {}) });
+const select = (col, values, empty = '') => ({ col, kind: 'select', values, empty });
+const relation = (col, cascadeDelete, empty = null, prop) => ({ col, kind: 'relation', cascadeDelete, empty, ...(prop ? { prop } : {}) });
+
+export const RECORD_COLLECTIONS = {
+  // db.json `subs`, key = endpoint
+  push_subscriptions: { cols: [
+    relation('user', true, ABSENT, 'userId'), text('endpoint', 4000), json('keys'), text('deviceId', 200, ABSENT),
+    iso('createdAt', ABSENT, 'created')
+  ], indexes: ['user'] },
+  // db.json `invites`, key = code. createdBy/usedBy stay text: an emptied usedBy would make a used code good again.
+  invites: { cols: [
+    text('code', 200), text('note', 1000, ABSENT), text('createdBy', 100, ABSENT), iso('createdAt', ABSENT, 'created'),
+    text('usedBy', 100, ABSENT), iso('usedAt', ABSENT)
+  ], indexes: [] },
+  // bookings.json `slots`
+  bookings: { cols: [
+    ref, ms('start'), num('minutes'), select('kind', ['session', 'consult']), text('note', 1000),
+    relation('client', false), select('by', ['client', 'trainer'], null), ms('bookedAt', null), ms('createdAt', 0, 'created')
+  ], indexes: ['start', 'client'] },
+  // programs.json `programs`. owner/forClient stay text: a program outlives its trainer and its client.
+  programs: { cols: [
+    ref, text('owner', 100), text('name', 500), text('note', 5000), text('forClient', 100, ABSENT), json('bundle'),
+    ms('createdAt', 0, 'created'), ms('updatedAt', 0, 'updated')
+  ], indexes: [] },
+  // forms.json `forms`
+  forms: { cols: [
+    ref, text('title', 500), text('description', 5000), json('fields'), bool('published'), bool('repeat'), bool('onboarding'),
+    text('builtin', 100, ABSENT), ms('createdAt', 0, 'created'), ms('updatedAt', 0, 'updated')
+  ], indexes: [] },
+  // videos.json `videos` and `howto`: maps, the key is the exercise id
+  exercise_videos: { cols: [{ col: 'exercise', kind: 'text', max: 200, from: 'key', empty: ABSENT }, text('url', 2000), ms('at')], indexes: [] },
+  exercise_howtos: { cols: [{ col: 'exercise', kind: 'text', max: 200, from: 'key', empty: ABSENT }, json('steps'), ms('at')], indexes: [] },
+  // training-<uid>.json: what is left of the coaching record once its five lists are rows
+  training: { cols: [owner, json('seen'), json('intake'), ms('onboarded')], indexes: ['user'] },
+  training_notes: { cols: [owner, ref, text('text', 5000), ms('at')], indexes: ['user'] },
+  training_assignments: { cols: [
+    owner, ref, ms('at'), text('name', 500), text('note', 5000), num('routines'), num('exercises'),
+    text('programId', 100, ABSENT), json('schedule', ABSENT), json('bundle'), ms('accepted', null)
+  ], indexes: ['user'] },
+  training_messages: { cols: [owner, ref, select('from', ['client', 'trainer']), text('text', 5000), ms('at')], indexes: ['user'] },
+  training_goals: { cols: [
+    owner, ref, select('by', ['trainer', 'client']), select('kind', ['lift', 'reps', 'hold', 'cardio']), text('ex', 200),
+    ms('at'), text('exName', 500, ABSENT), num('w', ABSENT), num('r', ABSENT), num('sec', ABSENT), num('km', ABSENT),
+    num('min', ABSENT), select('unit', ['kg', 'lb'], ABSENT), text('due', 20, ABSENT), text('note', 1000, ABSENT)
+  ], indexes: ['user'] },
+  // the coaching record's `forms`: the trainer's forms this client has answered
+  form_responses: { cols: [owner, ref, text('formId', 100), text('title', 500), json('fields'), json('answers'), ms('at')], indexes: ['user'] }
+};
+
+/** The collections with a relation to `users`. */
+export const REFS_USERS = new Set(Object.keys(RECORD_COLLECTIONS).filter(c => RECORD_COLLECTIONS[c].cols.some(x => x.kind === 'relation')));
+
+const colsOf = coll => {
+  const def = RECORD_COLLECTIONS[coll];
+  if (!def) throw new Error('records: no collection ' + coll);
+  return def.cols;
+};
+/** One record of `coll` -> { columns, extra }. ctx: { userKnown(id), owner, key }. */
+export const encodeItem = (coll, item, ctx) => encodeColumns(colsOf(coll), item, ctx);
+/** A row of `coll` (as PocketBase returns it) -> the record. */
+export const decodeItem = (coll, row) => decodeColumns(colsOf(coll), row);
+
+const JSON_MAX = 16 * 1024 * 1024;
+function fieldOf(c, usersId) {
+  switch (c.kind) {
+    case 'text': return { name: c.col, type: 'text', max: c.max || 5000 };
+    case 'number': return { name: c.col, type: 'number' };
+    case 'bool': return { name: c.col, type: 'bool' };
+    case 'json': return { name: c.col, type: 'json', maxSize: JSON_MAX };
+    case 'select': return { name: c.col, type: 'select', values: c.values.slice(), maxSelect: 1 };
+    // Optional: PocketBase refuses to delete a user a required non-cascading relation points at.
+    case 'relation': return { name: c.col, type: 'relation', collectionId: usersId, maxSelect: 1, cascadeDelete: c.from === 'owner' || c.cascadeDelete === true, required: false };
+    case 'ms': case 'iso': return { name: c.col, type: 'date' };
+    default: throw new Error('records: no kind ' + c.kind);
+  }
+}
+
+/** The PocketBase collection body for `coll`; `usersId` is the `users` collection's id. */
+export function schemaOf(coll, { usersId }) {
+  const def = RECORD_COLLECTIONS[coll];
+  if (!def) throw new Error('records: no collection ' + coll);
+  const fields = [
+    { name: 'key', type: 'text', required: true, max: 4000 },
+    ...def.cols.map(c => fieldOf(c, usersId)),
+    { name: 'pos', type: 'number' },
+    { name: 'extra', type: 'json', maxSize: JSON_MAX },
+    { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+    { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true }
+  ];
+  // Index names are global in SQLite, and a renamed old collection keeps its own (idx_<coll>_key).
+  const indexes = [`CREATE UNIQUE INDEX idx_${coll}_rec_key ON ${coll} (\`key\`)`,
+    ...def.indexes.map(col => `CREATE INDEX idx_${coll}_rec_${col} ON ${coll} (\`${col}\`)`)];
+  // No API rules: only a superuser (the API, and a person in the dashboard) reads or writes (sub-project 4 adds rules).
+  return { name: coll, type: 'base', fields, indexes, listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null };
+}
