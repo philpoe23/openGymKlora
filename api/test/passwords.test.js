@@ -31,7 +31,7 @@ test('pocketbase: an old hash is checked with scrypt, then moved in place', asyn
   const rec = user.pw;
   assert.equal(await p.verify(user, rec, 'right pass 1'), true);
   await p.idle();
-  assert.deepEqual(store.calls, [['set', 'u', 'right pass 1']]);
+  assert.deepEqual(store.calls, [['set', 'u', 'right pass 1', 'a@x.test']]);
   assert.equal(user.pw, rec);                    // the same object, edited in place
   assert.deepEqual(rec, { set: 'x', pb: true });
   assert.equal(saves, 1);
@@ -101,7 +101,7 @@ test('pocketbase: a stale afterSet after a newer one does not overwrite it', asy
   p.afterSet(user, user.pw, 'newer pass 22');
   p.afterSet(user, oldRec, 'older pass 11');
   await p.idle();
-  assert.deepEqual(store.calls, [['set', 'u', 'newer pass 22']]);
+  assert.deepEqual(store.calls, [['set', 'u', 'newer pass 22', 'a@x.test']]);
   assert.equal(user.pw.pb, true);
 });
 
@@ -166,4 +166,20 @@ test('pocketbase: scramble sets a random password after queued moves', async () 
   p.scramble(user); await p.idle();
   assert.equal(store.calls[0][0], 'set');
   assert.ok(store.calls[0][2].length >= 40);
+});
+
+test('pocketbase: a move PocketBase refuses (e-mail column not the address) keeps the scrypt hash; scramble passes no address', async () => {
+  const store = fakeStore({ set: async (id, pw, email) => { if (email) throw new Error('the e-mail column of user u does not hold the account\'s address'); } });
+  const errors = [];
+  const p = createPasswords({ store, save() {}, log: { error(m) { errors.push(m); } } });
+  const user = { id: 'u', email: 'a@x.test', pw: { h: await hashPassword('right pass 1'), set: 'x' } };
+  assert.equal(await p.verify(user, user.pw, 'right pass 1'), true);
+  await p.idle();
+  assert.ok(user.pw.h, 'a refused move keeps the scrypt hash');
+  assert.equal(user.pw.pb, undefined);
+  assert.equal(await p.verify(user, user.pw, 'right pass 1'), true);   // scrypt still checks it
+  await p.idle();
+  assert.equal(errors.length, 1);                                      // logged once
+  p.scramble(user); await p.idle();
+  assert.equal(store.calls.at(-1).length, 3);                           // ['set', id, pw]: no address
 });

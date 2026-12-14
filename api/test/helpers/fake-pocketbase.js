@@ -312,7 +312,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         const taken = body.indexes && indexClash(body.indexes, c);
         if (taken) return err(res, 400, 'An error occurred while validating the submitted data.', { indexes: { code: 'validation_existing_index_name', message: 'Index name ' + taken + ' is already used.' } });
         if (body.fields) c.schema.fields = structuredClone(body.fields);
-        for (const k of ['indexes', 'authRule', 'listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule', 'passwordAuth']) if (k in body) c.schema[k] = structuredClone(body[k]);
+        for (const k of ['indexes', 'authRule', 'listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule', 'passwordAuth', 'authAlert']) if (k in body) c.schema[k] = structuredClone(body[k]);
         return send(res, 200, c.schema);
       }
       if (method === 'DELETE' && name) {

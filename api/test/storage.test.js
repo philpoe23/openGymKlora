@@ -799,3 +799,91 @@ test('pocketbase: the same, when PocketBase needs an e-mail: the placeholder goe
   assert.deepEqual(pb.rows('users').map(r => r.email), ['same@x.test', `${U2}@no-email.invalid`]);
   assert.equal(JSON.parse((await open(pb, { emailOptional: false })).read('db.json')).users[1].email, 'same@x.test');
 });
+
+test('pocketbase: userPasswordSet with an address moves nothing while the e-mail column does not hold it', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.write('db.json', JSON.stringify({ users: [{ id: U1, email: 'same@x.test' }, { id: U2, email: 'same@x.test' }], subs: [], invites: [] }));
+  const before = pb.passwordOf('users', U1);
+  await s.userPasswordSet(U1, 'correct horse 1', 'SAME@x.test');            // case aside, the column holds it
+  assert.equal(pb.passwordOf('users', U1), 'correct horse 1');
+  assert.notEqual(before, 'correct horse 1');
+  const random = pb.passwordOf('users', U2);
+  await assert.rejects(s.userPasswordSet(U2, 'correct horse 2', 'same@x.test'), /e-mail column of user user-two-0000002 does not hold/);
+  assert.equal(pb.passwordOf('users', U2), random);                         // untouched
+  await s.userPasswordSet(U2, 'scrambled password 2');                      // no address (scramble): no condition
+  assert.equal(pb.passwordOf('users', U2), 'scrambled password 2');
+  s.close();
+});
+
+test('pocketbase: a moved password whose e-mail column is not the address: checked by the column, or false and logged', async t => {
+  const pb = await fake(t);
+  const errors = [];
+  const s = await open(pb, { log: { ...silent, error: m => errors.push(m) } });
+  const db = u2 => JSON.stringify({ users: [{ id: U1, email: 'one@x.test' }, { id: U2, email: u2, pw: { pb: true, set: 'x' } }], subs: [], invites: [] });
+  s.write('db.json', db('two@x.test'));
+  await s.userPasswordSet(U2, 'correct horse 2', 'two@x.test');
+  // U2 changes to U1's address: PocketBase refuses it, the column is left empty.
+  s.write('db.json', db('one@x.test'));
+  await s.idle();
+  assert.equal(row(pb, 'users', U2).email, '');
+  errors.length = 0;
+  assert.equal(await s.userPasswordCheck(U2, 'one@x.test', 'correct horse 2'), false);
+  assert.equal(await s.userPasswordCheck(U2, 'one@x.test', 'correct horse 2'), false);
+  assert.equal(errors.length, 1, errors.join('\n'));                       // logged once
+  assert.match(errors[0], /user-two-0000002's password is in PocketBase, but its e-mail column is empty/);
+  s.close();
+  // When PocketBase needs an e-mail the column holds the placeholder, which still finds the record.
+  const pb2 = await fake(t, { emailOptional: false });
+  const s2 = await open(pb2, { emailOptional: false, log: silent });
+  s2.write('db.json', db('two@x.test'));
+  await s2.userPasswordSet(U2, 'correct horse 2', 'two@x.test');
+  s2.write('db.json', db('one@x.test'));
+  await s2.idle();
+  assert.equal(row(pb2, 'users', U2).email, `${U2}@no-email.invalid`);
+  assert.equal(await s2.userPasswordCheck(U2, 'one@x.test', 'correct horse 2'), true);
+  assert.equal(await s2.userPasswordCheck(U2, 'one@x.test', 'wrong horse 2'), false);
+  s2.close();
+});
+
+test('pocketbase: userPasswordCheck waits for an e-mail change still on its way', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.write('db.json', userDb());
+  await s.userPasswordSet(UID, 'correct horse 1', 'ann@x.test');
+  // The new address is held up (one 500, then a retry after a back-off).
+  pb.fault({ count: 1, status: 500, when: r => r.method === 'PATCH' && r.path.startsWith('/api/collections/users/records/') });
+  s.write('db.json', userDb({ email: 'new@x.test' }));
+  const from = pb.requests.length;
+  assert.equal(await s.userPasswordCheck(UID, 'new@x.test', 'correct horse 1'), true);
+  const seen = pb.requests.slice(from);
+  const landed = seen.findLastIndex(r => r.method === 'PATCH' && r.path.startsWith('/api/collections/users/records/'));
+  const asked = seen.findIndex(r => r.path === '/api/collections/users/auth-with-password');
+  assert.ok(landed >= 0 && asked > landed, JSON.stringify(seen));
+  assert.equal(seen.filter(r => r.path === '/api/collections/users/auth-with-password').length, 1);   // by the new address, at once
+  s.close();
+});
+
+test('pocketbase: a source row PocketBase refuses stops the conversion, naming the user; nothing deleted', async t => {
+  const pb = await fake(t);
+  await oldShape(pb, [OLD[0], { id: 'short', name: 'Tiny' }]);
+  await assert.rejects(open(pb, { waitMs: 0 }), /^Error: pocketbase: user short could not be copied into the auth users collection \(PocketBase POST .*\)\. Nothing was deleted: users_pre_auth keeps every account\. Fix that row and restart; do not start the previous release \(see release notes\)$/);
+  assert.equal(pb.collection('users_pre_auth').type, 'base');
+  assert.equal(pb.rows('users_pre_auth').length, 2);
+});
+
+test('pocketbase: the auth users collection has the sign-in alert e-mail off, patched on at start-up', async t => {
+  const pb = await fake(t);
+  await open(pb);
+  assert.equal(pb.collection('users').authAlert?.enabled, false);
+  const tok = await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json();
+  await fetch(pb.url + '/api/collections/users', { method: 'PATCH', headers: { 'content-type': 'application/json', Authorization: tok.token }, body: JSON.stringify({ authAlert: { enabled: true, emailTemplate: { subject: 'x', body: 'y' } } }) });
+  const logs = [];
+  await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  assert.deepEqual(pb.collection('users').authAlert, { enabled: false, emailTemplate: { subject: 'x', body: 'y' } });
+  assert.match(logs.join('\n'), /sign-in alert e-mail off/);
+  const changes = () => pb.requests.filter(r => r.method === 'PATCH' && r.path === '/api/collections/users').length;
+  const before = changes();
+  await open(pb);                                                        // a third start changes nothing
+  assert.equal(changes(), before);
+});

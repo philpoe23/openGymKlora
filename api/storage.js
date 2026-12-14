@@ -177,7 +177,9 @@ function usersSchema({ emailOptional = true } = {}) {
   // under another name while it is converted, so the auth collection's indexes have names of their own.
   return { name: 'users', type: 'auth', fields, indexes: USERS_INDEXES.slice(),
     listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null, authRule: null,
-    passwordAuth: { enabled: true, identityFields: ['email'] }, oauth2: { enabled: false }, otp: { enabled: false }, mfa: { enabled: false } };
+    passwordAuth: { enabled: true, identityFields: ['email'] }, oauth2: { enabled: false }, otp: { enabled: false }, mfa: { enabled: false },
+    // The API signs in on its users' behalf from one address: PocketBase's "new sign-in" e-mail would only be noise.
+    authAlert: { enabled: false } };
 }
 function schemaFor(name, opts) {
   if (name === 'users') return usersSchema(opts);
@@ -323,13 +325,19 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     for (const r of source) {
       const at = `/api/collections/users/records/${encodeURIComponent(r.key)}`;
       const payload = payloadOf('users', r.key, userIn(r), r.pos);
-      const exists = await call('GET', at, { nullOn404: true });
-      await sendUser(r.key, payload, async p => {
-        if (exists) return call('PATCH', at, { body: p });
-        // PocketBase requires a password: a random one nobody knows, as for any new user.
-        const pw = crypto.randomBytes(48).toString('base64url');
-        return call('POST', '/api/collections/users/records', { body: { ...p, id: r.key, password: pw, passwordConfirm: pw } });
-      });
+      try {
+        const exists = await call('GET', at, { nullOn404: true });
+        await sendUser(r.key, payload, async p => {
+          if (exists) return call('PATCH', at, { body: p });
+          // PocketBase requires a password: a random one nobody knows, as for any new user.
+          const pw = crypto.randomBytes(48).toString('base64url');
+          return call('POST', '/api/collections/users/records', { body: { ...p, id: r.key, password: pw, passwordConfirm: pw } });
+        });
+      } catch (e) {
+        // Unreachable or failing: a restart tries again, as the other steps do. Refused: a person has to look.
+        if (e.transient) throw e;
+        throw new Error(`pocketbase: user ${r.key} could not be copied into the auth users collection (${e.message}). Nothing was deleted: ${PRE_AUTH} keeps every account. Fix that row and restart; do not start the previous release (see release notes)`);
+      }
     }
     // Read back: the joined user (raw + hidden fields) must be the source's, under the user's id.
     // The e-mail column is not compared: `raw` holds the address, the column may have been left empty.
@@ -372,10 +380,13 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       // And a unique index added since (users: googleId), matched by its column, not its name.
       const haveIdx = have.indexes || [];
       const wantIdx = (schemaFor(name, schemaOpts).indexes || []).filter(sql => !haveIdx.some(h => uniqueOn(h) && uniqueOn(h) === uniqueOn(sql)));
-      if (want.length || grow || wantIdx.length) {
+      // And the sign-in alert e-mail, off (an auth users collection made before it was turned off).
+      const alertOn = name === 'users' && have.authAlert?.enabled !== false;
+      if (want.length || grow || wantIdx.length || alertOn) {
         const fields = have.fields.map(f => (f === fileField && grow ? { ...f, maxSize: FILE_MAX } : f));
-        await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want], ...(wantIdx.length ? { indexes: [...haveIdx, ...wantIdx] } : {}) } });
-        log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : []), ...wantIdx.map(i => 'unique ' + uniqueOn(i))].join(', ')})`);
+        await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want], ...(wantIdx.length ? { indexes: [...haveIdx, ...wantIdx] } : {}),
+          ...(alertOn ? { authAlert: { ...(have.authAlert || {}), enabled: false } } : {}) } });
+        log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : []), ...wantIdx.map(i => 'unique ' + uniqueOn(i)), ...(alertOn ? ['sign-in alert e-mail off'] : [])].join(', ')})`);
       }
     }
   }
@@ -600,6 +611,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     auditVer = ++ver;
   }
 
+  const uncheckable = new Set();   // users whose empty e-mail column was already logged (userPasswordCheck)
   const store = {
     kind: 'pocketbase',
     read(key) {
@@ -696,20 +708,52 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
      * PocketBase is unreachable, failing (5xx) or rate-limiting (429).
      */
     async userPasswordCheck(id, email, pw) {
+      // An e-mail change not yet written: PocketBase would be asked by the old address.
+      if (queue.has(rk('users', id)) || inflight === rk('users', id)) await store.idle();
       const p = '/api/collections/users/auth-with-password';
-      const opts = { body: { identity: email, password: pw }, guest: authAsGuest };
-      let res = await raw('POST', p, opts);
-      // As in call(): an expired superuser token makes PocketBase treat us as a guest (403).
-      if (!authAsGuest && (res.status === 401 || res.status === 403)) { await res.body?.cancel?.(); await auth(); res = await raw('POST', p, opts); }
-      if (res.status === 400) { await res.body?.cancel?.(); return false; }
-      if (!res.ok) { await res.body?.cancel?.(); throw new PbError(res.status, 'PocketBase password check: ' + res.status, res.status >= 500 || res.status === 429); }
-      const j = await res.json().catch(() => ({}));
-      return j?.record?.id === id;
+      const attempt = async identity => {
+        const opts = { body: { identity, password: pw }, guest: authAsGuest };
+        let res = await raw('POST', p, opts);
+        // As in call(): an expired superuser token makes PocketBase treat us as a guest (403).
+        if (!authAsGuest && (res.status === 401 || res.status === 403)) { await res.body?.cancel?.(); await auth(); res = await raw('POST', p, opts); }
+        if (res.status === 400) { await res.body?.cancel?.(); return null; }
+        if (!res.ok) { await res.body?.cancel?.(); throw new PbError(res.status, 'PocketBase password check: ' + res.status, res.status >= 500 || res.status === 429); }
+        const j = await res.json().catch(() => ({}));
+        return j?.record?.id === id;
+      };
+      const ok = await attempt(email);
+      if (ok !== null) return ok;
+      // Not found by that address: the e-mail column may not hold it (PocketBase refused an address
+      // the account changed to, see sendUser). Then the record is asked by what its column holds
+      // (the placeholder included). An empty column cannot be signed in by at all: a wrong
+      // password, logged, until the address is fixed or the password reset (which goes back to a
+      // scrypt hash, see userPasswordSet).
+      const rec = await call('GET', `/api/collections/users/records/${encodeURIComponent(id)}?fields=id,email`, { nullOn404: true });
+      if (!rec || rec.email === email) return false;
+      if (rec.email) return (await attempt(rec.email)) === true;
+      if (!uncheckable.has(id)) {
+        uncheckable.add(id);
+        log.error?.(`pocketbase: user ${id}'s password is in PocketBase, but its e-mail column is empty (PocketBase refused the address): the password cannot be checked. Fix the address, or reset the password.`);
+      }
+      return false;
     },
-    /** Sets user `id`'s password in PocketBase, once every queued write (the user's row) has landed. Throws on failure. */
-    async userPasswordSet(id, pw) {
+    /**
+     * Sets user `id`'s password in PocketBase, once every queued write (the user's row) has landed.
+     * With `email`, only when the record's e-mail column holds that address (case aside): the
+     * password is checked by it later, and a column PocketBase left empty would lock the account
+     * out. Throws on failure; the caller keeps the scrypt hash.
+     */
+    async userPasswordSet(id, pw, email) {
       await store.idle();
-      await call('PATCH', `/api/collections/users/records/${encodeURIComponent(id)}`, { body: { password: pw, passwordConfirm: pw } });
+      const at = `/api/collections/users/records/${encodeURIComponent(id)}`;
+      if (email) {
+        const rec = await call('GET', at + '?fields=id,email');
+        if (String(rec?.email || '').toLowerCase() !== String(email).toLowerCase()) {
+          throw new Error(`the e-mail column of user ${id} does not hold the account's address (${rec?.email ? 'another one' : 'empty'}; PocketBase refused it): the password stays a scrypt hash until the address is fixed`);
+        }
+      }
+      uncheckable.delete(id);
+      await call('PATCH', at, { body: { password: pw, passwordConfirm: pw } });
     },
     close() { /* nothing held open */ }
   };

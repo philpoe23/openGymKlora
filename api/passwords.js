@@ -59,7 +59,10 @@ export function createPasswords({ store, save, log = console }) {
       if (local || !rec || typeof rec.h !== 'string' || !user.email) return;
       queue(user.id, async () => {
         if (user.pw !== rec || typeof rec.h !== 'string') return;   // replaced or reset while queued: do not write a stale password
-        await store.userPasswordSet(user.id, pw);
+        // With the address: PocketBase checks the password by it, so the move only happens once the
+        // record's e-mail column holds it. Refused (left empty by PocketBase): the hash stays, and
+        // scrypt keeps checking it; the failure is logged once (queue).
+        await store.userPasswordSet(user.id, pw, user.email);
         if (user.pw === rec && typeof rec.h === 'string') { delete rec.h; rec.pb = true; save(); }
       });
     },
