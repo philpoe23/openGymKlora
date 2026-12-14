@@ -186,7 +186,8 @@ function Shell() {
   }, [staff])
   // The chat owns the bottom of the screen as well: its composer sits where the tabs would be.
   // The first-launch card has no tabs either: they changed the route behind it.
-  const noTabs = inWorkout || loc.pathname === '/coach' || needsMobileOnboarding
+  // Nor does the add-e-mail gate: a tab would remount it, and Start could begin a workout behind it.
+  const noTabs = inWorkout || loc.pathname === '/coach' || needsMobileOnboarding || !!user?.needsEmail
 
   const authed = user || isGuest
   if (!ready && !authed) return (

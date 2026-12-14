@@ -117,7 +117,7 @@ vi.mock('../components/WorkoutSettingsSheet.jsx', () => ({ workoutSettingsSheet:
 vi.mock('../lib/api.js', () => ({
   api: vi.fn(() => Promise.resolve({})),
   beacon: vi.fn(),
-  IS_APPLE: false, IS_ANDROID: false, BIO: 'biometrics',
+  IS_ANDROID: false,
 }))
 
 let dom

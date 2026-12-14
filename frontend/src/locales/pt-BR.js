@@ -331,7 +331,6 @@ export const PT_BR_OVERRIDES = {
   'Current password': 'Senha atual',
   'At least {0} characters. A few unrelated words make a good one.': 'Pelo menos {0} caracteres. Algumas palavras sem relação entre si formam uma boa senha.',
   'Set password & sign in': 'Definir senha e entrar',
-  'Pick a name and a password. You sign in with both.': 'Escolha um nome e uma senha. Você entra com os dois.',
   'Enter your password.': 'Digite sua senha.',
   'Enter the reset code.': 'Digite o código de redefinição.',
   'The two passwords are not the same.': 'As duas senhas não são iguais.',

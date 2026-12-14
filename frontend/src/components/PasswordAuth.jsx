@@ -252,7 +252,7 @@ function PasswordRegisterSheet({ close }) {
   const [code, setCode] = useState('')
   return <>
     <h3>{t('Create your profile')}</h3>
-    <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name and a password. You sign in with both.')}</div>
+    <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name, your e-mail and a password. You sign in with your e-mail.')}</div>
     <PasswordRegisterForm close={close} inviteOnly={!!config?.invite_only} name={name} setName={setName} code={code} setCode={setCode} />
   </>
 }
@@ -386,11 +386,11 @@ export function PasswordSheet({ status, close, done }) {
 
 /* Settings → Account → Sign-in e-mail, right under the password (and shown on the same terms:
    only while the instance takes passwords, and only where something here can confirm it is the
-   owner). An address typed at "Sign in with password" instead of the profile name. Nothing is
-   ever sent to it — there is no mail server behind openGym — so it is not verified either, and a
-   forgotten password is still reset by the admin's code. Setting and changing it ask the proof a
-   password does (ProveOwner); it can never be removed (DELETE answers email-required): a copied session must not choose how the owner signs
-   in. `status` is GET /api/account/password, whose `email` only the owner ever gets. */
+   owner). The address the profile signs in with, and where "Forgot your password?" sends the
+   reset link (an admin's one-time code still works too). Setting and changing it ask the proof a
+   password does (ProveOwner): a copied session must not choose how the owner signs in. It can
+   never be removed (DELETE answers email-required). `status` is GET /api/account/password,
+   whose `email` only the owner ever gets. */
 export function EmailRow({ status, done }) {
   const subtitle = status.email && !status.set ? t('“{0}” is saved, but signs in only once this profile has a password.', status.email)
     : status.email ? t('Sign in with “{0}” instead of your name', status.email)

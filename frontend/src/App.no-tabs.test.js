@@ -12,4 +12,10 @@ describe('the tab bar', () => {
     expect(cond).toContain('needsMobileOnboarding')
     expect(app).toMatch(/\{!noTabs && <TabBar /)
   })
+  // Klora: a tab tapped over the add-e-mail gate remounted it, and Start could begin a workout
+  // nobody could see.
+  it('stays away from the add-e-mail gate', () => {
+    const cond = app.match(/const noTabs = ([^\n]+)/)?.[1] || ''
+    expect(cond).toContain('user?.needsEmail')
+  })
 })

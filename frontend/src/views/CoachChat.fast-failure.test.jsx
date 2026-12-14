@@ -38,7 +38,7 @@ vi.mock('../sheets.jsx', () => ({ startFlow: vi.fn(), confirmSheet: vi.fn() }))
 vi.mock('../coach.css', () => ({}))
 // The server: a start bumps the day's count and the run fails at once, before anyone polls.
 vi.mock('../lib/api.js', () => ({
-  IS_APPLE: false, IS_ANDROID: false, BIO: 'biometrics',
+  IS_ANDROID: false,
   api: vi.fn(async (path, opts) => {
     const srv = mocks.server
     if (path === '/api/coach/status') {

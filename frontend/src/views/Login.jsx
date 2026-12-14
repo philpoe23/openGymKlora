@@ -21,7 +21,7 @@ function RegisterSheet({ close }) {
   useEffect(() => { loadConfig() }, [loadConfig])
   return <>
     <h3>{staff ? t('Create a staff profile') : t('Create your profile')}</h3>
-    <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name and a password. You sign in with both.')}</div>
+    <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name, your e-mail and a password. You sign in with your e-mail.')}</div>
     {staff && !inviteOnly && <div className="muted small" style={{ marginBottom: 14 }}>{t('This is the first profile here, so it needs no invite code and becomes the owner.')}</div>}
     <PasswordRegisterForm close={close} inviteOnly={inviteOnly} name={name} setName={setName} code={code} setCode={setCode} />
   </>
