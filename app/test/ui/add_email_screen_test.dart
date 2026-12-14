@@ -44,7 +44,7 @@ void main() {
     expect(store.needsEmail, isTrue);
   });
 
-  testWidgets('"Sign out" is a way out of the gate', (tester) async {
+  testWidgets('"Sign out" is a way out of the gate, asked first', (tester) async {
     phone(tester);
     final server = UiServer()..needsEmail = true;
     final store = await makeStore(server);
@@ -53,7 +53,19 @@ void main() {
     expect(store.signedIn, isTrue);
 
     await tester.pumpWidget(wrap(store, const AddEmailScreen()));
-    await tester.tap(find.text('Sign out'));
+    // Cancelled: still signed in, nothing sent.
+    await tester.tap(find.byKey(const ValueKey('add-email-signout')));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(store.signedIn, isTrue);
+    expect(server.requests.any((r) => r.url.path == '/api/logout'), isFalse);
+
+    // Confirmed: signed out.
+    await tester.tap(find.byKey(const ValueKey('add-email-signout')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out').last);
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await tester.pumpAndSettle();
 

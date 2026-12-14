@@ -3,10 +3,11 @@ import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
 import '../../data/store.dart';
+import '../widgets/common.dart';
 
 /// Klora: e-mail is how everyone signs in now. An account made before that is asked for one
-/// right after sign-in, before Home. "Sign out" is the way out for someone who has no e-mail and
-/// has forgotten the password.
+/// right after sign-in, before Home. "Sign out" (asked first) is the way out for someone who has
+/// no e-mail and has forgotten the password.
 class AddEmailScreen extends StatefulWidget {
   const AddEmailScreen({super.key});
   @override
@@ -50,9 +51,33 @@ class _AddEmailScreenState extends State<AddEmailScreen> {
     }
   }
 
-  // The escape hatch: force, so owed changes never trap someone who has no e-mail and forgot
-  // the password at this gate.
-  Future<void> _signOut() => context.read<AppStore>().signOut(force: true);
+  // The way out, asked first as in Settings: a plain sign-out, and only when changes the server
+  // has not seen are still owed, a second question before they are dropped. Nobody is trapped
+  // at this gate, and nobody loses changes without being told.
+  Future<void> _signOut() async {
+    final store = context.read<AppStore>();
+    final ok = await showKConfirm(
+      context,
+      title: 'Sign out?',
+      message: 'Your plan and workouts stay on your trainer’s server. Sign in again any time.',
+      confirmText: 'Sign out',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    if (await store.signOut()) return;
+    if (!mounted) return;
+    final force = await showKConfirm(
+      context,
+      title: 'Some changes haven’t synced',
+      message: 'This phone couldn’t reach the server, so your latest changes aren’t saved there yet. '
+          'Signing out now loses them.',
+      confirmText: 'Sign out anyway',
+      cancelText: 'Stay signed in',
+      danger: true,
+    );
+    if (!force || !mounted) return;
+    await store.signOut(force: true);
+  }
 
   @override
   Widget build(BuildContext context) {
