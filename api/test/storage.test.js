@@ -212,6 +212,72 @@ test('pocketbase: db.json becomes one row per item, order kept, removals delete 
   assert.deepEqual(JSON.parse((await open(pb)).read('db.json')).users.map(u => u.id), [U2, U3]);
 });
 
+test('pocketbase: subscriptions and invites are typed rows; db.json reads back the same', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const db = { users: [{ id: U1, name: 'A', email: 'a@x.io' }],
+    subs: [{ userId: U1, endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' }, deviceId: 'd1', created: '2026-12-14T09:00:00.000Z' },
+           { userId: 'gone-user-000001', endpoint: 'https://push.example/2', keys: { p256dh: 'p', auth: 'a' }, created: 'not a date' }],
+    invites: [{ code: 'INV1', note: 'gym', createdBy: U1, created: '2026-12-14T09:00:00.000Z', usedBy: U1, usedAt: '2026-12-14T10:00:00.000Z' }] };
+  s.write('db.json', JSON.stringify(db));
+  await s.idle();
+  const s1 = row(pb, 'push_subscriptions', 'https://push.example/1');
+  assert.equal(s1.user, U1); assert.equal(s1.createdAt, '2026-12-14 09:00:00.000Z'); assert.equal(s1.extra, null); assert.equal(s1.raw, undefined);
+  const s2 = row(pb, 'push_subscriptions', 'https://push.example/2');
+  assert.equal(s2.user, ''); assert.deepEqual(s2.extra, { created: 'not a date', userId: 'gone-user-000001' });
+  assert.equal(row(pb, 'invites', 'INV1').usedBy, U1);
+  assert.deepEqual(JSON.parse((await open(pb)).read('db.json')), db);
+});
+
+test('pocketbase: a row pointing at a user waits for that user, also after an outage', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  pb.down(true);
+  s.write('training-' + U2 + '.json', JSON.stringify({ notes: [] }));            // queued first, no user yet
+  s.write('db.json', JSON.stringify({ users: [{ id: U2, name: 'B', email: 'b@x.io' }], subs: [], invites: [] }));
+  s.write('training-' + U2 + '.json', JSON.stringify({ notes: [{ id: 'n1', text: 'hi', at: 1765706400000 }] }));
+  pb.down(false);
+  await s.idle();
+  assert.equal(s.health().rejected, 0);
+  assert.equal(row(pb, 'training', U2).user, U2);   // the relation is filled: the user landed first
+});
+
+test('pocketbase: a relation PocketBase refuses is sent again without it, nothing dropped', async t => {
+  const pb = await fake(t);
+  const errors = [];
+  const s = await open(pb, { log: { ...silent, error: m => errors.push(m) } });
+  // The user's own create is refused outright (400) and dropped, so the user never lands:
+  pb.fault({ count: 1, status: 400, when: r => r.method === 'POST' && r.path.startsWith('/api/collections/users/records') });
+  s.write('db.json', JSON.stringify({ users: [{ id: U3, name: 'C', email: 'c@x.io' }], subs: [{ userId: U3, endpoint: 'https://push.example/3', keys: { p256dh: 'p', auth: 'a' } }], invites: [] }));
+  await s.idle();
+  const r = row(pb, 'push_subscriptions', 'https://push.example/3');
+  assert.ok(r, 'the subscription is saved');
+  assert.equal(r.user, '');
+  assert.equal(r.extra.userId, U3);
+  assert.equal(s.health().rejected, 1);              // the user, not the subscription
+  assert.match(errors.join('\n'), /push_subscriptions.*user-three-00003.*not in PocketBase/);
+  // Once the user lands, the next write of the subscription fills the column.
+  s.write('db.json', JSON.stringify({ users: [{ id: U3, name: 'C2', email: 'c@x.io' }], subs: [{ userId: U3, endpoint: 'https://push.example/3', keys: { p256dh: 'p', auth: 'a' } }], invites: [] }));
+  await s.idle();
+  assert.equal(row(pb, 'push_subscriptions', 'https://push.example/3').user, U3);
+  assert.equal(row(pb, 'push_subscriptions', 'https://push.example/3').extra, null);
+});
+
+test('pocketbase: a push endpoint longer than the key column is keyed by its hash, and reads back', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const endpoint = 'https://push.example/' + 'x'.repeat(4100);
+  const db = { users: [], subs: [{ endpoint, keys: { p256dh: 'p', auth: 'a' } }], invites: [] };
+  s.write('db.json', JSON.stringify(db));
+  await s.idle();
+  assert.equal(s.health().rejected, 0);
+  const [r] = pb.rows('push_subscriptions');
+  assert.match(r.key, /^h-[0-9a-f]{32}$/);
+  assert.equal(r.endpoint, '');
+  assert.equal(r.extra.endpoint, endpoint);
+  assert.deepEqual(JSON.parse((await open(pb)).read('db.json')), db);
+});
+
 test('pocketbase: a record reads back as the exact text written, not with its keys sorted', async t => {
   // The sync merge (sync-stamps.js) compares records as JSON text: a document that came back
   // with its keys reordered would look edited everywhere.

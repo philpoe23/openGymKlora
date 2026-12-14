@@ -497,6 +497,9 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
 
   function enqueue(coll, rowKey, op) {
     const k = rk(coll, rowKey);
+    // A row pointing at a user goes to the back each time it is queued, while a user row keeps the
+    // place of its first write: the row then always reaches PocketBase after its account.
+    if (REFS_USERS.has(coll)) queue.delete(k);
     queue.set(k, { coll, rowKey, ...op });
     if (!running) pump();
   }
@@ -504,7 +507,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     const payload = payloadOf(coll, rowKey, data, pos, raw, ctx);
     const sig = sigOf(payload);
     if (sigs.get(rk(coll, rowKey)) === sig && !queue.has(rk(coll, rowKey))) return;
-    enqueue(coll, rowKey, { payload, sig });
+    // The record and its context: a relation PocketBase refuses is encoded again without it (apply).
+    enqueue(coll, rowKey, { payload, sig, item: data, pos, ctx });
   }
   function deleteRow(coll, rowKey) {
     // Never in PocketBase and not on its way: dropping the queued write is enough. A create that
@@ -528,8 +532,35 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       return;
     }
     if (coll === 'users') await sendUser(rowKey, op.payload, p => write(op, p));
+    else if (typed(coll)) { sigs.set(k, await writeTyped(op)); return; }
     else await write(op, op.payload);
     if (!op.blob) sigs.set(k, op.sig);
+  }
+  // Spec section 2, "unknown users": a relation to an account PocketBase does not have (its own row
+  // did not land) is refused with validation_missing_rel_records. The row is encoded again with that
+  // id treated as unknown (it goes to `extra`) and sent again, so nothing is dropped. The sig is the
+  // one actually sent: a later write, once the account is there, fills the column.
+  const relLogged = new Set();
+  async function writeTyped(op) {
+    let payload = op.payload, sig = op.sig;
+    const unknown = new Set(op.ctx?.unknown || []);
+    for (;;) {
+      try { await write(op, payload); return sig; }
+      catch (e) {
+        const col = e instanceof PbError && e.status === 400 && e.data
+          ? Object.keys(e.data).find(c => e.data[c]?.code === 'validation_missing_rel_records' && typeof payload[c] === 'string' && payload[c] && !unknown.has(payload[c]))
+          : null;
+        if (!col) throw e;
+        const id = payload[col];
+        unknown.add(id);
+        if (!relLogged.has(op.coll + '\0' + id)) {
+          relLogged.add(op.coll + '\0' + id);
+          log.error?.(`pocketbase: ${op.coll}/${op.rowKey} points at user ${id}, who is not in PocketBase: saved without the link (the id is kept in extra)`);
+        }
+        payload = payloadOf(op.coll, op.rowKey, op.item, op.pos, undefined, { ...(op.ctx || {}), unknown });
+        sig = sigOf(payload);
+      }
+    }
   }
   async function write(op, payload) {
     const { coll, rowKey } = op;
@@ -608,7 +639,9 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       const list = Array.isArray(db[field]) ? db[field] : [];
       list.forEach(item => {
         if (!item || typeof item !== 'object') return;
-        const key = String(item[keyField] ?? '') || 'h-' + crypto.createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0, 32);
+        let key = String(item[keyField] ?? '') || 'h-' + crypto.createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0, 32);
+        // The key column holds 4000 characters: a longer one (a push endpoint) is named by its hash.
+        if (key.length > 4000) key = 'h-' + crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
         next.set(key, JSON.stringify(item));
       });
       let pos = 0;
