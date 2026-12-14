@@ -216,6 +216,23 @@ class AppStore extends ChangeNotifier {
     }
   }
 
+  /// True while the signed-in account has no e-mail yet (the server's `needsEmail`).
+  bool get needsEmail => user?['needsEmail'] == true;
+
+  /// Adds the sign-in e-mail to an account that has none, then re-reads the account.
+  Future<void> addEmail(String email, String password) async {
+    final api = _api;
+    if (!_signedIn || api == null) throw const ApiError(401, 'auth', 'You’re not signed in.');
+    await api.addEmail(email, password);
+    final me = await api.me();
+    final u = me['user'];
+    if (u is Map) {
+      user = asMap(u);
+      await _session.saveUser(user);
+    }
+    _notify();
+  }
+
   Future<void> signInPassword(String server, String name, String pw) async {
     final base = _base(server);
     final api = _makeApi(base, null);

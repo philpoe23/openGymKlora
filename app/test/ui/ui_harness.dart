@@ -42,6 +42,13 @@ class UiServer {
 
   bool admin = false;
 
+  /// The account has no e-mail: sign-in and GET /api/me say `needsEmail: true` until
+  /// POST /api/account/email succeeds (its bodies go into [emailPosts]; [emailRefusal] is a server
+  /// code to refuse the next one with, once).
+  bool needsEmail = false;
+  final List<JMap> emailPosts = [];
+  String? emailRefusal;
+
   /// GET /api/exercise-videos (null: a server without the route, 404).
   Map<String, dynamic>? videos;
 
@@ -115,9 +122,22 @@ class UiServer {
         final b = asMap(jsonDecode(req.body));
         if (b['password'] != 'pw') return _json(401, {'error': 'wrong name or password', 'code': 'bad-credentials'});
         return _json(200, {
-          'user': {'id': 'u1', 'name': b['name'], if (admin) 'admin': true},
+          'user': {'id': 'u1', 'name': b['name'], if (admin) 'admin': true, if (needsEmail) 'needsEmail': true},
           'token': 'tok-1',
         });
+      case 'POST /api/account/email':
+        final b = asMap(jsonDecode(req.body));
+        emailPosts.add(b);
+        final refusal = emailRefusal;
+        if (refusal != null) {
+          emailRefusal = null;
+          final status = switch (refusal) { 'email-taken' => 409, 'current-wrong' => 403, _ => 400 };
+          return _json(status, {'error': refusal, 'code': refusal});
+        }
+        needsEmail = false;
+        return _json(200, {'ok': true, 'email': b['email']});
+      case 'POST /api/logout':
+        return _json(200, {'ok': true});
       case 'POST /api/login/google':
         final refusal = googleRefusal;
         if (refusal != null) {
@@ -136,7 +156,7 @@ class UiServer {
         return _json(200, {if (googleLogin) 'google_login': true});
       case 'GET /api/me':
         return _json(200, {
-          'user': {'id': 'u1', 'name': 'Ana', 'admin': admin},
+          'user': {'id': 'u1', 'name': 'Ana', 'admin': admin, if (needsEmail) 'needsEmail': true},
         });
       case 'GET /api/data':
         return _json(200, {'state': null, 'rev': 0});

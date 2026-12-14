@@ -159,6 +159,12 @@ class Api {
     return r;
   }
 
+  /// POST /api/account/email `{email, current}` → `{ok, email}`. An account made before e-mail
+  /// became the sign-in (needsEmail) adds one here; [current] is its password. Refusals:
+  /// 400 `email-invalid`, 409 `email-taken`, 403 `current-wrong`.
+  Future<JMap> addEmail(String email, String current) =>
+      _send('POST', '/api/account/email', body: {'email': email.trim(), 'current': current});
+
   /// POST /api/logout. With a Bearer token there is nothing for the server to clear (the token
   /// is not revocable on its own); the call only records the sign-out in the audit log.
   Future<void> logout() async {
