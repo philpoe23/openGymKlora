@@ -76,8 +76,62 @@ test('pocketbase: moves for one account run in order', async () => {
   user.pw = { h: 'b', set: '2' };
   p.afterSet(user, user.pw, 'second pass 2');
   release(); await p.idle();
-  assert.deepEqual(order, ['first pass 1', 'second pass 2']);
+  assert.deepEqual(order, ['second pass 2']);    // the first rec was replaced before its turn: skipped
   assert.equal(user.pw.pb, true);
+});
+
+test('pocketbase: queued jobs that are still current run in order', async () => {
+  const order = [];
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const store = fakeStore({ set: async (id, pw) => { if (pw === 'first pass 1') await gate; order.push(pw.length >= 40 ? 'random' : pw); } });
+  const p = createPasswords({ store, save() {}, log: quiet });
+  const user = { id: 'u', email: 'a@x.test', pw: { h: 'a', set: '1' } };
+  p.afterSet(user, user.pw, 'first pass 1');
+  p.scramble(user);
+  release(); await p.idle();
+  assert.deepEqual(order, ['first pass 1', 'random']);
+});
+
+test('pocketbase: a stale afterSet after a newer one does not overwrite it', async () => {
+  const store = fakeStore();
+  const p = createPasswords({ store, save() {}, log: quiet });
+  const oldRec = { h: 'a', set: '1' };
+  const user = { id: 'u', email: 'a@x.test', pw: { h: 'b', set: '2' } };
+  p.afterSet(user, user.pw, 'newer pass 22');
+  p.afterSet(user, oldRec, 'older pass 11');
+  await p.idle();
+  assert.deepEqual(store.calls, [['set', 'u', 'newer pass 22']]);
+  assert.equal(user.pw.pb, true);
+});
+
+test('pocketbase: a stale afterSet after a reset and scramble does not restore the old password', async () => {
+  const store = fakeStore();
+  const p = createPasswords({ store, save() {}, log: quiet });
+  const rec = { h: 'a', set: '1' };
+  const user = { id: 'u', email: 'a@x.test', pw: rec };
+  p.afterSet(user, rec, 'old pass 111');
+  delete user.pw;
+  p.scramble(user);
+  await p.idle();
+  assert.equal(store.calls.length, 1);
+  assert.ok(store.calls.at(-1)[2].length >= 40);
+  assert.equal(rec.pb, undefined);
+});
+
+test('pocketbase: a failed move is logged once per user until a write succeeds', async () => {
+  let fail = true;
+  const store = fakeStore({ set: async () => { if (fail) throw new Error('down'); } });
+  let errors = 0;
+  const p = createPasswords({ store, save() {}, log: { error() { errors++; } } });
+  const mk = () => ({ id: 'u', email: 'a@x.test', pw: { h: 'a', set: '1' } });
+  for (let i = 0; i < 3; i++) { const u = mk(); p.afterSet(u, u.pw, 'some pass 11'); await p.idle(); }
+  assert.equal(errors, 1);
+  fail = false;
+  const ok = mk(); p.afterSet(ok, ok.pw, 'some pass 11'); await p.idle();
+  fail = true;
+  const again = mk(); p.afterSet(again, again.pw, 'some pass 11'); await p.idle();
+  assert.equal(errors, 2);
 });
 
 test('pocketbase: unreachable means busy, not wrong', async () => {

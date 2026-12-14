@@ -12,10 +12,15 @@ export function createPasswords({ store, save, log = console }) {
   const local = store?.kind !== 'pocketbase' || typeof store.userPasswordSet !== 'function';
   const chains = new Map();   // user id -> the promise of its last queued PocketBase write
   const running = new Set();
+  const warned = new Set();   // users whose last failure was already logged
 
   // One account's writes, one after another: an older password must never land after a newer one.
   function queue(uid, job) {
-    const p = (chains.get(uid) || Promise.resolve()).then(job).catch(e => log.error?.(`passwords: PocketBase write for ${uid} failed: ${e.message}`));
+    const p = (chains.get(uid) || Promise.resolve()).then(job).then(() => { warned.delete(uid); }, e => {
+      if (warned.has(uid)) return;
+      warned.add(uid);
+      log.error?.(`passwords: PocketBase write for ${uid} failed: ${e.message}`);
+    });
     chains.set(uid, p);
     running.add(p);
     p.finally(() => { running.delete(p); if (chains.get(uid) === p) chains.delete(uid); });
@@ -39,6 +44,7 @@ export function createPasswords({ store, save, log = console }) {
     afterSet(user, rec, pw) {
       if (local || !rec || typeof rec.h !== 'string' || !user.email) return;
       queue(user.id, async () => {
+        if (user.pw !== rec || typeof rec.h !== 'string') return;   // replaced or reset while queued: do not write a stale password
         await store.userPasswordSet(user.id, pw);
         if (user.pw === rec && typeof rec.h === 'string') { delete rec.h; rec.pb = true; save(); }
       });
