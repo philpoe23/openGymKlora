@@ -15,6 +15,7 @@
  *   "~whole":  value    a record that is not a plain object, or has an own `~absent`/`~whole`
  *                       property: kept whole, its columns left empty
  */
+import crypto from 'node:crypto';
 
 /** An empty column whose property the record leaves out. */
 export const ABSENT = Symbol('absent');
@@ -28,6 +29,8 @@ function sortKeys(v) {
 const same = (a, b) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
 const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// An own property, also for a key like `__proto__` (JSON.parse makes those own data properties).
+const put = (o, k, v) => { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); return o; };
 const RESERVED = ['~absent', '~whole'];
 const MAX_DATE = 253402300800000;   // 10000-01-01: past it toISOString() stops being YYYY-MM-DD…
 
@@ -96,10 +99,10 @@ export function encodeColumns(cols, item, ctx = {}) {
     if (c.empty !== ABSENT && same(v, c.empty)) continue;
     const k = KINDS[c.kind];
     const enc = k.enc(v, c, cx);
-    if (enc === undefined || isBlank(c, enc) || !same(k.dec(enc), v)) { extra[p] = v; continue; }
+    if (enc === undefined || isBlank(c, enc) || !same(k.dec(enc), v)) { put(extra, p, v); continue; }
     columns[c.col] = enc;
   }
-  for (const p of Object.keys(item)) if (!claimed.has(p)) extra[p] = item[p];
+  for (const p of Object.keys(item)) if (!claimed.has(p)) put(extra, p, item[p]);
   if (absent.length) extra['~absent'] = absent;
   return { columns, extra: Object.keys(extra).length ? extra : null };
 }
@@ -112,14 +115,14 @@ export function decodeColumns(cols, row) {
   for (const c of cols) {
     if (c.from) continue;
     // A value in `extra` takes the column's place, so the record keeps its property order.
-    if (extra && has(extra, propOf(c)) && propOf(c) !== '~absent') { out[propOf(c)] = extra[propOf(c)]; continue; }
+    if (extra && has(extra, propOf(c)) && propOf(c) !== '~absent') { put(out, propOf(c), extra[propOf(c)]); continue; }
     const s = row[c.col];
-    if (isBlank(c, s)) { if (c.empty !== ABSENT) out[propOf(c)] = c.empty; continue; }
-    out[propOf(c)] = KINDS[c.kind].dec(s);
+    if (isBlank(c, s)) { if (c.empty !== ABSENT) put(out, propOf(c), c.empty); continue; }
+    put(out, propOf(c), KINDS[c.kind].dec(s));
   }
   if (extra) {
     for (const p of Array.isArray(extra['~absent']) ? extra['~absent'] : []) delete out[p];
-    for (const [p, v] of Object.entries(extra)) if (p !== '~absent') out[p] = v;
+    for (const [p, v] of Object.entries(extra)) if (p !== '~absent') put(out, p, v);
   }
   return out;
 }
@@ -275,4 +278,102 @@ export function schemaOf(coll, { usersId }) {
     ...def.indexes.map(col => `CREATE INDEX idx_${coll}_rec_${col} ON ${coll} (\`${col}\`)`)];
   // No API rules: only a superuser (the API, and a person in the dashboard) reads or writes (sub-project 4 adds rules).
   return { name: coll, type: 'base', fields, indexes, listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null };
+}
+
+/* ---------- documents split into rows (spec section 2, "Documents are split into rows") ----------
+ * A split document is its lists as rows (one per item, in the collections above) plus a `meta`:
+ * whatever else it holds. `~missing` in meta names the lists the document did not have; a list
+ * that is not an array of plain objects (or a map whose values are not, or whose keys cannot be
+ * row keys) is not split and stays in meta as it is. A document that is not a plain object, or
+ * has an own `~missing`/`~whole` key, is kept whole: `meta = { '~whole': doc }`, no rows.
+ * `joinDoc(splitDoc(d))` deep-equals `d` for any JSON value, keys order aside. */
+
+// Per shape, its lists in the order the API's normalizers write them: [property, collection, 'list' | 'map'].
+export const SHAPES = {
+  bookings: [['slots', 'bookings', 'list']],
+  programs: [['programs', 'programs', 'list']],
+  forms: [['forms', 'forms', 'list']],
+  videos: [['videos', 'exercise_videos', 'map'], ['howto', 'exercise_howtos', 'map']],
+  training: [['notes', 'training_notes', 'list'], ['assignments', 'training_assignments', 'list'],
+    ['messages', 'training_messages', 'list'], ['goals', 'training_goals', 'list'], ['forms', 'form_responses', 'list']]
+};
+const INSTANCE_DOCS = { 'bookings.json': 'bookings', 'programs.json': 'programs', 'forms.json': 'forms', 'videos.json': 'videos' };
+const TRAINING_RE = /^training-([A-Za-z0-9_-]+)\.json$/;
+const KEY_MAX = 4000;
+// Room left under KEY_MAX for a `~n` a duplicate gets.
+const ID_KEY_MAX = KEY_MAX - 40;
+const META_RESERVED = ['~missing', '~whole'];
+
+/** Which documents are split: { shape, owner } (owner: the client's uid for a coaching record), else null. */
+export function shapeOf(docKey) {
+  if (has(INSTANCE_DOCS, docKey)) return { shape: INSTANCE_DOCS[docKey], owner: null };
+  const m = TRAINING_RE.exec(docKey);
+  return m ? { shape: 'training', owner: m[1] } : null;
+}
+/** Where a document's meta lives: the coaching record's is its `training` row, the rest a `documents` row. */
+export const metaCollOf = shape => (shape === 'training' ? 'training' : 'documents');
+// `:` cannot appear in an API key (server.js KEY_RE), so `meta:` never clashes with a document.
+export const metaKeyOf = (shape, docKey, owner) => (shape === 'training' ? owner : 'meta:' + docKey);
+
+const hashKey = item => 'h-' + crypto.createHash('sha256').update(JSON.stringify(item) ?? '').digest('hex').slice(0, 32);
+/** The row keys of a list's items, in order: the item's id (else a hash of it), `prefix` first;
+ *  a key already used earlier in the list gets `~2`, `~3`, …. */
+export function rowKeys(items, prefix = '') {
+  const used = new Set();
+  return items.map(item => {
+    const id = isPlain(item) && typeof item.id === 'string' && item.id !== '' && (prefix + item.id).length <= ID_KEY_MAX ? item.id : hashKey(item);
+    const base = prefix + id;
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = base + '~' + n;
+    used.add(key);
+    return key;
+  });
+}
+const splittable = (kind, v) => (kind === 'list'
+  ? Array.isArray(v) && v.every(isPlain)
+  : isPlain(v) && Object.entries(v).every(([k, x]) => k !== '' && k.length <= KEY_MAX && isPlain(x)));
+
+/** A document -> { meta, rows: [{ coll, key, item }] }, rows in list order, list by list. */
+export function splitDoc(shape, doc, owner) {
+  const lists = SHAPES[shape];
+  if (!lists) throw new Error('records: no shape ' + shape);
+  if (!isPlain(doc) || META_RESERVED.some(k => has(doc, k))) return { meta: { '~whole': doc }, rows: [] };
+  const prefix = shape === 'training' ? owner + '/' : '';
+  const names = new Set(lists.map(l => l[0]));
+  const meta = {};
+  const missing = [];
+  const rows = [];
+  for (const [prop, coll, kind] of lists) {
+    if (!has(doc, prop)) { missing.push(prop); continue; }
+    const v = doc[prop];
+    if (!splittable(kind, v)) { put(meta, prop, v); continue; }
+    if (kind === 'list') {
+      const keys = rowKeys(v, prefix);
+      v.forEach((item, i) => rows.push({ coll, key: keys[i], item }));
+    } else {
+      for (const [k, item] of Object.entries(v)) rows.push({ coll, key: k, item });
+    }
+  }
+  for (const [k, v] of Object.entries(doc)) if (!names.has(k)) put(meta, k, v);
+  if (missing.length) meta['~missing'] = missing;
+  return { meta, rows };
+}
+
+/** meta and rows (sorted by pos within each collection) -> the document. `owner` is not needed:
+ *  the rows carry their items. Lists first, in shape order, then the rest of meta in its order. */
+export function joinDoc(shape, meta, rows, owner) { // eslint-disable-line no-unused-vars
+  const lists = SHAPES[shape];
+  if (!lists) throw new Error('records: no shape ' + shape);
+  if (isPlain(meta) && has(meta, '~whole')) return meta['~whole'];
+  const m = isPlain(meta) ? meta : {};
+  const missing = new Set(Array.isArray(m['~missing']) ? m['~missing'] : []);
+  const doc = {};
+  for (const [prop, coll, kind] of lists) {
+    if (missing.has(prop)) continue;
+    if (has(m, prop)) { put(doc, prop, m[prop]); continue; }
+    const mine = rows.filter(r => r.coll === coll);
+    put(doc, prop, kind === 'list' ? mine.map(r => r.item) : mine.reduce((o, r) => put(o, r.key, r.item), {}));
+  }
+  for (const [k, v] of Object.entries(m)) if (k !== '~missing' && !has(doc, k)) put(doc, k, v);
+  return doc;
 }

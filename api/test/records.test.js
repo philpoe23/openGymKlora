@@ -195,3 +195,80 @@ test('collections: an invite keeps used-by as text, even for an account that is 
   const inv = { code: 'X1', usedBy: 'gone-user-000001' };
   assert.equal(encodeItem('invites', inv, kctx).columns.usedBy, 'gone-user-000001');
 });
+
+import { shapeOf, splitDoc, joinDoc } from '../records.js';
+const same = (a, b, m) => assert.deepEqual(a, b, m);
+const rejoin = (shape, doc, owner) => { const { meta, rows } = splitDoc(shape, doc, owner); return joinDoc(shape, meta, rows); };
+
+test('shapes: which documents are split', () => {
+  assert.deepEqual(shapeOf('bookings.json'), { shape: 'bookings', owner: null });
+  assert.deepEqual(shapeOf('videos.json'), { shape: 'videos', owner: null });
+  assert.deepEqual(shapeOf('training-Ab-_cdEFgh123456.json'), { shape: 'training', owner: 'Ab-_cdEFgh123456' });
+  for (const k of ['db.json', 'state-u1.json', 'photos/u1/index.json', 'coach.json', 'meta:bookings.json']) assert.equal(shapeOf(k), null, k);
+});
+
+test('shapes: a coaching record splits into its five lists and the training row, and joins back in order', () => {
+  const rec = training.normalize(null);
+  training.addNote(rec, 'n1', NOW); training.addMessage(rec, 'trainer', 'm1', NOW); training.addMessage(rec, 'client', 'm2', NOW + 1);
+  training.addAssignment(rec, { bundle }, NOW); training.setGoal(rec, { kind: 'reps', ex: 'pullup', r: 15 }, 'client', NOW);
+  rec.intake = { answers: { a: 1 }, at: NOW }; rec.onboarded = NOW;
+  const { meta, rows } = splitDoc('training', rec, U);
+  same(Object.keys(meta), ['seen', 'intake', 'onboarded']);
+  same(rows.map(r => r.coll), ['training_notes', 'training_assignments', 'training_messages', 'training_messages', 'training_goals']);
+  assert.ok(rows.every(r => r.key.startsWith(U + '/')));
+  const doc = joinDoc('training', meta, rows);
+  same(Object.keys(doc), Object.keys(rec));
+  same(doc, rec);
+});
+
+test('shapes: the instance documents', () => {
+  const formLib = forms.normalizeForms(null); forms.seedBuiltins(formLib, NOW);
+  const lib = { slots: [] }; bookings.addSlots(lib, { start: NOW + 3600000, minutes: 30, repeat: 3 }, NOW);
+  const vids = training.normalizeVideos(null); training.setVideo(vids, 'squat', 'https://youtu.be/a', NOW); training.setHowto(vids, 'squat', ['a', 'b'], NOW);
+  for (const [shape, doc] of [['forms', formLib], ['bookings', lib], ['videos', vids], ['programs', { programs: [] }]]) same(rejoin(shape, doc, null), doc, shape);
+  same(splitDoc('forms', formLib, null).meta, { seeded: true });
+  same(splitDoc('videos', vids, null).rows.map(r => [r.coll, r.key]), [['exercise_videos', 'squat'], ['exercise_howtos', 'squat']]);
+});
+
+test('shapes: odd documents stay lossless', () => {
+  const odd = [
+    ['bookings', {}],                                              // no slots at all
+    ['bookings', { list: [] }],                                    // what old tests wrote
+    ['forms', [{ id: 'f1' }]],                                      // not an object
+    ['programs', { p: 1 }],
+    ['programs', { programs: [{ id: 'a' }, { id: 'a', name: 'dup' }, { name: 'no id' }, { name: 'no id' }] }],
+    ['programs', { programs: [1, 2] }],                             // not objects: left in meta
+    ['videos', { videos: { squat: 'not an object' } }],
+    ['training', { blocks: [{ z: 1, a: 2 }] }],
+    ['training', { notes: null, '~missing': 'mine' }],
+    ['training', null]
+  ];
+  for (const [shape, doc] of odd) same(rejoin(shape, doc, U), doc, shape + ' ' + JSON.stringify(doc));
+  const keys = splitDoc('programs', odd[4][1], null).rows.map(r => r.key);
+  assert.equal(new Set(keys).size, 4);
+  assert.deepEqual(keys.slice(0, 2), ['a', 'a~2']);
+});
+
+// Beyond the plan's cases: what a reserved or hostile key would otherwise break.
+test('shapes: reserved and awkward keys, and through the codec and JSON as storage will do it', () => {
+  const odd = [
+    ['programs', { '~whole': 1 }],                                  // would read as a whole document
+    ['programs', { programs: [{ id: 'a' }, { id: 'a~2' }, { id: 'a' }] }],
+    ['videos', { videos: { '': { url: 'u', at: 1 } } }],           // '' cannot be a row key
+    ['videos', { videos: { ['x'.repeat(4001)]: { url: 'u', at: 1 } } }],
+    ['programs', JSON.parse('{"programs":[{"id":"p","__proto__":{"x":1}}],"__proto__":{"y":2}}')],
+    ['videos', JSON.parse('{"videos":{"__proto__":{"url":"u","at":1}},"howto":{}}')],
+    ['training', null], ['training', { '~whole': 1 }], ['training', { notes: [{ id: 'n', text: 't', at: 5 }], seen: 3 }]
+  ];
+  // A coaching record's meta is its `training` row, so it goes through the codec too.
+  const metaViaPb = (shape, meta) => { if (shape !== 'training') return JSON.parse(JSON.stringify(meta)); const e = encodeItem('training', meta, { ...kctx, key: U }); return decodeItem('training', JSON.parse(JSON.stringify({ ...e.columns, extra: e.extra }))); };
+  for (const [shape, doc] of odd) {
+    same(rejoin(shape, doc, U), doc, shape + ' ' + JSON.stringify(doc));
+    const { meta, rows } = splitDoc(shape, doc, U);
+    assert.equal(new Set(rows.map(r => r.coll + ' ' + r.key)).size, rows.length);
+    assert.ok(rows.every(r => r.key && r.key.length <= 4000));
+    // Each row through encodeItem/decodeItem and JSON, as PocketBase would hand it back.
+    const viaPb = rows.map(r => { const e = encodeItem(r.coll, r.item, { ...kctx, key: r.key }); return { ...r, item: decodeItem(r.coll, JSON.parse(JSON.stringify({ ...e.columns, extra: e.extra }))) }; });
+    same(JSON.stringify(joinDoc(shape, metaViaPb(shape, meta), viaPb)), JSON.stringify(doc), 'json ' + shape);
+  }
+});
