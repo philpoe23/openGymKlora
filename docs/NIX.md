@@ -40,7 +40,7 @@ managed by your NixOS configuration. This document covers both.
 
 The module **does not own a web server by default**: it hands you the `web.root` store path (the
 exercise media are inside it) to wire into your own reverse proxy (Caddy, nginx, Traefik, …).
-openGym needs everything on **one origin** (passkeys require it), and NixOS deployments already run
+openGym needs everything on **one origin** (the session cookie and the API share one address), and NixOS deployments already run
 a proxy — so the module integrates openGym into *yours* instead of re-implementing a web server
 itself. See §4. If you'd rather have openGym's web server managed for you, set
 `services.opengym.nginx.enable = true` and the module configures an nginx virtualHost for openGym
@@ -94,9 +94,9 @@ nix build .#nixosTests.opengym       # run just the VM integration test
 ```
 
 `nix run .#opengym` starts the API and the built frontend (exercise media included) behind a
-throwaway Caddy — open `http://localhost:8080` and use it (passkeys work on `localhost`). Overrides via env
+throwaway Caddy — open `http://localhost:8080` and use it. Overrides via env
 vars: `OPENGYM_DATA_DIR` (default `/tmp/opengym-data`), `OPENGYM_API_PORT` (3000),
-`OPENGYM_WEB_PORT` (8080), `OPENGYM_RP_ID`/`OPENGYM_ORIGIN` (local defaults). Bear in mind the API
+`OPENGYM_WEB_PORT` (8080), `OPENGYM_ORIGIN` (local default), `PASSWORD_LOGIN` (on). Bear in mind the API
 and frontend ports are just defaults — like any local dev server, don't point it at the internet.
 
 For development, `nix develop` drops you into a shell with everything except `node_modules`;
@@ -192,10 +192,12 @@ virtualHosts alongside it.
 Note: on the Caddy-native default the module force-disables `services.nginx`, so the way to turn
 nginx on (and the only supported one, since the force-off is `mkForce`) is `nginx.enable = true`.
 
-### Passkey constraint (read before choosing a hostname)
+### Hostname and origin (read before choosing a hostname)
 
-WebAuthn passkeys are bound to an exact hostname and require HTTPS. Configure the module with the
-name that appears in the browser's address bar, not a container name or internal port:
+Passkeys were removed: sign-in is e-mail and password (`passwordLogin`, on by default) and Google
+when configured, and nothing is bound to the hostname any more. Configure the module with the
+name that appears in the browser's address bar, not a container name or internal port (`rpId` is
+now only the default nginx server name):
 
 ```nix
 services.opengym = {
@@ -204,10 +206,10 @@ services.opengym = {
 };
 ```
 
-Changing `rpId` later invalidates every registered passkey. On a LAN without certificates,
-plain `http://<ip>` can't do passkeys — use guest mode or put a certificate in front of it.
-The full `RP_ID`/`ORIGIN` troubleshooting guide in
-[`docs/SELF_HOSTING.md`](SELF_HOSTING.md#rp_id-and-passkeys) applies
+Changing the hostname later only needs `origin` changed with it. On a LAN without certificates,
+plain `http://<ip>` works, but the password and the session cookie cross the network in the clear.
+The `ORIGIN` troubleshooting guide in
+[`docs/SELF_HOSTING.md`](SELF_HOSTING.md#origin-and-the-passkeys-of-earlier-releases) applies
 word-for-word.
 
 ## 5. Using the NixOS module
@@ -360,9 +362,10 @@ for other modules to consume — setting them yourself is an error.
 | `package` | `attrsOf package` | packages built from source | The package set: `{ opengym-frontend, opengym-api, opengym-mcp }`. Override to serve pre-built binaries (e.g. from a cache). |
 | `dataDir` | `path` | `/var/lib/opengym` | Persistent data directory — `db.json`, per-user `state-<uid>.json`, `secret`, `vapid.json`, `audit.log`. With the default `/var/lib/opengym`, systemd's `StateDirectory` creates (and cleans up) it; a custom path is created by a tmpfiles rule and `ReadWritePaths` points at it instead. |
 | `apiPort` | `port` | `3000` | Port the API listens on (internal — reachable via your reverse proxy, front it yourself if you open the firewall). |
-| `rpId` | `str` | `localhost` | WebAuthn Relying Party ID. Bare hostname, must match the address bar exactly. |
+| `rpId` | `str` | `localhost` | Bare hostname; only the default for `nginx.hostName`. The API no longer reads it (passkeys were removed). |
 | `origin` | `str` | `http://localhost:8080` | Full origin for CSRF validation. Must match the address bar exactly (scheme + host, no trailing slash). |
-| `rpName` | `str` | `openGym` | Display name shown when the browser prompts for a passkey. |
+| `rpName` | `str` | `openGym` | Ignored (passkeys were removed); kept so existing configurations evaluate. |
+| `passwordLogin` | `bool` | `true` | Sign-in by e-mail and password (`PASSWORD_LOGIN`). Off leaves Google sign-in only. |
 | `sessionDays` | `ints.unsigned` | `90` | Session cookie lifetime, in days. |
 | `adminUids` | `str` | `""` | Comma-separated user IDs granted the admin dashboard. Empty = no admin. |
 | `inviteOnly` | `bool` | `false` | Require an invite code to create a new profile. |
@@ -417,9 +420,9 @@ you are cross-referencing the Docker/`.env` contract:
 | --- | --- | --- | --- |
 | `apiPort` | `PORT` | `auditLog` | `AUDIT_LOG` (`1`/`0`) |
 | `dataDir` | `DATA_DIR` | `auditMax` | `AUDIT_MAX` |
-| `rpId` | `RP_ID` | `auditDays` | `AUDIT_DAYS` |
+| `passwordLogin` | `PASSWORD_LOGIN` (`1`/`0`) | `auditDays` | `AUDIT_DAYS` |
 | `origin` | `ORIGIN` | `auditIp` | `AUDIT_IP` |
-| `rpName` | `RP_NAME` | `vapidSubject` | `VAPID_SUBJECT` (set only when non-empty) |
+| — | — | `vapidSubject` | `VAPID_SUBJECT` (set only when non-empty) |
 | `sessionDays` | `SESSION_DAYS` | `adminUids` | `ADMIN_UIDS` (set only when non-empty) |
 | `allowGuest` | `ALLOW_GUEST` (`1`/`0`) | `inviteOnly` | `INVITE_ONLY` (`1`/`0`) |
 
@@ -428,9 +431,9 @@ unit exactly as you write them (see [Extra environment variables](#extra-environ
 
 ## 7. Data, backups and updates
 
-**Everything** lives under `dataDir` (`/var/lib/opengym`): `db.json` (profiles + public passkeys),
+**Everything** lives under `dataDir` (`/var/lib/opengym`): `db.json` (profiles + password hashes),
 `state-<uid>.json` (each user's plan, workouts, body weight, settings), `secret` (session-cookie
-key), `vapid.json` (push keys), and `audit.log`. Passkey private keys never reach the server.
+key), `vapid.json` (push keys), and `audit.log`.
 
 ```bash
 sudo tar czf opengym-backup-$(date +%F).tar.gz /var/lib/opengym
@@ -445,14 +448,14 @@ nix flake update opengym
 sudo nixos-rebuild switch --flake .#myhost
 ```
 
-Your data is untouched; the exercise media come with the new frontend package. Changing `rpId`/`origin` is *not* a
-routine update — see the passkey caveat in §4.
+Your data is untouched; the exercise media come with the new frontend package. Changing `origin` goes with a change
+of hostname — see §4.
 
 ## 8. Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| No passkey prompt / "verification failed" | `rpId`/`origin` don't match the address bar. Ask the server what it loaded: `journalctl -u opengym-api -b \| grep 'gym-api on'`.  See §4 and `docs/SELF_HOSTING.md`. |
+| Sign-in or sync refused ("origin") | `origin` doesn't match the address bar. Ask the server what it loaded: `journalctl -u opengym-api -b \| grep 'gym-api on'`.  See §4 and `docs/SELF_HOSTING.md`. |
 | App loads but exercises show no image/animation | Your web server doesn't serve `web.root` for `/exercise-media/*`, for example because an older config still routes `/img/` and `/gif/` or sends everything unknown to `index.html` without trying the file first. `curl -I https://your-host/exercise-media/NOTICE.md` should answer 200. |
 | `/api` returns 502/404 | Your proxy's `apiPort` (`services.opengym.apiPort`) differs from what `reverse_proxy`/`proxy_pass` targets. |
 | `nginx` is silently gone after enabling the module | Expected on the Caddy-native default (`nginx.enable = false`): the module sets `services.nginx.enable = false`. Set `services.opengym.nginx.enable = true` to have the module configure nginx for openGym (or `lib.mkForce true` to manage it yourself). |
@@ -465,7 +468,7 @@ routine update — see the passkey caveat in §4.
 ## See also
 
 - [`docs/SELF_HOSTING.md`](SELF_HOSTING.md) — the general self-hosting guide (Docker but the domain,
-  passkey and admin/audit details apply unchanged).
+  sign-in and admin/audit details apply unchanged).
 - [`docs/MOBILE.md`](MOBILE.md) — the stand-alone Android app, an alternative to self-hosting.
 - [`docs/DATA_IMPORTS.md`](DATA_IMPORTS.md) — importing from FitNotes/Strong/Hevy/Apple Health.
 - [`NOTICE.md`](../NOTICE.md) — third-party notices, including the exercise-media licence.

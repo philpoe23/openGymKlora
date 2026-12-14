@@ -5,8 +5,8 @@ Service, and optionally an Ingress or a Gateway API HTTPRoute with a cert-manage
 deploys the same thing as the plain manifests in [`kubernetes/`](../kubernetes), but lets you set
 everything from values.
 
-Read [docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md) first. The passkey requirements (HTTPS, and
-`RP_ID`/`ORIGIN` matching the hostname people open) and the settings in
+Read [docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md) first. Its requirements (HTTPS, and
+`ORIGIN` matching the address people open) and the settings in
 [`.env.example`](../.env.example) apply here unchanged. Kubernetes-specific notes are in
 [docs/SELF_HOSTING_KUBERNETES.md](../docs/SELF_HOSTING_KUBERNETES.md).
 
@@ -17,7 +17,6 @@ git clone https://github.com/DuarteSantos8/openGym
 cd openGym
 
 helm install opengym ./helm -n fitness --create-namespace \
-  --set api.env.RP_ID=gym.example.com \
   --set api.env.ORIGIN=https://gym.example.com \
   --set ingress.enabled=true \
   --set ingress.hosts[0].host=gym.example.com \
@@ -90,11 +89,11 @@ certificate:
 ### Neither (local test)
 
 ```bash
-helm install opengym ./helm --set api.env.RP_ID=localhost --set api.env.ORIGIN=http://localhost:8080
+helm install opengym ./helm --set api.env.ORIGIN=http://localhost:8080
 kubectl port-forward svc/opengym 8080:80
 ```
 
-Browsers allow passkeys over plain `http://` only on `localhost`.
+Plain `http://` is for trying it on `localhost` only: elsewhere the password and the session cookie would cross the network in the clear.
 
 ## Configuration
 
@@ -115,7 +114,7 @@ choose the address that gets recorded.
 
 | Key | Default | |
 |---|---|---|
-| `persistence.data.size` | `2Gi` | Accounts, passkeys, workouts, uploads, session secret. **Back this up.** |
+| `persistence.data.size` | `2Gi` | Accounts, workouts, uploads, session secret. **Back this up.** |
 | `persistence.data.storageClass` | `""` | `""` uses the cluster default. |
 | `persistence.data.existingClaim` | `""` | Uses a PVC you already have instead of creating one. |
 

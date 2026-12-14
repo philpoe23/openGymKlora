@@ -1,14 +1,14 @@
 # Self-hosting openGym on Kubernetes
 
 Example manifests for a small cluster, contributed from a K3s setup with the Gateway API and
-cert-manager. Read [SELF_HOSTING.md](SELF_HOSTING.md) first: the passkey requirement (HTTPS,
-`RP_ID`, `ORIGIN`), the settings in `.env.example` and the backup advice apply here unchanged.
+cert-manager. Read [SELF_HOSTING.md](SELF_HOSTING.md) first: its requirements (HTTPS,
+`ORIGIN`), the settings in `.env.example` and the backup advice apply here unchanged.
 
 openGym is pretty simple — a frontend and an API backend. The API keeps everything in plain JSON
 files on a volume. The exercise pictures and animations are part of the web image, so nothing is
 downloaded at start-up. There are only a few resources to create:
 
-- 1 PVC: `opengym-data` (users, passkeys, workouts, uploads, **back this one up**).
+- 1 PVC: `opengym-data` (users, workouts, uploads, **back this one up**).
 - 1 Deployment running the API and the web container in a single pod, for simplicity. It stays at
   one replica with the `Recreate` strategy: the API's data is files on a `ReadWriteOnce` volume,
   and two API processes must never write them at once.
@@ -18,8 +18,8 @@ downloaded at start-up. There are only a few resources to create:
 ```bash
 git clone https://github.com/DuarteSantos8/openGym   # or https://gitlab.com/DuarteSantos8/opengym — same repo
 cd openGym
-# In kubernetes/deployment.yaml, set RP_ID and ORIGIN in spec.template.spec.containers[api].env
-# to your hostname, and the hostname in kubernetes/httproute.yaml.
+# In kubernetes/deployment.yaml, set ORIGIN in spec.template.spec.containers[api].env
+# to your address, and the hostname in kubernetes/httproute.yaml.
 kubectl apply -k kubernetes/
 ```
 

@@ -32,7 +32,7 @@ service:
 # The PVC is kept on `helm uninstall` (helm.sh/resource-policy: keep). Delete it by hand
 # if you really mean to.
 persistence:
-  # Accounts, passkeys, per-user state, session secret, uploads. BACK THIS UP.
+  # Accounts, per-user state, session secret, uploads. BACK THIS UP.
   data:
     existingClaim: ""        # use a PVC you already have instead of creating one
     storageClass: ""         # "" = cluster default
@@ -41,7 +41,7 @@ persistence:
   # There is no media volume any more: the exercise stills and animations ship in the web image
   # since v1.4.0. A `media` block left here from an older values file is ignored.
 
-# Classic Ingress. Passkeys need HTTPS and a host equal to api.env.RP_ID.
+# Classic Ingress. Passwords and the session cookie need HTTPS on the host people open.
 ingress:
   enabled: false
   className: ""
@@ -108,13 +108,11 @@ api:
   # An empty value is left out, so the app default applies. PORT comes from api.service.port.
   env:
     DATA_DIR: /data
-    RP_ID: opengym.example.com
     ORIGIN: https://opengym.example.com
-    RP_NAME: openGym
     INVITE_ONLY: ""          # "1" = signup needs an invite code
     ALLOW_GUEST: ""          # "0" = no "Continue without account"
     DEFAULT_LANG: ""         # en, de, pt-BR, th, ...
-    PASSWORD_LOGIN: ""       # "1" = password sign-in next to passkeys
+    PASSWORD_LOGIN: "1"      # e-mail + password sign-in; "" or "0" = off (then Google only)
     # TRUST_PROXY stays off here on purpose, see kubernetes/deployment.yaml.
     TRUST_PROXY: ""
     SESSION_DAYS: ""         # default 90

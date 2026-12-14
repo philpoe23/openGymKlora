@@ -41,7 +41,7 @@ In the resource's **Environment Variables**, add:
 | Name | Value |
 |---|---|
 | `ORIGIN` | `https://klora.emeraldapps.com.au` |
-| `PASSWORD_LOGIN` | `1` |
+| `PASSWORD_LOGIN` | optional: `1` is already the default in `docker-compose.yml`. `0` turns password sign-in off |
 | `FIRST_USER_ADMIN` | `1` (the first account created becomes the admin: make yours right after the first deploy) |
 | `STAFF_ONLY_WEB` | `1`, already the default in `docker-compose.yml`: the website shows only a staff username and password sign-in, and clients use the phone app. Set `0` to turn it off |
 | `WEB_PORT` | a free port on the server, e.g. `8087` (see below) |
@@ -49,9 +49,9 @@ In the resource's **Environment Variables**, add:
 | `PB_ADMIN_PASSWORD` | a **strong, unique** password, e.g. the output of `openssl rand -base64 32`. Used nowhere else |
 | `STORAGE` | optional: `pocketbase` is already the default in `docker-compose.yml`. `json` keeps the records as files in `data/` instead (see "Going back to files") |
 
-`PASSWORD_LOGIN=1` matters: the phone app signs in with a name and password, and without it the
-server has no password sign-in at all. `RP_ID` and `RP_NAME` from earlier releases are no longer
-used (passkeys were removed); leaving them set does no harm.
+Leave `PASSWORD_LOGIN` on: the phone app signs in with an e-mail (or name) and password, and with
+it off the server has no password sign-in at all. `RP_ID` and `RP_NAME` from earlier releases are
+no longer used (passkeys were removed); leaving them set does no harm.
 
 `WEB_PORT` matters on a server that already runs other apps. The compose file publishes `web` on a
 host port (8080 unless told otherwise), and if anything else holds that port the deploy stops with
@@ -128,7 +128,10 @@ to sign in as anyone: guard `pb_data/` and its backups like a password.
 On its first start the release turns `users` into a PocketBase auth collection, copying every
 account across (checked before the old one is deleted), and deletes the passkey collections
 (`credentials`, `device_links`). The `api` log says `pocketbase: users is now an auth collection
-(N accounts moved)`. Everyone stays signed in: sessions, user IDs and the session secret are
+(N accounts moved)`. If PocketBase refuses an account's row, the start stops with
+`pocketbase: user <id> could not be copied into the auth users collection (…)`: nothing is deleted
+(`users_pre_auth` keeps every account), so fix that row in the dashboard and restart, rather than
+going back to the previous release. Everyone stays signed in: sessions, user IDs and the session secret are
 unchanged. **Going back to the previous release is not supported**: passkeys and the old `users`
 collection are gone, and the previous release cannot read the new one. To undo, restore the backup
 you took.
@@ -254,6 +257,15 @@ stop `api`, move the old snapshot files aside and the exported ones up into `dat
 still starts `pocketbase`), and keep `pb_data/` until you are sure. Run the export last thing
 before the switch: anything saved after it stays only in PocketBase.
 
+**Passwords do not come back with it.** An account whose password already moved into PocketBase
+(it signed in, or set a password, since sign-in moved there) is exported with `pw: { pb: true }`
+and no hash: the files have nothing to check its password against, so it cannot sign in with it.
+It has to use **Forgot your password?**, which needs the `SMTP_*` settings, or (a client or other
+non-admin) a reset code from an admin who can still sign in. An admin cannot be reset from the
+dashboard by another admin, so admins need the e-mail: set up SMTP before you switch, or sign in
+with Google where an account has it. Accounts that never signed in since keep
+their scrypt hash and work as before.
+
 ## 8. Backups (summary)
 
 Back up `pb_data/` (its `backups/` folder is enough): see "Backups" above. It has everything,
@@ -302,6 +314,6 @@ flutter build apk --release --dart-define=KLORA_SERVER=https://your.domain
 - `https://<domain>/api/health` should answer JSON. An HTML page or a Coolify error means the
   domain is not pointed at the `web` service.
 - `curl -X POST https://<domain>/api/login/password -H 'Content-Type: application/json' -d '{"name":"x","password":"y","token":true}'`
-  should answer `wrong name or password`. `not found` means `PASSWORD_LOGIN=1` is missing.
+  should answer `wrong name or password`. `not found` means password sign-in is off (`PASSWORD_LOGIN=0`).
 - Don't put a CORS or auth middleware in front of `/api/` (see `docs/SELF_HOSTING.md`, "Phone app
   and CORS").

@@ -5,7 +5,7 @@
 **A self-hosted gym and body-weight tracker you actually own.**
 
 Plan your week, run guided workouts, log every set and your body weight,<br>
-on your phone, synced across your devices, behind your own passkey login.
+on your phone, synced across your devices, behind your own sign-in (e-mail + password, or Google).
 
 [![Discord](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Finvites%2Fe62jY6fwVb%3Fwith_counts%3Dtrue&query=%24.approximate_member_count&suffix=%20members&label=Discord&logo=discord&logoColor=white&color=5865F2&style=for-the-badge)](https://discord.gg/e62jY6fwVb)
 [![Online](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Finvites%2Fe62jY6fwVb%3Fwith_counts%3Dtrue&query=%24.approximate_presence_count&suffix=%20online&label=&logo=discord&logoColor=white&color=3BA55C&style=for-the-badge)](https://discord.gg/e62jY6fwVb)
@@ -45,8 +45,8 @@ on your phone, synced across your devices, behind your own passkey login.
 
 Most workout apps keep your data on their servers, push you towards a subscription, or vanish
 when the company does. openGym runs on your own box, keeps your data in a folder you control, and
-is yours to fork. It still behaves like a modern app: installable on the home screen, passkey
-sign-in, works offline, syncs between your phone and your laptop.
+is yours to fork. It still behaves like a modern app: installable on the home screen, e-mail +
+password or Google sign-in, works offline, syncs between your phone and your laptop.
 
 No account on someone else's server, no subscription, no ads, no telemetry. One
 `docker compose up` and it's running.
@@ -102,8 +102,8 @@ if you want to try it before installing anything.
 
 **Accounts and data**
 
-- Passkeys (Face ID, Touch ID, fingerprint) with per-profile data synced across devices. Password
-  sign-in can be switched on per instance; new devices pair with a one-time code or QR.
+- Sign-in by e-mail and password (forgotten ones reset by e-mail or an admin's one-time code), or
+  with Google, with per-profile data synced across devices.
 - Two devices editing at once merge field by field instead of overwriting each other (see
   [sync](#how-sync-works)).
 - Import from FitNotes, Strong, Hevy (CSV or API key) and Apple Health weight exports. Export
@@ -138,7 +138,7 @@ docker compose up -d
 Open <http://localhost:8080>, tap **Create profile**, and you're in. The exercise animations are
 part of the image, so there's nothing else to download.
 
-To reach it from your phone with passkeys you need HTTPS on a domain; that's a two-line change in
+To reach it from your phone you want HTTPS on a domain (a password must not cross the network in the clear); that's a two-line change in
 `.env`. The [self-hosting guide](docs/SELF_HOSTING.md) walks through Cloudflare Tunnel, Caddy,
 Traefik and nginx, and there are separate guides for
 [HTTPS on a LAN](docs/SELF_HOSTING_HTTPS.md) and [Kubernetes](docs/SELF_HOSTING_KUBERNETES.md).
@@ -154,19 +154,17 @@ Traefik and nginx, and there are separate guides for
 
 | Variable | What it does | Default |
 |---|---|---|
-| `RP_ID` | Hostname passkeys are bound to | `localhost` |
 | `ORIGIN` | Full URL the app is served from | `http://localhost:8080` |
 | `WEB_PORT` | Host port for the web UI | `8080` |
 | `NGINX_PORT` | Port the web container listens on inside the container | `80` |
 | `BACKEND` | Name of the API service that `/api` is proxied to | `api` |
 | `PORT` | Port the API listens on; the web container proxies to the same value | `3000` |
-| `RP_NAME` | Name shown in the passkey prompt | `openGym` |
 | `SESSION_DAYS` | How long a sign-in lasts, in days | `90` |
 | `ADMIN_UIDS` | User ids that get the admin dashboard, comma-separated | *(none)* |
 | `FIRST_USER_ADMIN` | `1`: the first profile created on an empty instance becomes its admin | *(off)* |
 | `INVITE_ONLY` | Require an invite code to create a profile | *(off)* |
 | `ALLOW_GUEST` | Offer "Continue without account"; `0` requires a profile | *(on)* |
-| `PASSWORD_LOGIN` | Offer name-and-password sign-in next to passkeys | *(off)* |
+| `PASSWORD_LOGIN` | Sign-in by e-mail (or profile name) and password; `0` leaves Google only | `1` in `docker-compose.yml` |
 | `TRUST_PROXY` | Let the sign-in throttle read the client address from proxy headers | `1` in `docker-compose.yml` |
 | `AUDIT_LOG` | Record sign-ins and admin actions; `0` records nothing | *(on)* |
 | `AUDIT_MAX` | Events kept in the activity log; `0` for no limit | `5000` |
@@ -206,10 +204,10 @@ Details and build instructions: [docs/MOBILE.md](docs/MOBILE.md).
 </p>
 
 - **`frontend/`** is React 19 and Vite (React Router, Zustand), built to static files inside Docker.
-- **`api/`** is plain `node:http` with two dependencies: `@simplewebauthn/server` for passkeys and
-  `web-push` for notifications. Everything is stored as JSON under `./data`.
+- **`api/`** is plain `node:http` with two dependencies: `web-push` for notifications and `undici`
+  for outgoing requests. Everything is stored as JSON under `./data` (or in PocketBase).
 - **`web/`** builds the frontend and serves it with nginx, proxying `/api` so the whole app sits on
-  one origin, which passkeys require.
+  one origin, so the session cookie and the API share one address.
 
 The training logic (progression rules, 1RM, how a logged session is read back) lives in pure
 functions under `frontend/src/lib/` with tests beside them. The HTTP API is documented as an
@@ -240,14 +238,14 @@ Everything lives in `./data` on your host:
 
 | File | Contents |
 |---|---|
-| `db.json` | Profiles and public passkey data |
+| `db.json` | Profiles, password hashes, push subscriptions and invites |
 | `db.json.bak` | A copy of the last good `db.json`, used if the main file can't be read |
 | `state-<user>.json` | Each user's plan, workouts, body weight and settings |
 | `audit.log` | Admin activity log (no IP addresses unless you turn that on) |
 | `secret` | Session-cookie signing key |
 
-Back up `./data` and you've backed up everything. Passkey private keys never reach the server; they
-stay in your phone's secure hardware or your password manager.
+Back up `./data` and you've backed up everything. Passwords are stored only as scrypt hashes (or held
+by PocketBase, which hashes them too).
 
 ## Documentation
 
@@ -288,7 +286,7 @@ two weeks after it.
 - **[Discussions](https://github.com/DuarteSantos8/openGym/discussions)** for questions and ideas
   you want the next person to find by searching.
 - **[Issues](https://github.com/DuarteSantos8/openGym/issues)** for reproducible bugs and agreed-on
-  work. Login trouble is almost always an `RP_ID`/`ORIGIN` mismatch; the
+  work. Login trouble is almost always an `ORIGIN` mismatch; the
   [self-hosting guide](docs/SELF_HOSTING.md) covers it.
 - **[Pull requests](https://github.com/DuarteSantos8/openGym/pulls)** are welcome; start with
   [CONTRIBUTING.md](CONTRIBUTING.md).

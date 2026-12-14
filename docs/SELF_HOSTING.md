@@ -13,7 +13,7 @@ This guide takes you from "just cloned it" to "using it from my phone over the i
 6. [Backups](#6-backups)
 7. [Notifications](#7-notifications)
 8. [Updating](#8-updating)
-- [`RP_ID` and passkeys](#rp_id-and-passkeys)
+- [`ORIGIN`, and the passkeys of earlier releases](#origin-and-the-passkeys-of-earlier-releases)
 - [Troubleshooting](#troubleshooting)
 
 HTTPS on a LAN without a public domain has [its own guide](SELF_HOSTING_HTTPS.md), and so does
@@ -32,7 +32,7 @@ docker compose up -d
 ```
 
 - The exercise stills and animations (180 px, ~80 MB) ship inside the web image; nothing is downloaded on first start. An old `media/` folder and its two volume lines from before v1.4.0 are no longer used: harmless if you keep them, safe to delete.
-- Set `PASSWORD_LOGIN=1` in `.env`, then open **http://localhost:8080** and create a profile with an e-mail and a password.
+- Open **http://localhost:8080** and create a profile with an e-mail and a password (password sign-in is on in `docker-compose.yml`; `PASSWORD_LOGIN=0` in `.env` turns it off).
 - Rather build from source than pull prebuilt images? Skip `docker compose pull` and run
   `docker compose up -d --build` instead — no Node needed locally either way.
 
@@ -50,7 +50,7 @@ Logs: `docker compose logs -f`. Stop: `docker compose down`.
 Sign-in is **e-mail and password** (and **Google**, when `GOOGLE_CLIENT_IDS` is set: see
 [GOOGLE_SIGN_IN.md](GOOGLE_SIGN_IN.md)). Passkeys were removed, so `RP_ID` and `RP_NAME` are
 ignored: nothing is bound to a hostname any more, and changing the domain later does not lock
-anybody out. Password sign-in needs `PASSWORD_LOGIN=1` (see [§4](#password-sign-in-optional)).
+anybody out. Password sign-in is on in the bundled `docker-compose.yml` (see [§4](#password-sign-in)).
 
 HTTPS is still what you want for anything beyond `localhost`: over plain `http://` the password
 and the session cookie cross your network in the clear, and the cookie cannot be marked `Secure`
@@ -112,7 +112,6 @@ Then set your domain in `.env` and restart:
 # .env
 ORIGIN=https://gym.example.com
 WEB_PORT=8080
-PASSWORD_LOGIN=1
 ```
 
 ```bash
@@ -165,8 +164,8 @@ The same thing breaks in other shapes:
   openGym's answer refuses the app just the same. Pass them through untouched.
 - **SSO or forward-auth in front of `/api/`.** Authelia, Authentik, oauth2-proxy, Cloudflare
   Access or basic auth answer the app with a redirect to a login page or a `401`, and the
-  preflight never carries cookies, so it can't log in. openGym has its own sign-in (passkeys,
-  passwords and the app's bearer token), so exclude `/api/` from proxy auth. Keep the auth on the
+  preflight never carries cookies, so it can't log in. openGym has its own sign-in (passwords,
+  Google and the app's bearer token), so exclude `/api/` from proxy auth. Keep the auth on the
   rest of the site if you like; the phone app only talks to `/api/`.
 
 Check it yourself from any machine; this is the preflight the phone sends:
@@ -185,8 +184,8 @@ https://localhost` line. A `200` with no CORS headers, a `30x` or `401`, an HTML
 The app tells these cases apart since v1.3.10: when the server is reachable but the request is
 refused, pairing says so instead of "Failed to fetch", and when a login page or proxy rule
 answered in openGym's place, it says that too. Since v1.3.11 the Android app also pairs with a
-plain `http://` address on your LAN (type the `http://`; #428). Sign in on the web with a password
-to make the code, since passkeys need https. Over http the code and the app's token cross your
+plain `http://` address on your LAN (type the `http://`; #428). Sign in on the web with your password
+to make the code. Over http the code and the app's token cross your
 network unencrypted, so keep it to a network you trust.
 
 ## 4. Multiple users
@@ -222,7 +221,7 @@ which account is theirs when they need help. Admins get an **Admin dashboard** l
 right now, each user's workout history and body weight, the ability to disable an account (signed
 out and locked out everywhere until you re-enable it), and — with `INVITE_ONLY=1` — generating and
 revoking invite codes. Existing accounts keep working when you switch invite-only on. Admin access
-is gated by your passkey and enforced server-side, so it needs no separate login.
+is gated by your own sign-in and enforced server-side, so it needs no separate login.
 
 ### Default language
 
@@ -255,9 +254,8 @@ work on it directly, and the dashboard reads the same file.
 It is on by default and keeps the last 5,000 events or 90 days, whichever comes first
 (`AUDIT_LOG=0` turns it off entirely; `AUDIT_MAX` and `AUDIT_DAYS` change the caps). **IP
 addresses are not recorded** unless you set `AUDIT_IP=net` (network only, e.g. `203.0.113.0/24`)
-or `AUDIT_IP=full`. Neither the browser's user-agent nor the passkey id of a failed sign-in is
-ever stored: the first is a fingerprint, and the second would let you follow an unknown device
-from one attempt to the next.
+or `AUDIT_IP=full`. The browser's user-agent is never stored: it is a fingerprint that would let you follow an
+unknown device from one attempt to the next.
 
 Two things worth expecting. **Guests never appear** — guest mode never talks to the server, so
 there is nothing to log, exactly as there is nothing for the rest of the dashboard to show. And
@@ -290,60 +288,38 @@ oauth2-proxy: `skip_auth_routes`. A proxy that cannot exempt a path (Teleport) h
 icons inline as `data:` URLs instead — Safari 26 accepts those, older iOS does not, which is why
 that is not the default here.
 
-### Password sign-in (optional)
+### Password sign-in
 
-> **Passkeys were removed.** Password sign-in (with an e-mail, which sign-up now requires) is the
-> way in, together with Google when configured, so set `PASSWORD_LOGIN=1`. Where the paragraphs
-> below compare passwords with passkeys or ask for a passkey as proof, they describe earlier
-> releases: today the proof is the current password, and a forgotten one is reset by e-mail
-> ("Forgot your password?", with the `SMTP_*` settings) or with the admin's reset code.
+Sign-in is by **e-mail and password**, together with Google when it is configured
+([GOOGLE_SIGN_IN.md](GOOGLE_SIGN_IN.md)). The bundled `docker-compose.yml` turns it on
+(`PASSWORD_LOGIN=${PASSWORD_LOGIN:-1}`); `PASSWORD_LOGIN=0` turns it off and leaves Google only.
+The API on its own, outside that compose file, has it off unless `PASSWORD_LOGIN=1` is set.
 
-Passkeys were the default and the recommended way in. Some people cannot use them: a browser
-on a plain `http://` LAN address (passkeys need HTTPS or `localhost`), a Firefox setup that only
-offers a hardware key, a passkey on a phone that will not move to the desktop. For them there is
-an optional name-and-password sign-in, off unless you ask for it:
+What it covers:
 
-```bash
-PASSWORD_LOGIN=1
-```
+- The sign-in screen offers **Sign in with password**, and **Create new profile** asks for a
+  name, an e-mail address (required: with `STORAGE=pocketbase` the password is checked by it) and
+  a password. With `INVITE_ONLY=1` it asks for the invite code as well.
+- People sign in with their **e-mail address** or their **profile name** — case and surrounding
+  spaces do not matter — and the password. Two profiles with a password cannot share a name;
+  Settings says so when a name is already taken that way.
+- Settings → Account has a **Password** row. Changing it asks for the current password (a
+  forgotten one is replaced through a reset, below), and signs the profile out everywhere else;
+  paired phones have to be paired again. A password can be removed only from a profile that also
+  signs in with Google: it is never the last way in.
+- An account made before e-mail was required is asked for its address right after it signs in,
+  before Home, and can sign out from there instead.
+- The password also confirms the changes that need proof, such as a new sign-in e-mail or a code
+  for another device.
 
-What changes when it is on:
+**The sign-in e-mail.** Settings → Account has a **Sign-in e-mail** row, right under the
+password. The address can be changed but not removed. Changing it asks for the same proof as
+changing the password (the current password) — a session on its own may be a copied cookie. The
+one exception is a profile with neither an address nor a password, which has nothing to prove with:
+its first address is taken on the session alone. openGym sends mail to it only when the `SMTP_*`
+settings are set, and then only the "Forgot your password?" link; there is no verification mail,
+so the address is not proven to belong to anyone.
 
-- The sign-in screen offers **Sign in with password**, and **Create new profile** can use a
-  password instead of a passkey — in browsers without passkey support too. With `INVITE_ONLY=1`
-  it asks for the invite code exactly like passkey signup does.
-- Settings → Account gets a **Password** row. Nobody has a password until they set one there.
-  Setting a first password asks for the profile's passkey; changing it asks for the current
-  password (or the passkey, if it was forgotten). Either signs the profile out everywhere else,
-  and paired phones have to be paired again. Removing it asks for the password or the passkey
-  too — a session on its own may be a copied cookie.
-- People sign in with their **profile name** — case and surrounding spaces do not matter — and the
-  password. Two profiles with a password cannot share a name; Settings says so when a name is
-  already taken that way.
-- Optionally with an **e-mail address** instead of the name: see *Signing in with an e-mail*
-  below.
-- A password cannot be removed while it is the profile's only way in (a profile made with a
-  password has no passkey).
-- The password also confirms the changes that need proof — adding or removing a passkey, making
-  a code for another device — but only while `PASSWORD_LOGIN=1`.
-
-**Switching it off again** turns every password route off, and a password kept from before no
-longer confirms anything either: an old or reused one must not be enough to add a passkey. A
-profile that only has a password can then neither sign in nor add a passkey, even from a
-browser that is still signed in. Before you switch it off, have those profiles add a passkey
-(**Settings → Account → Passkeys → Add a passkey**, confirmed with their password); the admin
-dashboard marks every profile that has a password.
-
-**Signing in with an e-mail.** Settings → Account also gets a **Sign-in e-mail** row, right under
-the password, and **Create new profile** with a password has an optional e-mail field. Whoever
-adds an address can type it at **Sign in with password** instead of their profile name (case and
-spaces do not matter). openGym has no mail server and **never sends anything** to it: there is no
-verification mail and no reset mail — a forgotten password is still reset with the admin's code
-below, which can be redeemed with the name or the e-mail. So the address is not proven to belong
-to anyone; it is only a second name that points at the account, and the password still opens it.
-
-- Adding, changing and removing it asks for the same proof as setting a password (the current
-  password or a passkey of the profile) — a session on its own may be a copied cookie.
 - An address belongs to one profile only, and can never be another password profile's name.
   Taking one that is in use is refused ("Another profile already uses this e-mail address") — see
   *What an e-mail gives away* below for what that says and how it is limited.
@@ -352,33 +328,32 @@ to anyone; it is only a second name that points at the account, and the password
 - Only the owner (in Settings) and admins (the user list and the user's page in the admin
   dashboard) ever see the address. It is not written to the activity log (entries show it masked,
   `a…@e…`) or the container log, is not part of what the Coach, the MCP server or plan sharing
-  see, and is not in `/api/me`. It is stored in `db.json` as `email` on the user, lower-cased.
-- With `PASSWORD_LOGIN` off, the row and the field are hidden and the address is not used; it
-  stays in `db.json` for when the flag comes back.
+  see, and is not in `/api/me`. It is stored on the user, lower-cased.
 
 **What an e-mail gives away.** A profile trying to take an address already in use is told so,
 which says "some profile on this instance uses this address" — never which one. The alternative,
 accepting it silently, would leave someone who typed their address on a second profile believing
 it worked. So the answer is made expensive instead: in Settings it comes only after the proof (a
-passkey prompt or a password check per try). Signing up with a password needs no proof, so there
-the answer costs less: it comes after the new password is hashed and, with `INVITE_ONLY=1`, only
-to someone with a valid invite code (a refusal leaves the code unused); on an open instance
-anyone can ask. Every such refusal — in Settings or on signup — counts against the visitor's
-address (and in Settings the account): 20 are free, then a pause of 30 seconds doubling to 15
-minutes. That leaves a few tries an hour, comparable to what the
-name-taken answer already says about names. The other thing to know: once someone has paused an
-account by wrong passwords under its name, trying a guessed address shows the same pause, which
-ties that address to that name — the price of not letting a switch to the e-mail skip the pause.
+password check per try). Signing up needs no proof, so there the answer costs less: it comes after
+the new password is hashed and, with `INVITE_ONLY=1`, only to someone with a valid invite code (a
+refusal leaves the code unused); on an open instance anyone can ask. Every such refusal — in
+Settings or on signup — counts against the visitor's address (and in Settings the account): 20 are
+free, then a pause of 30 seconds doubling to 15 minutes. That leaves a few tries an hour,
+comparable to what the name-taken answer already says about names. The other thing to know: once
+someone has paused an account by wrong passwords under its name, trying a guessed address shows
+the same pause, which ties that address to that name — the price of not letting a switch to the
+e-mail skip the pause.
 
-**Resetting a password.** There is no e-mail. In the admin dashboard open the user and choose
-**Reset password**. You get a one-time code such as `K7WQ-2MZP-4HXA` to hand over in person or
-by message: it is shown once, works once, is valid for 24 hours and is stored only as a hash.
-Issuing it removes their current password and signs them out everywhere at once — their passkeys
-keep working. They enter their name (or their sign-in e-mail), the code and a new password under **Sign in with password →
-Have a reset code?**. The same code gets someone back in who lost their only passkey (#219).
-Admin accounts cannot be reset from the dashboard, so one admin cannot take over another's login;
-an admin sets their own password in Settings. Every step is in the activity log
-(`admin.password.reset`, `auth.password.reset`, `auth.password.ok` / `fail` / `locked`, and
+**Resetting a password.** With the `SMTP_*` settings, **Sign in with password → Forgot your
+password?** mails a reset link to the sign-in e-mail. Without them, or for someone who cannot reach
+that mailbox, open the user in the admin dashboard and choose **Reset password**. You get a
+one-time code such as `K7WQ-2MZP-4HXA` to hand over in person or by message: it is shown once,
+works once, is valid for 24 hours and is stored only as a hash. Issuing it removes their current
+password and signs them out everywhere at once. They enter their name (or their sign-in e-mail),
+the code and a new password under **Sign in with password → Have a reset code?**. Admin accounts
+cannot be reset from the dashboard, so one admin cannot take over another's login; an admin sets
+their own password in Settings (or uses "Forgot your password?"). Every step is in the activity
+log (`admin.password.reset`, `auth.password.reset`, `auth.password.ok` / `fail` / `locked`, and
 `auth.email.set` / `change` / `remove` / `fail` for the sign-in e-mail).
 
 **On a plain-HTTP LAN**, set `ORIGIN` to exactly the address people type, for example
@@ -388,30 +363,29 @@ that come from anywhere else. Know what you are trading: without TLS the passwor
 cookie (which cannot be `Secure` over http) cross your network in the clear. For a certificate on
 a LAN-only address, see [SELF_HOSTING_HTTPS.md](./SELF_HOSTING_HTTPS.md).
 
-**What a password gives up compared with a passkey:**
+**How passwords are kept and guessed:**
 
-- A passkey cannot be phished, reused or guessed — it is bound to your hostname and never leaves
-  the device. A password can be all three, which is why passkeys stay the default everywhere.
-- `db.json` holds a scrypt hash of each password (N=2^15, r=8, p=1, 16-byte random salt). Someone
-  with a copy of `./data` can try guesses offline, slowly; a passkey's public key gives them
-  nothing to try.
+- With `STORAGE=json`, `db.json` holds a scrypt hash of each password (N=2^15, r=8, p=1, 16-byte
+  random salt). With `STORAGE=pocketbase` a password moves into PocketBase's own users collection
+  (hashed there) the first time it is used; until then its scrypt hash waits in a hidden field.
+  Someone with a copy of the data can try guesses offline, slowly. A long passphrase is the point.
 - Guessing online is throttled. Five wrong passwords for an account — named by its name or its
-  e-mail — are free; the sixth pauses password sign-in for that account for a minute, doubling up to an hour, whoever
-  sends them — names and addresses that do not exist pause the same way, so a pause reveals
-  nothing about whether they exist. Twenty wrong answers from one address are free; the 21st pauses that
-  address for 30 seconds, doubling up to 15 minutes, and every address gets 60 requests a minute
-  to the password routes. Guesses sent all at once count the same as guesses sent one by one.
-  Passkey sign-in, passkey signup and phone pairing are not throttled at all, so they are never
-  paused. The counters live in memory, so a restart clears them.
+  e-mail — are free; the sixth pauses password sign-in for that account for a minute, doubling up
+  to an hour, whoever sends them — names and addresses that do not exist pause the same way, so a
+  pause reveals nothing about whether they exist. Twenty wrong answers from one address are free;
+  the 21st pauses that address for 30 seconds, doubling up to 15 minutes, and every address gets
+  60 requests a minute to the password routes. Guesses sent all at once count the same as guesses
+  sent one by one. Google sign-in counts only towards those 60 a minute, and phone pairing not at
+  all, so wrong passwords never pause either. The counters live in memory, so a restart clears them.
 - The flip side: anyone who knows a name can keep that name's *password* sign-in paused. The
-  activity log shows it (`auth.password.locked`), and passkeys still work. A reset code is not
-  paused per name — it is 60 random bits and lives a day — so nobody can keep a real code from
-  working by sending wrong ones.
+  activity log shows it (`auth.password.locked`), and Google sign-in still works for a profile
+  that has it. A reset code is not paused per name — it is 60 random bits and lives a day — so
+  nobody can keep a real code from working by sending wrong ones.
 - A pending reset code keeps its profile's name: until it is used or expires, nobody else can
   register that name with a password or set a first password on another profile of that name.
 - Passwords need 10 to 256 characters and may not be one of a short built-in list of the
   passwords guessing scripts try first (`Password123!`, `qwerty…`, the profile's own name with
-  digits). A long passphrase is the point.
+  digits).
 
 **Which address counts as one visitor.** The throttle needs the visitor's address. With the
 bundled `docker-compose.yml` it reads the one the web container passes on: the compose file sets
@@ -419,17 +393,17 @@ bundled `docker-compose.yml` it reads the one the web container passes on: the c
 overwrites `X-Forwarded-For`. If you put another reverse proxy in front of the web container, every
 visitor may arrive as that proxy — then the per-address limits apply to everyone together: one
 client sending wrong passwords can pause password sign-in for everybody for up to 15 minutes at a
-time (passkeys keep working), and the per-name pause is what protects the passwords. Behind
-Cloudflare, `CF_CONNECTING_IP` (see the activity log above) passes the real visitor on. Running
-the API without the web container, leave `TRUST_PROXY` off unless whatever is in front overwrites
-(not appends to) `X-Forwarded-For`.
+time, and the per-name pause is what protects the passwords. Behind Cloudflare,
+`CF_CONNECTING_IP` (see the activity log above) passes the real visitor on. Running the API without
+the web container, leave `TRUST_PROXY` off unless whatever is in front overwrites (not appends to)
+`X-Forwarded-For`.
 
-**Switching it off again** hides all of it and makes every password route answer 404. The stored
-hashes stay in `db.json` and work again if you switch it back on — but while it is off, a profile
-that only has a password cannot sign in.
+**Switching it off** (`PASSWORD_LOGIN=0`) hides all of it and makes every password route answer
+404, and a password kept from before no longer confirms anything. The stored passwords stay and
+work again if you switch it back on — but while it is off, a profile without Google cannot sign in.
 
-The mobile app keeps pairing: someone with a password signs in to the website with it and pairs
-from Settings → Account → "Pair the mobile app", as with a passkey.
+The mobile app keeps pairing: someone signs in to the website and pairs from Settings → Account →
+"Pair the mobile app".
 
 ## 5. Fitting it into an existing stack
 
@@ -506,9 +480,8 @@ the prefix to the container — openGym does not serve itself at the site root a
 reached there would look for an API that is not on that path.
 
 Either way, keep `ORIGIN` pointing at the address in the browser's bar
-(`ORIGIN=https://example.com`). Passkeys key on the host, not the path, so a
-subpath changes nothing about section 2 — but it does mean two instances under one hostname share
-a passkey scope and can see each other's credentials. Give each its own hostname if that matters.
+(`ORIGIN=https://example.com`). Two instances under one hostname share its
+cookies: give each its own hostname if that matters.
 
 ### Photos and videos of custom exercises
 
@@ -580,7 +553,7 @@ Everything is in `./data`:
 tar czf opengym-backup-$(date +%F).tar.gz data/
 ```
 
-That archive contains all profiles, passkeys and workout history — and, if the activity log is
+That archive contains all profiles, password hashes and workout history — and, if the activity log is
 on, `audit.log` with everyone's sign-in times. Worth knowing before you ship the archive to a
 backup service you don't run. Restore by unpacking it back into the project folder. (Individual
 users can also export their own data as JSON from Settings → Data & backup.)
@@ -612,7 +585,7 @@ in this archive — and unreadable without the secret next to them, like everyth
 
 openGym can push two kinds of alert to your phone/desktop, even when the app isn't open:
 rest-timer-over, and a reminder on days you have a workout planned but haven't logged one yet.
-Turn it on per-profile in **Settings → Reminders** (requires a signed-in passkey profile and
+Turn it on per-profile in **Settings → Reminders** (requires a signed-in profile and
 HTTPS — see section 3).
 
 No setup needed server-side, and nothing to configure per timezone: VAPID keys are generated on
@@ -686,7 +659,7 @@ docker compose up -d --build
 The app shell is versioned (`?v=N`) so clients pick up changes on next load. Your `./data` is
 untouched; the exercise media come with the new image.
 
-## `RP_ID` and passkeys
+## `ORIGIN`, and the passkeys of earlier releases
 
 Passkeys were removed: sign-in is e-mail and password, and Google when configured. `RP_ID` and
 `RP_NAME` are ignored, and the startup line no longer prints an `rpID`
@@ -703,8 +676,8 @@ tunnel or reverse proxy it is the public, browser-facing name. `docker compose r
 
 | Symptom | Fix |
 |---|---|
-| No passkey prompt on my phone | You're on `http://` or an IP, not HTTPS. Set up a domain (section 3). |
-| "verification failed" on login | `RP_ID`/`ORIGIN` don't match the URL in the address bar. See the section above — start with what the server logged on startup. |
+| Sign-in or sync refused ("origin") | `ORIGIN` doesn't match the URL in the address bar. See the section above — start with what the server logged on startup. |
+| No "Sign in with password" | `PASSWORD_LOGIN` is off: the bundled `docker-compose.yml` turns it on unless `.env` sets `PASSWORD_LOGIN=0`. |
 | Exercise pictures missing | You are on an image older than v1.4.0 or a custom build: `docker compose pull && docker compose up -d`. A source build needs `catalogue/media/` checked out. |
 | Port 8080 already used | Set `WEB_PORT=9090` in `.env` (and update `ORIGIN` for local testing). |
 | A photo or video will not upload ("refused as too large", or it stops partway) | A proxy in front caps the body or cuts the request off: see [Photos and videos](#photos-and-videos-of-custom-exercises) for the body size and timeouts it needs. |

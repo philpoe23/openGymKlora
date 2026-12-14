@@ -59,21 +59,21 @@ Only if you turn it on. The default install calls no AI service. Two optional pi
 change needs your approval) and the [MCP server](../mcp/README.md), which lets an AI client on your
 computer read your history. Neither is needed for anything else in the app.
 
-### My passkey sign-in doesn't work.
+### My sign-in doesn't work.
 
 Almost always one of two things:
 
-1. You're opening it over plain `http://` on a LAN address. Passkeys only work over HTTPS (or on
-   `localhost`). Use guest mode, turn on password sign-in, or put it behind HTTPS.
-2. `RP_ID` and `ORIGIN` in `.env` don't match the address in your browser exactly.
+1. `ORIGIN` in `.env` doesn't match the address in your browser exactly.
+2. There is no **Sign in with password** because `.env` sets `PASSWORD_LOGIN=0` (the bundled
+   `docker-compose.yml` turns it on otherwise).
 
 [SELF_HOSTING.md](SELF_HOSTING.md#2-sign-in-and-https) explains both, and
 its troubleshooting section covers the rarer cases.
 
-### Can I use a password instead of a passkey?
+### How do people sign in?
 
-Yes, if the instance allows it: set `PASSWORD_LOGIN=1`. It's off by default. See
-[password sign-in](SELF_HOSTING.md#password-sign-in-optional).
+With their e-mail address (or profile name) and a password, and with Google when it is set up.
+Passkeys were removed. See [password sign-in](SELF_HOSTING.md#password-sign-in).
 
 ### Can several people use one instance?
 

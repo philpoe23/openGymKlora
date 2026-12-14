@@ -29,12 +29,13 @@ spec:
               value: "3000"
             - name: DATA_DIR
               value: /data
-            - name: RP_ID
-              value: opengym.example.com
             - name: ORIGIN
               value: https://opengym.example.com
+            # Sign-in by e-mail and password (off in the API unless set).
+            - name: PASSWORD_LOGIN
+              value: "1"
             # Everything else in .env.example (INVITE_ONLY, ADMIN_UIDS, FIRST_USER_ADMIN,
-            # ALLOW_GUEST, DEFAULT_LANG, PASSWORD_LOGIN, the push keys, ...) goes here the
+            # ALLOW_GUEST, DEFAULT_LANG, SMTP_*, the push keys, ...) goes here the
             # same way. FIRST_USER_ADMIN="1" makes the first profile created on an empty
             # instance its admin (off by default).
             # TRUST_PROXY is left off on purpose: the web container overwrites X-Forwarded-For

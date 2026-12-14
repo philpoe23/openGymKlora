@@ -21,9 +21,8 @@ let
   apiEnv = lib.filterAttrs (_: v: v != null) {
     PORT = toString cfg.apiPort;
     DATA_DIR = cfg.dataDir;
-    RP_ID = cfg.rpId;
     ORIGIN = cfg.origin;
-    RP_NAME = cfg.rpName;
+    PASSWORD_LOGIN = if cfg.passwordLogin then "1" else "0";
     SESSION_DAYS = toString cfg.sessionDays;
     ALLOW_GUEST = if cfg.allowGuest then "1" else "0";
     INVITE_ONLY = if cfg.inviteOnly then "1" else "0";
@@ -104,7 +103,7 @@ in
     rpId = lib.mkOption {
       type = lib.types.str;
       default = "localhost";
-      description = "WebAuthn Relying Party ID (bare hostname, must match address bar).";
+      description = "Bare hostname, used only as the default nginx server name. The API no longer reads it (passkeys were removed).";
     };
 
     origin = lib.mkOption {
@@ -116,7 +115,13 @@ in
     rpName = lib.mkOption {
       type = lib.types.str;
       default = "openGym";
-      description = "Display name for passkey registration prompts.";
+      description = "Ignored: the API no longer reads it (passkeys were removed). Kept so existing configurations still evaluate.";
+    };
+
+    passwordLogin = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Sign-in by e-mail and password (PASSWORD_LOGIN). Off leaves Google sign-in only.";
     };
 
     sessionDays = lib.mkOption {
