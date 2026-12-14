@@ -318,6 +318,8 @@ export const metaCollOf = shape => (shape === 'training' ? 'training' : 'documen
 // `:` cannot appear in an API key (server.js KEY_RE), so `meta:` never clashes with a document.
 export const metaKeyOf = (shape, docKey, owner) => (shape === 'training' ? owner : 'meta:' + docKey);
 
+/** The first `n` code points of `s`: never a lone UTF-16 surrogate at the cut (PocketBase refuses a row that has one). */
+export const cut = (s, n) => (s.length <= n ? s : Array.from(s).slice(0, n).join(''));
 const hashKey = item => 'h-' + crypto.createHash('sha256').update(JSON.stringify(item) ?? '').digest('hex').slice(0, 32);
 /** The row keys of a list's items, in order: the item's id (else a hash of it), `prefix` first;
  *  a key already used earlier in the list gets `~2`, `~3`, …. */
@@ -364,7 +366,7 @@ export function splitDoc(shape, doc, owner) {
 
 /** meta and rows (sorted by pos within each collection) -> the document. `owner` is not needed:
  *  the rows carry their items. Lists first, in shape order, then the rest of meta in its order. */
-export function joinDoc(shape, meta, rows, owner) { // eslint-disable-line no-unused-vars
+export function joinDoc(shape, meta, rows, owner) {
   const lists = SHAPES[shape];
   if (!lists) throw new Error('records: no shape ' + shape);
   if (isPlain(meta) && has(meta, '~whole')) return meta['~whole'];

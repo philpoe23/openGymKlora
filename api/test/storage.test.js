@@ -270,7 +270,7 @@ test('pocketbase: rows of a split document without their meta row (a crash betwe
   assert.deepEqual(JSON.parse(back.read('bookings.json')).slots.map(x => x.id), ['b_1']);
 });
 
-test('pocketbase: a split document still in its old blob row reads back, and its next write replaces that row', async t => {
+test('pocketbase: the load fallback: a split document still in a blob row (no longer made by the first open) reads back, and its next write replaces that row', async t => {
   const pb = await fake(t);
   await open(pb);
   const tok = (await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json()).token;
@@ -1425,4 +1425,43 @@ test('pocketbase: a failed backup is a warning, the conversion goes on', async t
   const s = await open(pb, { log: { ...silent, warn: m => warns.push(m) } });
   assert.deepEqual(JSON.parse(s.read('bookings.json')), OLD_BOOKINGS);
   assert.ok(warns.some(w => /^pocketbase: could not make a backup before converting the records \(.*\); going on: nothing is deleted before it is checked$/.test(w)), warns.join('\n'));
+});
+
+test('pocketbase: a coaching-record copy that does not read back the same leaves the source', async t => {
+  const pb = await fake(t, { withStockUsers: false });
+  await seedOldColls(pb, ['training']);
+  pb.tamper('training_notes', r => { r.text = 'changed'; });
+  await assert.rejects(open(pb), /^Error: pocketbase: training did not copy over \(training_notes\/[^)]*\); nothing deleted, restart to try again$/);
+  assert.equal(pb.rows('training_pre_records').length, 2);
+  pb.tamper('training_notes', null);
+  assert.deepEqual(JSON.parse((await open(pb)).read('training-' + U1 + '.json')), OLD_REC);
+  assert.equal(pb.collection('training_pre_records'), null);
+});
+
+test('pocketbase: a meta row that does not read back the same is deleted and the source kept', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  pb.tamper('documents', r => { if (r.key === 'meta:bookings.json') { r.raw = '{"changed":1}'; r.data = { changed: 1 }; } });
+  await assert.rejects(open(pb), /pocketbase: bookings\.json did not copy over \(documents\/meta:bookings\.json\); nothing deleted, restart to try again/);
+  assert.ok(row(pb, 'documents', 'bookings.json'));
+  assert.equal(row(pb, 'documents', 'meta:bookings.json'), undefined);
+  pb.tamper('documents', null);
+  assert.deepEqual(JSON.parse((await open(pb)).read('bookings.json')), OLD_BOOKINGS);
+});
+
+test('pocketbase: an unreadable meta row stops the start, naming it, nothing deleted', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  await seedOldDoc(pb, 'meta:bookings.json', null, { raw: '{"slots":' });
+  await assert.rejects(open(pb), /pocketbase: documents\/meta:bookings\.json is not valid JSON .*nothing was deleted/);
+  assert.ok(row(pb, 'documents', 'bookings.json'));
+});
+
+test('pocketbase: a failure while converting says so and that a restart resumes', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  pb.fault({ count: 1, status: 500, when: r => r.method === 'POST' && r.path === '/api/collections/bookings/records' });
+  await assert.rejects(open(pb), /^Error: pocketbase: converting the records to typed tables stopped \(.*\); nothing that was not copied and checked has been deleted, and a restart resumes the conversion$/);
+  assert.ok(row(pb, 'documents', 'bookings.json'));
+  assert.deepEqual(JSON.parse((await open(pb)).read('bookings.json')), OLD_BOOKINGS);
 });

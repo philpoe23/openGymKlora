@@ -547,7 +547,10 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     try { doc = JSON.parse(rawOf(src)); } catch { doc = undefined; }
     const metaRow = await rowByKey('documents', metaKey);
     if (metaRow) {
-      const done = doc !== undefined && same((await joinTyped(JSON.parse(rawOf(metaRow)))).doc, doc);
+      let metaIn;
+      try { metaIn = JSON.parse(rawOf(metaRow)); }
+      catch (e) { throw new Error(`pocketbase: documents/${metaKey} is not valid JSON (${e.message}); nothing was deleted. Fix or delete that row in the dashboard, then restart`); }
+      const done = doc !== undefined && same((await joinTyped(metaIn)).doc, doc);
       await delRow('documents', src.id);
       log.log?.(done
         ? `pocketbase: ${key} moved into ${colls.join(', ')} (finished; the old row is deleted)`
@@ -620,7 +623,11 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     }
     if (name === 'users') {
       schemaOpts.usersId = (await call('GET', '/api/collections/users')).id;
-      await convertRecords();
+      try { await convertRecords(); }
+      catch (e) {
+        if (String(e.message).startsWith('pocketbase:')) throw e;
+        throw new Error(`pocketbase: converting the records to typed tables stopped (${e.message}); nothing that was not copied and checked has been deleted, and a restart resumes the conversion`);
+      }
     }
   }
   // Passkey public keys and device-link hashes: nothing reads them any more.
