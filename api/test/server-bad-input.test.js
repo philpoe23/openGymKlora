@@ -32,7 +32,7 @@ async function startServer(t) {
   }));
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080' }
+    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', PASSWORD_LOGIN: '1' }
   });
   const h = { api: '', log: '', dataDir };
   child.stdout.on('data', d => h.log += d);
@@ -57,6 +57,7 @@ test('malformed and non-object JSON bodies are a 400 with no stack trace, on eve
   const h = await startServer(t);
   const bad = ['not json', '{bad', 'null', '"str"', '42', '[]'];
   const routes = [
+    ['POST', '/api/register/password', anon],
     ['POST', '/api/pair/redeem', anon],
     ['PUT', '/api/data', authed],
     ['POST', '/api/push/rest-timer', authed]
@@ -69,12 +70,19 @@ test('malformed and non-object JSON bodies are a 400 with no stack trace, on eve
     }
   }
   // A field whose toString is not callable is valid JSON; String() on it used to throw.
-  let r = await status(h, 'POST', '/api/pair/redeem', anon, JSON.stringify({ code: { toString: 1 } }));
+  let r = await status(h, 'POST', '/api/register/password', anon, JSON.stringify({ name: 'x', password: 'long enough pw 1', email: 'x@x.test', code: { toString: 1 } }));
+  assert.notEqual(r.status, 500);
+  r = await status(h, 'POST', '/api/pair/redeem', anon, JSON.stringify({ code: { toString: 1 } }));
   assert.equal(r.status, 400);
+  r = await status(h, 'POST', '/api/register/password', anon, JSON.stringify({ name: { toString: 1 } }));
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error, 'name required');
   // An empty body is still "no fields", as the routes that send none rely on.
   r = await status(h, 'POST', '/api/logout', { Cookie: authed.Cookie });
   assert.equal(r.status, 200);
   // Well-formed controls keep their own answers.
+  r = await status(h, 'POST', '/api/register/password', anon, '{}');
+  assert.deepEqual(r, { status: 400, body: { error: 'name required', code: 'missing' } });
   r = await status(h, 'PUT', '/api/data', authed, JSON.stringify({ state: { workouts: [], routines: [] }, baseRev: 0 }));
   assert.equal(r.status, 200);
   assert.equal(h.stackFrames(), 0, `stack traces in the log:\n${h.log}`);

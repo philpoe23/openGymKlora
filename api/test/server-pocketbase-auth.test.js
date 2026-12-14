@@ -17,17 +17,17 @@ const ORIGIN = 'http://localhost:8080';
 const UID = 'Ab-_cdEFgh123456', NOMAIL = 'Zz9_yx8-WV7utS6r';
 
 // The previous release's data: db.json with two scrypt-password accounts, one without an e-mail.
-async function seed(dir) {
+async function seed(dir, bobEmail) {
   const created = new Date().toISOString();
   fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users: [
     { id: UID, name: 'Ann', email: 'ann@x.test', created, pw: { h: await hashPassword('old password 1'), set: created } },
-    { id: NOMAIL, name: 'Bob', created, pw: { h: await hashPassword('bob password 1'), set: created } }
+    { id: NOMAIL, name: 'Bob', ...(bobEmail ? { email: bobEmail } : {}), created, pw: { h: await hashPassword('bob password 1'), set: created } }
   ], subs: [], invites: [] }));
 }
 
-async function start(t, pb) {
+async function start(t, pb, { bobEmail } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-pbauth-'));
-  await seed(dataDir);
+  await seed(dataDir, bobEmail);
   const child = spawn(process.execPath, ['server.js'], { cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, STORAGE: 'pocketbase', POCKETBASE_URL: pb.url,
       PB_ADMIN_EMAIL: pb.email, PB_ADMIN_PASSWORD: pb.password, PB_BACKUP_CRON: '', STAFF_ONLY_WEB: '0', PASSWORD_LOGIN: '1',
@@ -111,4 +111,24 @@ test('passkey and device-link routes are gone', async t => {
   }
   assert.equal((await h.call('GET', '/api/account/passkeys')).status, 404);
   assert.equal((await h.call('DELETE', '/api/account/passkeys', {})).status, 404);
+});
+
+test('an account whose e-mail PocketBase refused keeps signing in with its old password (no lockout)', async t => {
+  const pb = await startFakePocketBase(); t.after(() => pb.close());
+  // Bob's address is Ann's too (an old db.json allowed that): PocketBase leaves his column empty.
+  const h = await start(t, pb, { bobEmail: 'ann@x.test' });
+  await until(() => pb.rows('users').length === 2);
+  assert.equal(pb.rows('users').find(r => r.id === NOMAIL).email, '');
+  const first = await h.call('POST', '/api/login/password', { identifier: 'Bob', password: 'bob password 1', token: true });
+  assert.equal(first.status, 200, h.log);
+  await until(() => /e-mail column of user Zz9_yx8-WV7utS6r does not hold/.test(h.log));
+  assert.match(h.log, /e-mail column of user Zz9_yx8-WV7utS6r does not hold/);
+  assert.match(pb.rows('users').find(r => r.id === NOMAIL).legacyPw, /^\$scrypt\$/);   // the hash stayed
+  assert.notEqual(pb.passwordOf('users', NOMAIL), 'bob password 1');
+  for (let i = 0; i < 2; i++) {
+    const again = await h.call('POST', '/api/login/password', { identifier: 'Bob', password: 'bob password 1', token: true });
+    assert.equal(again.status, 200, h.log);
+  }
+  assert.equal((await h.call('POST', '/api/login/password', { identifier: 'Bob', password: 'wrong password', token: true })).status, 401);
+  assert.equal(h.log.match(/e-mail column of user Zz9_yx8-WV7utS6r does not hold/g).length, 1, 'logged once');
 });
