@@ -105,3 +105,20 @@ test('workouts: ids holding quotes, backslashes, newlines, slashes and emoji are
   for (const id of ids) assert.equal(pb.rows('workouts').filter(r => r.key === U1 + '/' + id).length, 1, id);
   assert.equal((await open(pb)).read(KEY), text.replace('"kg"', '"lb"'));
 });
+
+test('workouts: lone surrogates (a name cut mid-emoji) are stored, read back as the same string, nothing refused', async t => {
+  const pb = await fake(t);
+  const s = await withUser(pb);
+  const doc = storedState(2);
+  doc.routines[0].name = 'Push \ud83d';
+  doc.workouts.push({ id: 'w\udc00', d: '2026-01-01', start: T, entries: [{ id: '0001', note: 'x\ud800' }] });
+  doc['odd\ud83d'] = { 'k\udfff': 1 };
+  const text = JSON.stringify(doc);
+  s.write(KEY, text);
+  await s.idle();
+  assert.equal(s.health().rejected, 0);
+  assert.equal((await open(pb)).read(KEY), text);
+  // The fake refuses a lone surrogate, as the binary does: the rows were stored with blank columns.
+  assert.equal(row(pb, 'routines', U1 + '/r1').name, '');
+  assert.deepEqual(row(pb, 'routines', U1 + '/r1').extra, { '~raw': true });
+});

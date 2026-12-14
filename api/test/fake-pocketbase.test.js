@@ -148,3 +148,17 @@ test('fake: non-unique index names are taken too; backups', async t => {
   assert.deepEqual(pb.backups(), ['pre_records_20261214_101010.zip']);
   assert.equal((await fetch(pb.url + '/api/backups')).status, 401);
 });
+
+test('fake pocketbase: a lone UTF-16 surrogate anywhere in a record is refused with 400, as on v0.40.6', async t => {
+  const pb = await startFakePocketBase();
+  t.after(() => pb.close());
+  const tok = await su(pb);
+  assert.equal((await call(pb, tok, 'POST', '/api/collections', { name: 'notes', type: 'base', fields: [{ name: 'key', type: 'text' }, { name: 'raw', type: 'text' }, { name: 'extra', type: 'json' }] })).status, 200);
+  assert.equal((await call(pb, tok, 'POST', '/api/collections/notes/records', { key: 'a\ud83d' })).status, 400);
+  assert.equal((await call(pb, tok, 'POST', '/api/collections/notes/records', { key: 'a', extra: { x: ['\udc00'] } })).status, 400);
+  assert.equal((await call(pb, tok, 'POST', '/api/collections/notes/records', { key: 'a', extra: { ['\udc00']: 1 } })).status, 400);
+  const ok = await call(pb, tok, 'POST', '/api/collections/notes/records', { key: 'a 💪', raw: JSON.stringify('\ud83d') });
+  assert.equal(ok.status, 200);
+  assert.equal((await call(pb, tok, 'PATCH', '/api/collections/notes/records/' + ok.body.id, { key: '\ud83d' })).status, 400);
+  assert.equal(pb.rows('notes').length, 1);
+});

@@ -31,6 +31,9 @@
  *   date      `YYYY-MM-DD[ T]HH:MM:SS(.fff)Z` is stored as `YYYY-MM-DD HH:MM:SS.fffZ`; anything else,
  *             'yesterday' included, is stored as '' without an error
  *   select    '' or one of `values`, else 400 validation_invalid_value
+ *   any       a lone UTF-16 surrogate in any string of a record body (a value or an object key, at
+ *             any depth) is 400 "Something went wrong while processing your request." for the
+ *             whole request (pocketbase-records final review, M-1)
  *   relation  (maxSelect 1) a plain id string; a non-empty id the target collection lacks is 400
  *             validation_missing_rel_records. Deleting a record deletes rows pointing at it through a
  *             `cascadeDelete` relation, empties optional non-cascading ones, and is refused (400) when a
@@ -77,6 +80,10 @@ function uniqueIndex(sql) {
 }
 const indexName = sql => (/INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)`?/i.exec(sql) || [])[1] || null;
 
+// No lone UTF-16 surrogate in any string, object keys included, at any depth.
+const wellFormed = v => (typeof v === 'string' ? v.isWellFormed()
+  : Array.isArray(v) ? v.every(wellFormed)
+  : v && typeof v === 'object' && !Buffer.isBuffer(v.buf) ? Object.entries(v).every(([k, x]) => k.isWellFormed() && wellFormed(x)) : true);
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 
 export async function startFakePocketBase({ email = 'admin@example.com', password = 'pw-123456', withStockUsers = true, emailOptional = true, authAsGuest = false } = {}) {
@@ -308,6 +315,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         const skip = url.searchParams.get('skipTotal');
         return send(res, 200, { items, page, perPage, totalItems: skip ? -1 : total, totalPages: skip ? -1 : Math.ceil(total / perPage) });
       }
+      if ((method === 'POST' || method === 'PATCH') && !wellFormed(body)) return err(res, 400, 'Something went wrong while processing your request.');
       if (method === 'POST' && !id) {
         const rec = { collectionId: 'pbc_' + c.schema.name, collectionName: c.schema.name, id: body.id !== undefined ? body.id : rid(), created: now(), updated: now() };
         if (body.id !== undefined && !idOk(c, body.id)) return err(res, 400, 'Failed to create record.', { id: { code: 'validation_invalid_format', message: 'Invalid value format.' } });

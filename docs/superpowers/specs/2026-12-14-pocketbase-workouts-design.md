@@ -235,8 +235,13 @@ only `photo_albums`) and becomes one of `RECORD_COLLECTIONS`; `COLLECTIONS` list
   "saved" and pushes again over the same `baseRev`, which the meta row still holds. The rows that
   did land are part of the document the server reads at restart; `stampPut` merges the client's
   copy over it, and the write converges. The same as #2's documents.
-- **A refused row** (400) is dropped and counted as in #2; the codec makes that unreachable for
-  data the API writes. A relation to a user PocketBase lacks is retried without it (#2).
+- **A refused row** (400) is dropped and counted as in #2. The codec makes that unreachable for
+  data the API writes, with one case handled on purpose: a lone UTF-16 surrogate (a name cut
+  mid-emoji by `.slice` or Dart's `substring`), which PocketBase refuses anywhere in a request.
+  An id or setting name holding one is hashed for the row key; a row whose item holds one keeps its
+  columns blank, `extra` is `{ "~raw": true }`, and `decodeExact` reads the item from `raw`
+  (`JSON.stringify` writes the surrogate as `\udXXX`, which PocketBase accepts). Such a row is not
+  browsable by column; it reads back exact. (Review A, I-1.) A relation to a user PocketBase lacks is retried without it (#2).
 - **PocketBase down:** writes queue in order, as today.
 - **A hand edit** in the dashboard with the API stopped: the columns win (section 2). A hand-made
   row with a key the API would not make (no `<uid>/` prefix) is logged and left out, as in #2.

@@ -32,7 +32,12 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // An own property, also for a key like `__proto__` (JSON.parse makes those own data properties).
 const put = (o, k, v) => { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); return o; };
 const RESERVED = ['~absent', '~whole'];
-const MAX_DATE = 253402300800000;   // 10000-01-01: past it toISOString() stops being YYYY-MM-DD…
+const MAX_DATE = 253402300800000;
+// No lone UTF-16 surrogate in any string, object keys included: PocketBase (v0.40.6) refuses a
+// whole request that holds one. A name cut mid-emoji by .slice or Dart's substring has one.
+const wellFormed = v => (typeof v === 'string' ? v.isWellFormed()
+  : Array.isArray(v) ? v.every(wellFormed)
+  : v !== null && typeof v === 'object' ? Object.keys(v).every(k => k.isWellFormed() && wellFormed(v[k])) : true);   // 10000-01-01: past it toISOString() stops being YYYY-MM-DD…
 
 /** What PocketBase stores for an empty column of each kind. */
 const BLANK = { text: '', select: '', relation: '', ms: '', iso: '', number: 0, bool: false, json: null };
@@ -266,8 +271,19 @@ const colsOf = coll => {
   if (!def) throw new Error('records: no collection ' + coll);
   return def.cols;
 };
-/** One record of `coll` -> { columns, extra }. ctx: { userKnown(id), owner, key }. */
-export const encodeItem = (coll, item, ctx) => encodeColumns(colsOf(coll), item, ctx);
+/** One record of `coll` -> { columns, extra }. ctx: { userKnown(id), owner, key }.
+ *  A row of a `raw` collection whose item holds a lone surrogate anywhere keeps its columns blank
+ *  (its `from` columns aside) and `extra` is `{ "~raw": true }`: PocketBase would refuse the row,
+ *  and `raw` (JSON.stringify writes a lone surrogate as `\udXXX`) holds the item. decodeExact reads it. */
+export const encodeItem = (coll, item, ctx) => {
+  const cols = colsOf(coll);
+  if (hasRaw(coll) && !wellFormed(item)) return { columns: encodeColumns(cols, null, ctx).columns, extra: { [RAW_ONLY]: true } };
+  return encodeColumns(cols, item, ctx);
+};
+const RAW_ONLY = '~raw';
+// A row written with blank columns because of a lone surrogate, and not changed since.
+const rawOnly = (coll, row) => isPlain(row.extra) && row.extra[RAW_ONLY] === true && Object.keys(row.extra).length === 1
+  && colsOf(coll).every(c => c.from || isBlank(c, row[c.col]));
 /** A row of `coll` (as PocketBase returns it) -> the record. */
 export const decodeItem = (coll, row) => decodeColumns(colsOf(coll), row);
 
@@ -280,6 +296,8 @@ export function decodeExact(coll, row) {
     let parsed;
     try { parsed = JSON.parse(row.raw); } catch { return { item, outside: true }; }
     if (same(parsed, item)) return { item: parsed, outside: false };
+    // Columns left blank on purpose (encodeItem): `raw` is the item, if it really holds a lone surrogate.
+    if (rawOnly(coll, row) && !wellFormed(parsed)) return { item: parsed, outside: false };
   }
   return { item, outside: true };
 }
@@ -376,7 +394,8 @@ export function rowKeys(items, prefix = '', { idProp = 'id', numeric = false } =
   return items.map(item => {
     let v = isPlain(item) ? item[idProp] : undefined;
     if (numeric && typeof v === 'number' && Number.isFinite(v)) v = String(v);
-    const id = typeof v === 'string' && v !== '' && (prefix + v).length <= ID_KEY_MAX ? v : hashKey(item);
+    // An id holding a lone surrogate is hashed: PocketBase would refuse it in the key column.
+    const id = typeof v === 'string' && v !== '' && (prefix + v).length <= ID_KEY_MAX && v.isWellFormed() ? v : hashKey(item);
     const base = prefix + id;
     let key = base;
     for (let n = 2; used.has(key); n++) key = base + '~' + n;
@@ -392,7 +411,7 @@ const splittable = (kind, v) => (kind === 'list'
  * stringifies to the same text, top-level key order included. Its meta holds the four bookkeeping
  * fields, `~keys` (every top-level key, in order) and `~lists` (the lists split into rows); every
  * other property is a `workout_settings` row { name, value }. */
-const settingKey = (owner, name) => owner + '/' + ((owner + '/' + name).length <= ID_KEY_MAX ? name : hashKey(name));
+const settingKey = (owner, name) => owner + '/' + ((owner + '/' + name).length <= ID_KEY_MAX && name.isWellFormed() ? name : hashKey(name));
 function splitState(doc, owner) {
   if (!isPlain(doc)) return { meta: { '~whole': doc }, rows: [] };
   const meta = {}, split = [], rows = [];

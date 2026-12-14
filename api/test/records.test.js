@@ -454,3 +454,54 @@ test('rowKeys: the coaching record keeps its keys (numbers are hashed unless ask
   assert.deepEqual(rowKeys([{ id: 'a' }, { id: 5 }], 'u/', { numeric: true }), ['u/a', 'u/5']);
   assert.deepEqual(rowKeys([{ d: '2026-01-01' }, { d: '2026-01-01' }], 'u/', { idProp: 'd' }), ['u/2026-01-01', 'u/2026-01-01~2']);
 });
+
+/* A lone UTF-16 surrogate (a name cut mid-emoji by .slice or Dart's substring) makes PocketBase
+   refuse the whole row (checked on v0.40.6). A state row must still land: review A, I-1. */
+const LONE = 'Push \ud83d';
+const wellFormedDeep = v => (typeof v === 'string' ? v.isWellFormed()
+  : Array.isArray(v) ? v.every(wellFormedDeep)
+  : v && typeof v === 'object' ? Object.entries(v).every(([k, x]) => k.isWellFormed() && wellFormedDeep(x)) : true);
+
+test('lone surrogates: an id or a setting name that is not well formed is hashed for the row key', async () => {
+  const { rowKeys, splitDoc } = await import('../records.js');
+  const keys = rowKeys([{ id: 'x\ud83d' }, { id: 'ok' }], 'u/');
+  assert.match(keys[0], /^u\/h-[0-9a-f]{32}$/);
+  assert.equal(keys[1], 'u/ok');
+  const { rows } = splitDoc('state', { ['n\udc00']: 1, unit: 'kg' }, 'u');
+  assert.match(rows[0].key, /^u\/h-[0-9a-f]{32}$/);
+  assert.equal(rows[1].key, 'u/unit');
+  for (const r of rows) assert.ok(r.key.isWellFormed());
+});
+
+test('lone surrogates: a state row holding one keeps its columns blank and reads back exact from raw', async () => {
+  const { encodeItem, decodeExact, splitDoc, joinDoc } = await import('../records.js');
+  const doc = { ['k\ud800']: 1, unit: 'kg', routines: [{ id: 'r1', name: LONE, ex: [] }], workouts: [{ id: 'w1', d: '2026-01-01', start: 1765706400000, entries: [{ note: { ['a\udfff']: 'b' } }] }], _rev: 3 };
+  const text = JSON.stringify(doc);
+  const { meta, rows } = splitDoc('state', JSON.parse(text), 'user-one-0000001');
+  const back = [];
+  for (const r of [...rows, { coll: 'workout_state', key: 'user-one-0000001', item: meta }]) {
+    const e = encodeItem(r.coll, r.item, { ...ctx, key: r.key });
+    const row = { key: r.key, ...e.columns, extra: e.extra, raw: JSON.stringify(r.item) };
+    assert.ok(wellFormedDeep(row), `${r.coll}/${r.key}: nothing PocketBase would refuse`);
+    const sent = JSON.parse(JSON.stringify(sortKeysDeep(row)));
+    const d = decodeExact(r.coll, sent);
+    assert.equal(d.outside, false, r.coll);
+    assert.equal(JSON.stringify(d.item), JSON.stringify(r.item));
+    if (r.coll === 'workout_state') back.meta = d.item; else back.push({ coll: r.coll, key: r.key, item: d.item });
+  }
+  assert.equal(JSON.stringify(joinDoc('state', back.meta, back)), text);
+  // The marked row's user relation is still filled; its other columns are blank.
+  const e = encodeItem('routines', doc.routines[0], { ...ctx, key: 'user-one-0000001/r1' });
+  assert.equal(e.columns.user, 'user-one-0000001');
+  assert.equal(e.columns.name, '');
+  assert.deepEqual(e.extra, { '~raw': true });
+  // A column changed outside the API on such a row: the columns win, as for any row.
+  const changed = decodeExact('routines', { key: 'k', ...e.columns, name: 'Pull', extra: e.extra, raw: JSON.stringify(doc.routines[0]) });
+  assert.equal(changed.outside, true);
+  assert.equal(changed.item.name, 'Pull');
+});
+function sortKeysDeep(v) {
+  if (Array.isArray(v)) return v.map(sortKeysDeep);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeysDeep(v[k])]));
+  return v;
+}
