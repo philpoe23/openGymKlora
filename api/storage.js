@@ -24,6 +24,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { atomicWrite } from './durable.js';
+import { RECORD_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, schemaOf } from './records.js';
 
 const KEY_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 function checkKey(key) {
@@ -103,18 +104,16 @@ const RETIRED = ['credentials', 'device_links'];
 const str = (v, n = 200) => (typeof v === 'string' ? v.slice(0, n) : '');
 // The readable copies of a row's record, per collection. `data` stays the record itself.
 // A user's e-mail, `legacyPw` and `secrets` are filled in by payloadOf; their fields come from usersSchema.
+// The typed record collections (records.js) have real columns instead, and no `raw`/`data`.
 const COLUMNS = {
   users: d => ({ name: str(d.name, 40), admin: d.admin === true, disabled: d.disabled === true, googleId: str(d.google) }),
-  push_subscriptions: d => ({ user: str(d.userId) }),
-  invites: d => ({ note: str(d.note) }),
   audit_log: d => ({ ts: +d.ts || 0, event: str(d.ev), user: str(d.uid), ok: d.ok !== false })
 };
 const COLUMN_TYPES = {
   users: { name: 'text', admin: 'bool', disabled: 'bool', googleId: 'text' },
-  push_subscriptions: { user: 'text' },
-  invites: { note: 'text' },
   audit_log: { ts: 'number', event: 'text', user: 'text', ok: 'bool' }
 };
+const typed = name => Object.prototype.hasOwnProperty.call(RECORD_COLLECTIONS, name);
 // A user row: the secrets go to hidden fields, never to `raw`/`data` (spec section 1).
 function splitUser(d) {
   const { pw, pwReset, pwMail, ...rest } = d || {};
@@ -140,7 +139,8 @@ const DOCS = [
   ['training', /^training-([A-Za-z0-9_-]+)\.json$/, k => `training-${k}.json`],
   ['photo_albums', /^photos\/([A-Za-z0-9_-]+)\/index\.json$/, k => `photos/${k}/index.json`]
 ];
-export const COLLECTIONS = [...DB_PARTS.map(p => p[1]), ...DOCS.map(d => d[0]), 'documents', 'audit_log', 'files'];
+// `users` first: the typed collections' relations need its id.
+export const COLLECTIONS = ['users', ...Object.keys(RECORD_COLLECTIONS), 'workout_state', 'photo_albums', 'documents', 'audit_log', 'files'];
 const JSON_MAX = 16 * 1024 * 1024;   // a workout document is capped at 5 MB on the way in
 // Room for any custom exercise video MEDIA_VIDEO_MAX_MB is likely to allow (40 MB by default).
 const FILE_MAX = 256 * 1024 * 1024;
@@ -160,6 +160,8 @@ const USERS_INDEXES = [
 ];
 // The column a single-column unique index is on, whatever it is named: what the start-up check compares.
 const uniqueOn = sql => (/^\s*CREATE\s+UNIQUE\s+INDEX\b[^(]*\(\s*`?(\w+)`?\s*\)/i.exec(sql) || [])[1] || null;
+// A plain (non-unique) index's name: those are compared by name.
+const plainIndexName = sql => (/^\s*CREATE\s+INDEX\s+`?(\w+)`?/i.exec(sql) || [])[1] || null;
 function usersSchema({ emailOptional = true } = {}) {
   const fields = [
     { name: 'id', type: 'text', primaryKey: true, system: true, required: true, pattern: '^[A-Za-z0-9_-]+$', min: 15, max: 32, autogeneratePattern: '[a-z0-9]{15}' },
@@ -183,6 +185,7 @@ function usersSchema({ emailOptional = true } = {}) {
 }
 function schemaFor(name, opts) {
   if (name === 'users') return usersSchema(opts);
+  if (typed(name)) return schemaOf(name, { usersId: opts.usersId });
   const fields = [{ name: 'key', type: 'text', required: true, max: 4000 }];
   if (name === 'files') {
     fields.push({ name: 'mime', type: 'text', max: 100 }, { name: 'size', type: 'number' },
@@ -267,7 +270,15 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const sigOf = payload => JSON.stringify(sortKeys(payload));
   // A user's payload carries the split (secrets to hidden fields), and an e-mail: a placeholder
   // when PocketBase insists on one and the account has none.
-  const payloadOf = (coll, rowKey, data, pos, raw = JSON.stringify(data)) => {
+  // A typed record's payload is its columns plus `extra` (records.js); a relation is filled only for
+  // an account db.json holds (`unknown`: ids PocketBase refused as missing, see apply).
+  const payloadOf = (coll, rowKey, data, pos, raw = JSON.stringify(data), ctx = {}) => {
+    if (typed(coll)) {
+      const { unknown, ...rest } = ctx;
+      const userKnown = id => dbRows.users.has(id) && !(unknown && unknown.has(id));
+      const e = encodeItem(coll, data, { userKnown, key: rowKey, ...rest });
+      return { key: rowKey, pos, ...e.columns, extra: e.extra };
+    }
     if (coll !== 'users') return { key: rowKey, pos, raw, data, ...(COLUMNS[coll] ? COLUMNS[coll](data || {}) : {}) };
     const { pub, legacyPw, secrets } = splitUser(data);
     const email = str(data?.email, 300) || (emailOptional ? '' : rowKey + NO_EMAIL);
@@ -291,8 +302,15 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   }
 
   const shaped = (c, name) => c.fields?.some(f => f.name === 'key') && c.fields.some(f => f.name === (name === 'files' ? 'file' : 'data'));
-  const ours = (c, name) => (name === 'users' ? c.type === 'auth' : c.type === 'base') && shaped(c, name);
-  const schemaOpts = { emailOptional };
+  const hasField = (c, name) => !!c?.fields?.some(f => f.name === name);
+  const ours = (c, name) => (typed(name)
+    ? c.type === 'base' && hasField(c, 'key') && hasField(c, 'extra')
+    : (name === 'users' ? c.type === 'auth' : c.type === 'base') && shaped(c, name));
+  // The shape the previous release kept these records in: the whole record in `raw`/`data`.
+  // eslint-disable-next-line no-unused-vars
+  const blobShaped = c => c?.type === 'base' && hasField(c, 'key') && hasField(c, 'data') && !hasField(c, 'extra');
+  // usersId: set once `users` is in place (the typed collections' relations point at it).
+  const schemaOpts = { emailOptional, usersId: null };
   const PRE_AUTH = 'users_pre_auth';
 
   // Spec section 1: PocketBase cannot change a collection's type, so a base `users` (the previous
@@ -377,18 +395,22 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       // And the file size cap, raised when exercise videos moved in.
       const fileField = have.fields.find(f => f.name === 'file' && f.type === 'file');
       const grow = fileField && (fileField.maxSize || 0) < FILE_MAX;
-      // And a unique index added since (users: googleId), matched by its column, not its name.
+      // And a unique index added since (users: googleId), matched by its column, not its name;
+      // a plain index (bookings: start, client) by its name.
       const haveIdx = have.indexes || [];
-      const wantIdx = (schemaFor(name, schemaOpts).indexes || []).filter(sql => !haveIdx.some(h => uniqueOn(h) && uniqueOn(h) === uniqueOn(sql)));
+      const wantIdx = (schemaFor(name, schemaOpts).indexes || []).filter(sql => (uniqueOn(sql)
+        ? !haveIdx.some(h => uniqueOn(h) === uniqueOn(sql))
+        : !haveIdx.some(h => plainIndexName(h) && plainIndexName(h) === plainIndexName(sql))));
       // And the sign-in alert e-mail, off (an auth users collection made before it was turned off).
       const alertOn = name === 'users' && have.authAlert?.enabled !== false;
       if (want.length || grow || wantIdx.length || alertOn) {
         const fields = have.fields.map(f => (f === fileField && grow ? { ...f, maxSize: FILE_MAX } : f));
         await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want], ...(wantIdx.length ? { indexes: [...haveIdx, ...wantIdx] } : {}),
           ...(alertOn ? { authAlert: { ...(have.authAlert || {}), enabled: false } } : {}) } });
-        log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : []), ...wantIdx.map(i => 'unique ' + uniqueOn(i)), ...(alertOn ? ['sign-in alert e-mail off'] : [])].join(', ')})`);
+        log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : []), ...wantIdx.map(i => (uniqueOn(i) ? 'unique ' + uniqueOn(i) : 'index ' + plainIndexName(i))), ...(alertOn ? ['sign-in alert e-mail off'] : [])].join(', ')})`);
       }
     }
+    if (name === 'users') schemaOpts.usersId = (await call('GET', '/api/collections/users')).id;
   }
   // Passkey public keys and device-link hashes: nothing reads them any more.
   for (const name of RETIRED) {
@@ -435,13 +457,21 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
         dbRows[field].set(r.key, JSON.stringify(u));
         continue;
       }
-      sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, r.data, r.pos, rawOf(r))));
-      dbRows[field].set(r.key, rawOf(r));
+      // Typed: the record from its columns (the users are in by now, so relations re-encode alike).
+      const item = decodeItem(coll, r);
+      sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, item, r.pos)));
+      dbRows[field].set(r.key, JSON.stringify(item));
     }
   }
   for (const coll of [...DOCS.map(d => d[0]), 'documents']) {
     for (const r of await listAll(coll)) {
       ids.set(rk(coll, r.key), r.id);
+      if (typed(coll)) {
+        const item = decodeItem(coll, r);
+        sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, item, r.pos, undefined, { owner: r.key })));
+        docs.set(docKeyOf(coll, r.key), { text: JSON.stringify(item), ver: ++ver });
+        continue;
+      }
       sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, r.data, 0, rawOf(r))));
       if (coll === 'documents' && r.key === 'db.extra') { dbExtra = JSON.parse(rawOf(r)) || {}; continue; }
       docs.set(docKeyOf(coll, r.key), { text: rawOf(r), ver: ++ver });
@@ -470,8 +500,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     queue.set(k, { coll, rowKey, ...op });
     if (!running) pump();
   }
-  function upsertRow(coll, rowKey, data, pos = 0, raw) {
-    const payload = payloadOf(coll, rowKey, data, pos, raw);
+  function upsertRow(coll, rowKey, data, pos = 0, raw, ctx) {
+    const payload = payloadOf(coll, rowKey, data, pos, raw, ctx);
     const sig = sigOf(payload);
     if (sigs.get(rk(coll, rowKey)) === sig && !queue.has(rk(coll, rowKey))) return;
     enqueue(coll, rowKey, { payload, sig });
@@ -627,7 +657,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       const data = JSON.parse(String(text));     // documents are JSON; anything else is a bug
       const [coll, rowKey] = docTarget(key);
       docs.set(key, { text: String(text), ver: ++ver });
-      upsertRow(coll, rowKey, data, 0, String(text));
+      upsertRow(coll, rowKey, data, 0, String(text), typed(coll) ? { owner: rowKey } : undefined);
     },
     append(key, line) {
       if (key !== 'audit.log') { const cur = store.read(key); return store.write(key, (cur || '') + line + '\n'); }

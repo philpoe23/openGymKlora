@@ -88,6 +88,40 @@ test('pocketbase: start-up creates the collections, replaces the stock users one
   await open(pb);                      // a second start finds everything in place
 });
 
+test('pocketbase: the typed record collections are created with relations to users', async t => {
+  const pb = await fake(t);
+  await open(pb);
+  const usersId = pb.collection('users').id;
+  for (const name of ['push_subscriptions', 'invites', 'bookings', 'programs', 'forms', 'exercise_videos', 'exercise_howtos', 'training', 'training_notes', 'training_messages', 'training_assignments', 'training_goals', 'form_responses']) {
+    const c = pb.collection(name);
+    assert.equal(c?.type, 'base', name);
+    assert.ok(c.fields.some(f => f.name === 'extra'), name);
+    assert.ok(!c.fields.some(f => f.name === 'raw'), name + ' has no raw');
+  }
+  assert.equal(pb.collection('bookings').fields.find(f => f.name === 'client').collectionId, usersId);
+  assert.ok(pb.collection('bookings').indexes.some(i => /idx_bookings_rec_start/.test(i)));
+  await open(pb);   // a second start changes nothing
+});
+
+test('pocketbase: a typed collection missing a field or a plain index gets it at start-up', async t => {
+  const pb = await fake(t);
+  await open(pb);
+  const tok = await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json();
+  const c = pb.collection('bookings');
+  await fetch(pb.url + '/api/collections/bookings', { method: 'PATCH', headers: { 'content-type': 'application/json', Authorization: tok.token },
+    body: JSON.stringify({ fields: c.fields.filter(f => f.name !== 'note'), indexes: c.indexes.filter(i => !/idx_bookings_rec_client/.test(i)) }) });
+  const logs = [];
+  await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  assert.ok(pb.collection('bookings').fields.some(f => f.name === 'note'));
+  assert.ok(pb.collection('bookings').indexes.some(i => /idx_bookings_rec_client/.test(i)));
+  assert.equal(pb.collection('bookings').indexes.length, 3);
+  assert.match(logs.join('\n'), /updated the bookings collection \(added note, index idx_bookings_rec_client\)/);
+  const patches = () => pb.requests.filter(r => r.method === 'PATCH' && r.path.startsWith('/api/collections/') && !r.path.includes('/records')).length;
+  const before = patches();
+  await open(pb);
+  assert.equal(patches(), before);
+});
+
 test('pocketbase: a foreign collection under one of our names stops the start', async t => {
   const pb = await fake(t, { withStockUsers: false });
   const r = await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) });
@@ -117,7 +151,8 @@ test('pocketbase: documents of every kind land in their collection and read back
   for (const [k, v] of Object.entries(docs)) assert.equal(s.read(k), JSON.stringify(v), 'read before idle: ' + k);
   await s.idle();
   assert.deepEqual(row(pb, 'workout_state', 'u1').data, docs['state-u1.json']);
-  assert.deepEqual(row(pb, 'training', 'u1').data, docs['training-u1.json']);
+  assert.deepEqual(row(pb, 'training', 'u1').extra, { ...docs['training-u1.json'], '~absent': ['seen', 'intake', 'onboarded'] });   // typed: no column holds `blocks`
+  assert.equal(row(pb, 'training', 'u1').raw, undefined);
   assert.deepEqual(row(pb, 'photo_albums', 'u1').data, docs['photos/u1/index.json']);
   assert.deepEqual(row(pb, 'documents', 'forms.json').data, docs['forms.json']);
   assert.deepEqual(s.keys('state-'), ['state-u1.json']);
