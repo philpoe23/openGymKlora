@@ -43,7 +43,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { atomicWrite } from './durable.js';
-import { RECORD_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, schemaOf, SHAPES, shapeOf, splitDoc, joinDoc, metaKeyOf, positions } from './records.js';
+import { RECORD_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, schemaOf, SHAPES, shapeOf as shapeOfDoc, splitDoc, joinDoc, metaKeyOf, positions } from './records.js';
+// Until state documents are stored as typed rows (sub-project 3, plan Task 3), `state-<uid>.json`
+// stays a `workout_state` blob row here although records.js already knows its shape.
+const shapeOf = key => { const s = shapeOfDoc(key); return s && s.shape === 'state' ? null : s; };
 
 const KEY_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 function checkKey(key) {

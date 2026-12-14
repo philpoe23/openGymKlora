@@ -215,7 +215,8 @@ test('shapes: which documents are split', () => {
   assert.deepEqual(shapeOf('bookings.json'), { shape: 'bookings', owner: null });
   assert.deepEqual(shapeOf('videos.json'), { shape: 'videos', owner: null });
   assert.deepEqual(shapeOf('training-Ab-_cdEFgh123456.json'), { shape: 'training', owner: 'Ab-_cdEFgh123456' });
-  for (const k of ['db.json', 'state-u1.json', 'photos/u1/index.json', 'coach.json', 'meta:bookings.json']) assert.equal(shapeOf(k), null, k);
+  // state-<uid>.json is split too since sub-project 3 (the `state` shape, tested below).
+  for (const k of ['db.json', 'photos/u1/index.json', 'coach.json', 'meta:bookings.json']) assert.equal(shapeOf(k), null, k);
 });
 
 test('shapes: a coaching record splits into its five lists and the training row, and joins back in order', () => {
@@ -359,4 +360,97 @@ test('workouts: a column changed outside the API wins over raw; no raw at all re
   assert.deepEqual(decodeExact('bodyweight', edited), { item: { d: '2026-12-14', w: 79, t: 1765706400000 }, outside: true });
   assert.deepEqual(decodeExact('bodyweight', { ...e.columns, extra: e.extra }), { item, outside: true });
   assert.deepEqual(decodeExact('bodyweight', { ...e.columns, extra: e.extra, raw: 'not json' }), { item, outside: true });
+});
+
+/* ---------- sub-project 3: the state shape, split and joined exactly ---------- */
+import { metaCollOf, metaKeyOf, rowKeys } from '../records.js';
+import { stampPut } from '../sync-stamps.js';
+import { sampleState } from './helpers.mjs';
+
+const UID = 'user-one-0000001';
+const exact = d => { const { meta, rows } = splitDoc('state', d, UID); return JSON.stringify(joinDoc('state', meta, rows, UID)); };
+const T = 1765706400000, DAY = 86400000;
+// A document as PUT /api/data stores it after an older app's push: _prior, _unstamped, deleted, edited are there.
+function storedState() {
+  const first = sampleState({ workouts: [0, 1, 2].map(i => { const w = { id: 'w' + i, d: '2026-12-1' + i, start: T + i * DAY, end: T + i * DAY + 3600000, name: 'Full body A', entries: [{ id: '0001', sets: [{ w: 20, r: 10, done: true }] }], prs: [], _ts: T + i * DAY }; return i % 2 ? Object.fromEntries(Object.entries(w).reverse()) : w; }) });
+  Object.assign(first, { _rev: 1, _wid: 'a1b2c3d4e5f60718', _wids: [] });
+  const next = JSON.parse(JSON.stringify(first));
+  // `unit` is merged on its own (OWN_MERGE), so `lang` is the setting that gets an `edited` stamp.
+  next.unit = 'lb'; next.lang = 'de'; next.bodyweight = next.bodyweight.slice(1); next.routines[0].name = 'Full body B';
+  stampPut(first, next, { overRead: true, stamped: false, now: T + 100 * DAY });
+  Object.assign(next, { _rev: 2, _wid: 'b1b2c3d4e5f60718', _wids: ['a1b2c3d4e5f60718'] });
+  return next;
+}
+
+test('state shape: which documents, and where the meta row lives', () => {
+  assert.deepEqual(shapeOf('state-' + UID + '.json'), { shape: 'state', owner: UID });
+  assert.equal(shapeOf('state-a/b.json'), null);
+  assert.equal(metaCollOf('state'), 'workout_state');
+  assert.equal(metaKeyOf('state', 'state-' + UID + '.json', UID), UID);
+  assert.equal(metaCollOf('training'), 'training');
+  assert.equal(metaKeyOf('bookings', 'bookings.json', null), 'meta:bookings.json');
+});
+
+test('state shape: a stored document splits into its lists, one row per setting, and a meta; joins back as the same text', () => {
+  const d = storedState();
+  for (const k of ['_prior', '_unstamped', 'deleted', 'edited']) assert.ok(k in d, 'the fixture has ' + k);
+  const { meta, rows } = splitDoc('state', d, UID);
+  assert.deepEqual(meta['~keys'], Object.keys(d));
+  assert.deepEqual(meta['~lists'], ['routines', 'bodyweight', 'customEx', 'workouts']);
+  assert.equal(meta._rev, 2);
+  assert.deepEqual(rows.filter(r => r.coll === 'workouts').map(r => r.key), [UID + '/w0', UID + '/w1', UID + '/w2']);
+  assert.deepEqual(rows.filter(r => r.coll === 'bodyweight').map(r => r.key), [UID + '/2026-07-20']);
+  assert.deepEqual(rows.find(r => r.key === UID + '/unit'), { coll: 'workout_settings', key: UID + '/unit', item: { name: 'unit', value: 'lb' } });
+  assert.ok(rows.some(r => r.key === UID + '/_prior'));
+  assert.equal(exact(d), JSON.stringify(d));
+});
+
+test('state shape: odd documents stay exact', () => {
+  const docs = [
+    {}, { _rev: 1 }, [], 'x', null, 7,
+    { workouts: null, routines: 'no', bodyweight: [1, 2], measurements: [{ d: 'a' }, 3] },     // not splittable: settings rows
+    { workouts: [{ id: 'w' }, { id: 'w' }, {}, { id: 5 }, { id: '5' }], bodyweight: [{ d: '2026-01-01', w: 1 }, { d: '2026-01-01', w: 2 }, { w: 3 }] },
+    { week: { 3: 'r1', 1: 'r2', x: 1 }, dayPlan: { '2026-12-14': { 0: 1 } } },
+    JSON.parse('{"__proto__":{"a":1},"z":[],"workouts":[{"__proto__":1,"id":"w"}],"~keys":1,"~whole":2,"_ts":"not a number"}'),
+    { _wids: 'x', _rev: { a: 1, b: 2 }, _wid: null, unit: undefined }
+  ];
+  for (const d of docs) assert.equal(exact(d), JSON.stringify(d), JSON.stringify(d));
+  const keys = splitDoc('state', docs[7], UID).rows.map(r => r.key);
+  assert.deepEqual(keys.slice(0, 5), [UID + '/w', UID + '/w~2', keys[2], UID + '/5', UID + '/5~2']);
+  assert.match(keys[2], /^user-one-0000001\/h-[0-9a-f]{32}$/);
+});
+
+test('state shape: random documents stay exact (seeded)', () => {
+  let s = 42; const rnd = () => ((s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x6d2b79f5 | 0) >>> 0) / 4294967296;
+  const val = depth => {
+    const r = rnd();
+    if (depth > 3 || r < 0.3) return [null, true, false, 0, -1.5, 'kg', '', 1765706400000][Math.floor(rnd() * 8)];
+    if (r < 0.6) return Array.from({ length: Math.floor(rnd() * 4) }, () => (rnd() < 0.7 ? obj(depth + 1) : val(depth + 1)));
+    return obj(depth + 1);
+  };
+  const names = ['id', 'd', 'w', 'start', 'name', '_ts', '_f', 'entries', 'sets', '1', 'zeta', 'alpha', '__proto__'];
+  const obj = depth => { const o = {}; for (let i = Math.floor(rnd() * 6); i > 0; i--) Object.defineProperty(o, names[Math.floor(rnd() * names.length)], { value: val(depth), enumerable: true, writable: true, configurable: true }); return o; };
+  const tops = ['workouts', 'routines', 'customEx', 'bodyweight', 'measurements', '_rev', '_wid', '_wids', '_ts', 'unit', 'week', '_prior', 'deleted'];
+  for (let n = 0; n < 300; n++) {
+    const d = {};
+    for (const k of tops) if (rnd() < 0.6) Object.defineProperty(d, k, { value: val(0), enumerable: true, writable: true, configurable: true });
+    const text = JSON.stringify(d);
+    assert.equal(exact(JSON.parse(text)), text, text);
+  }
+});
+
+test('state shape: rows without their meta (a write cut off) still join', () => {
+  const d = { unit: 'kg', workouts: [{ id: 'w1' }, { id: 'w2' }], bodyweight: [] };
+  const { rows } = splitDoc('state', d, UID);
+  assert.deepEqual(joinDoc('state', {}, rows, UID), { workouts: [{ id: 'w1' }, { id: 'w2' }], unit: 'kg' });
+  // A stray settings row (not in ~keys) is kept, after the rest.
+  const { meta } = splitDoc('state', d, UID);
+  const extra = [...rows, { coll: 'workout_settings', key: UID + '/late', item: { name: 'late', value: 1 } }];
+  assert.equal(JSON.stringify(joinDoc('state', meta, extra, UID)), JSON.stringify({ ...d, late: 1 }));
+});
+
+test('rowKeys: the coaching record keeps its keys (numbers are hashed unless asked)', () => {
+  assert.deepEqual(rowKeys([{ id: 'a' }, { id: 5 }], 'u/').map(k => k.startsWith('u/h-') ? 'hash' : k), ['u/a', 'hash']);
+  assert.deepEqual(rowKeys([{ id: 'a' }, { id: 5 }], 'u/', { numeric: true }), ['u/a', 'u/5']);
+  assert.deepEqual(rowKeys([{ d: '2026-01-01' }, { d: '2026-01-01' }], 'u/', { idProp: 'd' }), ['u/2026-01-01', 'u/2026-01-01~2']);
 });

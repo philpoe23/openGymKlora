@@ -327,17 +327,25 @@ export function schemaOf(coll, { usersId }) {
  * has an own `~missing`/`~whole` key, is kept whole: `meta = { '~whole': doc }`, no rows.
  * `joinDoc(splitDoc(d))` deep-equals `d` for any JSON value, keys order aside. */
 
-// Per shape, its lists in the order the API's normalizers write them: [property, collection, 'list' | 'map'].
+// Per shape, its lists in the order the API's normalizers write them: [property, collection, 'list' | 'map', idProp?].
 export const SHAPES = {
   bookings: [['slots', 'bookings', 'list']],
   programs: [['programs', 'programs', 'list']],
   forms: [['forms', 'forms', 'list']],
   videos: [['videos', 'exercise_videos', 'map'], ['howto', 'exercise_howtos', 'map']],
   training: [['notes', 'training_notes', 'list'], ['assignments', 'training_assignments', 'list'],
-    ['messages', 'training_messages', 'list'], ['goals', 'training_goals', 'list'], ['forms', 'form_responses', 'list']]
+    ['messages', 'training_messages', 'list'], ['goals', 'training_goals', 'list'], ['forms', 'form_responses', 'list']],
+  // state-<uid>.json (sub-project 3): split by splitState/joinState below, not by the generic code.
+  state: [['workouts', 'workouts', 'list'], ['routines', 'routines', 'list'], ['customEx', 'custom_exercises', 'list'],
+    ['bodyweight', 'bodyweight', 'list', 'd'], ['measurements', 'measurements', 'list', 'd']]
 };
+/** The workout state's own bookkeeping, kept in its meta row (they change on every PUT). */
+export const STATE_OWN = ['_rev', '_wid', '_wids', '_ts'];
+/** Where every other top-level property of a workout state lives, one row each. */
+export const SETTINGS_COLL = 'workout_settings';
 const INSTANCE_DOCS = { 'bookings.json': 'bookings', 'programs.json': 'programs', 'forms.json': 'forms', 'videos.json': 'videos' };
 const TRAINING_RE = /^training-([A-Za-z0-9_-]+)\.json$/;
+const STATE_RE = /^state-([A-Za-z0-9_-]+)\.json$/;
 const KEY_MAX = 4000;
 // Room left under KEY_MAX for a `~n` a duplicate gets.
 const ID_KEY_MAX = KEY_MAX - 40;
@@ -347,22 +355,28 @@ const META_RESERVED = ['~missing', '~whole'];
 export function shapeOf(docKey) {
   if (has(INSTANCE_DOCS, docKey)) return { shape: INSTANCE_DOCS[docKey], owner: null };
   const m = TRAINING_RE.exec(docKey);
-  return m ? { shape: 'training', owner: m[1] } : null;
+  if (m) return { shape: 'training', owner: m[1] };
+  const s = STATE_RE.exec(docKey);
+  return s ? { shape: 'state', owner: s[1] } : null;
 }
-/** Where a document's meta lives: the coaching record's is its `training` row, the rest a `documents` row. */
-export const metaCollOf = shape => (shape === 'training' ? 'training' : 'documents');
+/** Where a document's meta lives: the coaching record's is its `training` row, a workout state's its
+ *  `workout_state` row, the rest a `documents` row. */
+export const metaCollOf = shape => (shape === 'training' ? 'training' : shape === 'state' ? 'workout_state' : 'documents');
 // `:` cannot appear in an API key (server.js KEY_RE), so `meta:` never clashes with a document.
-export const metaKeyOf = (shape, docKey, owner) => (shape === 'training' ? owner : 'meta:' + docKey);
+export const metaKeyOf = (shape, docKey, owner) => (shape === 'training' || shape === 'state' ? owner : 'meta:' + docKey);
 
 /** The first `n` code points of `s`: never a lone UTF-16 surrogate at the cut (PocketBase refuses a row that has one). */
 export const cut = (s, n) => (s.length <= n ? s : Array.from(s).slice(0, n).join(''));
 const hashKey = item => 'h-' + crypto.createHash('sha256').update(JSON.stringify(item) ?? '').digest('hex').slice(0, 32);
-/** The row keys of a list's items, in order: the item's id (else a hash of it), `prefix` first;
- *  a key already used earlier in the list gets `~2`, `~3`, …. */
-export function rowKeys(items, prefix = '') {
+/** The row keys of a list's items, in order: the item's own `idProp` (a non-empty string; with
+ *  `numeric`, also a finite number as its decimal string), else a hash of the item; `prefix`
+ *  first; a key already used earlier in the list gets `~2`, `~3`, …. */
+export function rowKeys(items, prefix = '', { idProp = 'id', numeric = false } = {}) {
   const used = new Set();
   return items.map(item => {
-    const id = isPlain(item) && typeof item.id === 'string' && item.id !== '' && (prefix + item.id).length <= ID_KEY_MAX ? item.id : hashKey(item);
+    let v = isPlain(item) ? item[idProp] : undefined;
+    if (numeric && typeof v === 'number' && Number.isFinite(v)) v = String(v);
+    const id = typeof v === 'string' && v !== '' && (prefix + v).length <= ID_KEY_MAX ? v : hashKey(item);
     const base = prefix + id;
     let key = base;
     for (let n = 2; used.has(key); n++) key = base + '~' + n;
@@ -374,8 +388,57 @@ const splittable = (kind, v) => (kind === 'list'
   ? Array.isArray(v) && v.every(isPlain)
   : isPlain(v) && Object.entries(v).every(([k, x]) => k !== '' && k.length <= KEY_MAX && isPlain(x)));
 
+/* The workout state (sub-project 3, spec section 3) is split exactly: joinState(splitState(d))
+ * stringifies to the same text, top-level key order included. Its meta holds the four bookkeeping
+ * fields, `~keys` (every top-level key, in order) and `~lists` (the lists split into rows); every
+ * other property is a `workout_settings` row { name, value }. */
+const settingKey = (owner, name) => owner + '/' + ((owner + '/' + name).length <= ID_KEY_MAX ? name : hashKey(name));
+function splitState(doc, owner) {
+  if (!isPlain(doc)) return { meta: { '~whole': doc }, rows: [] };
+  const meta = {}, split = [], rows = [];
+  const lists = new Map(SHAPES.state.map(l => [l[0], l]));
+  for (const k of Object.keys(doc)) {
+    const v = doc[k];
+    if (STATE_OWN.includes(k)) { put(meta, k, v); continue; }
+    const l = lists.get(k);
+    if (l && splittable('list', v)) {
+      split.push(k);
+      const keys = rowKeys(v, owner + '/', { idProp: l[3] || 'id', numeric: true });
+      v.forEach((item, i) => rows.push({ coll: l[1], key: keys[i], item }));
+    } else rows.push({ coll: SETTINGS_COLL, key: settingKey(owner, k), item: { name: k, value: v } });
+  }
+  put(meta, '~keys', Object.keys(doc)); put(meta, '~lists', split);
+  return { meta, rows };
+}
+// rows: sorted by pos within each collection. Without `~keys` (rows whose meta row never landed):
+// the lists that have rows, then the settings.
+function joinState(meta, rows) {
+  if (isPlain(meta) && has(meta, '~whole')) return meta['~whole'];
+  const m = isPlain(meta) ? meta : {};
+  const hasKeys = Array.isArray(m['~keys']);
+  const keys = hasKeys ? m['~keys'] : [];
+  const lists = new Set(Array.isArray(m['~lists']) ? m['~lists'] : []);
+  const collOf = new Map(SHAPES.state.map(l => [l[0], l[1]]));
+  const settings = new Map();
+  for (const r of rows) if (r.coll === SETTINGS_COLL && isPlain(r.item) && typeof r.item.name === 'string' && !settings.has(r.item.name)) settings.set(r.item.name, r.item.value);
+  const doc = {}, done = new Set();
+  const listOf = k => rows.filter(r => r.coll === collOf.get(k)).map(r => r.item);
+  for (const k of keys) {
+    if (typeof k !== 'string' || done.has(k)) continue;
+    if (lists.has(k) && collOf.has(k)) put(doc, k, listOf(k));
+    else if (STATE_OWN.includes(k) && has(m, k)) put(doc, k, m[k]);
+    else if (settings.has(k)) put(doc, k, settings.get(k));
+    else continue;
+    done.add(k);
+  }
+  if (!hasKeys) for (const [k, c] of collOf) if (!done.has(k) && rows.some(r => r.coll === c)) { put(doc, k, listOf(k)); done.add(k); }
+  for (const [k, v] of settings) if (!done.has(k)) put(doc, k, v);
+  return doc;
+}
+
 /** A document -> { meta, rows: [{ coll, key, item }] }, rows in list order, list by list. */
 export function splitDoc(shape, doc, owner) {
+  if (shape === 'state') return splitState(doc, owner);
   const lists = SHAPES[shape];
   if (!lists) throw new Error('records: no shape ' + shape);
   if (!isPlain(doc) || META_RESERVED.some(k => has(doc, k))) return { meta: { '~whole': doc }, rows: [] };
@@ -403,6 +466,7 @@ export function splitDoc(shape, doc, owner) {
 /** meta and rows (sorted by pos within each collection) -> the document. `owner` is not needed:
  *  the rows carry their items. Lists first, in shape order, then the rest of meta in its order. */
 export function joinDoc(shape, meta, rows, owner) {
+  if (shape === 'state') return joinState(meta, rows);
   const lists = SHAPES[shape];
   if (!lists) throw new Error('records: no shape ' + shape);
   if (isPlain(meta) && has(meta, '~whole')) return meta['~whole'];
