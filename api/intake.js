@@ -10,10 +10,12 @@
  * medical guidance first; question 7: the weighted minutes; stage 2: the risk factors). Both pure.
  */
 
+import { cut } from './records.js';
+
 const TEXT = 1000;
 const SHORT = 120;
 
-const str = (v, n = TEXT) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
+const str = (v, n = TEXT) => (typeof v === 'string' ? cut(v.trim(), n) : '');
 const bool = v => (v === true ? true : v === false ? false : null);
 const num = (v, lo, hi) => {
   const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;

@@ -7,6 +7,7 @@
  * permissions and the events.
  */
 import crypto from 'node:crypto';
+import { cut } from './records.js';
 
 export const BOOKING_LIMITS = {
   slots: 3000,            // kept in the file, past ones included until they age out
@@ -34,7 +35,7 @@ function cleanSlot(s) {
     start,
     minutes: Math.min(BOOKING_LIMITS.maxMinutes, Math.max(BOOKING_LIMITS.minMinutes, minutes)),
     kind: KINDS.includes(s.kind) ? s.kind : 'session',
-    note: str(s.note).slice(0, BOOKING_LIMITS.note),
+    note: cut(str(s.note), BOOKING_LIMITS.note),
     client: typeof s.client === 'string' && s.client ? s.client : null,
     by: s.by === 'trainer' ? 'trainer' : s.client ? 'client' : null,
     bookedAt: Number(s.bookedAt) || null,
@@ -71,7 +72,7 @@ export function addSlots(lib, { start, minutes, kind, note, repeat }, now) {
     const d = new Date(t); d.setDate(d.getDate() + 7 * w);
     made.push({
       id: newId(), start: d.getTime(), minutes: min, kind: KINDS.includes(kind) ? kind : 'session',
-      note: str(note).trim().slice(0, BOOKING_LIMITS.note), client: null, by: null, bookedAt: null, created: now
+      note: cut(str(note).trim(), BOOKING_LIMITS.note), client: null, by: null, bookedAt: null, created: now
     });
   }
   lib.slots.push(...made);

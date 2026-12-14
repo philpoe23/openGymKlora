@@ -123,3 +123,15 @@ test('a program keeps whose draft it is and says how many weeks it runs', () => 
   assert.equal(lib.programs[0].forClient, undefined);
   assert.equal(T.programSummary({ ...lib.programs[0], bundle: plan }).weeks, null);
 });
+
+test('a note or message cut at its limit never leaves half an emoji', () => {
+  const rec = T.normalize({});
+  const note = T.addNote(rec, '😀'.repeat(T.LIMITS.noteChars + 5));
+  const msg = T.addMessage(rec, 'client', 'a' + '😀'.repeat(T.LIMITS.messageChars + 5));
+  for (const t of [note.text, msg.text]) {
+    assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(t), 'no lone surrogate');
+    assert.doesNotThrow(() => encodeURIComponent(t));
+  }
+  assert.equal(Array.from(note.text).length, T.LIMITS.noteChars);
+  assert.equal(Array.from(msg.text).length, T.LIMITS.messageChars);
+});

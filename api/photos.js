@@ -13,6 +13,7 @@
  * key, by an id this module made.
  */
 import crypto from 'node:crypto';
+import { cut } from './records.js';
 import { sniffMedia } from './media.js';
 
 // Under the 5 MB nginx puts on every /api/ body (web/nginx.conf.template); a phone sends ~0.5 MB.
@@ -26,7 +27,7 @@ const safeUid = uid => String(uid || '').replace(/[^a-zA-Z0-9_-]/g, '');
 
 /** The note a photo keeps: a string, trimmed, at most 280 characters. */
 export function cleanNote(v) {
-  return typeof v === 'string' ? v.trim().slice(0, 280) : '';
+  return typeof v === 'string' ? cut(v.trim(), 280) : '';
 }
 
 /** The day a photo is filed under: a real YYYY-MM-DD, or today's (UTC) from `now`. */

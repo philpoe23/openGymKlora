@@ -25,6 +25,7 @@
  * Everything here but `createFormStore` is pure.
  */
 import crypto from 'node:crypto';
+import { cut } from './records.js';
 import { ROLES, FLAGS, screen } from './screening.js';
 import { BUILTIN_FORMS } from './form-templates.js';
 
@@ -36,7 +37,7 @@ export const FORM_LIMITS = {
 
 const newId = () => crypto.randomBytes(6).toString('base64url');
 const str = v => (typeof v === 'string' ? v : '');
-const clip = (v, n) => str(v).trim().slice(0, n);
+const clip = (v, n) => cut(str(v).trim(), n);
 const list = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object' && !Array.isArray(x)) : []);
 const bad = msg => Object.assign(new Error(msg), { status: 400, input: true });
 const num = v => (v === '' || v == null || !Number.isFinite(+v) ? null : +v);

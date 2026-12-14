@@ -10,6 +10,7 @@
  * Everything here but `createTrainingStore` is pure, so the rules have tests of their own.
  */
 import crypto from 'node:crypto';
+import { cut } from './records.js';
 
 export const LIMITS = {
   noteChars: 2000, messageChars: 1000, nameChars: 60, assignNoteChars: 500,
@@ -43,7 +44,7 @@ export function normalize(raw) {
 const capped = (arr, n) => (arr.length > n ? arr.slice(arr.length - n) : arr);
 
 export function addNote(rec, textIn, now = Date.now()) {
-  const text = str(textIn).trim().slice(0, LIMITS.noteChars);
+  const text = cut(str(textIn).trim(), LIMITS.noteChars);
   if (!text) throw Object.assign(new Error('note is empty'), { status: 400, input: true });
   const note = { id: id(), text, at: now };
   rec.notes = capped([...rec.notes, note], LIMITS.notes);
@@ -58,7 +59,7 @@ export function deleteNote(rec, noteId) {
 
 export function addMessage(rec, from, textIn, now = Date.now()) {
   if (from !== 'client' && from !== 'trainer') throw new Error('bad sender');
-  const text = str(textIn).trim().slice(0, LIMITS.messageChars);
+  const text = cut(str(textIn).trim(), LIMITS.messageChars);
   if (!text) throw Object.assign(new Error('message is empty'), { status: 400, input: true });
   const msg = { id: id(), from, text, at: now };
   rec.messages = capped([...rec.messages, msg], LIMITS.messages);
