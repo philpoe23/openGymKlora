@@ -1285,3 +1285,113 @@ test('pocketbase: deleting an account (as the admin route does) frees its bookin
   assert.deepEqual(JSON.parse(back.read('bookings.json')), free);
   assert.deepEqual(JSON.parse(back.read('db.json')).users.map(u => u.id), [U2]);
 });
+
+// The previous release's blob collections: key, pos, raw, data, readable columns, idx_<name>_key.
+async function seedOldColl(pb, name, rows, cols = []) {
+  const tok = await suToken(pb);
+  const c = (m, p, b) => fetch(pb.url + p, { method: m, headers: { 'content-type': 'application/json', Authorization: tok }, body: b && JSON.stringify(b) }).then(r => r.json().catch(() => ({})));
+  await c('POST', '/api/collections', { name, type: 'base', fields: [{ name: 'key', type: 'text', required: true, max: 4000 }, ...cols, { name: 'pos', type: 'number' }, { name: 'raw', type: 'text', max: 16777216 }, { name: 'data', type: 'json', maxSize: 16777216 }, { name: 'created', type: 'autodate', onCreate: true, onUpdate: false }, { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true }], indexes: [`CREATE UNIQUE INDEX idx_${name}_key ON ${name} (\`key\`)`] });
+  for (const [i, [key, v]] of rows.entries()) await c('POST', `/api/collections/${name}/records`, { key, pos: i, raw: JSON.stringify(v), data: v });
+}
+async function deleteCollection(pb, name) {
+  const r = await fetch(pb.url + '/api/collections/' + name, { method: 'DELETE', headers: { Authorization: await suToken(pb) } });
+  assert.equal(r.status, 204, name);
+}
+const OLD_SUB = { userId: U1, endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' }, created: '2026-12-14T09:00:00.000Z' };
+const OLD_REC = { notes: [{ id: 'n1', text: 'x', at: 1765706400000 }], assignments: [], messages: [], goals: [], forms: [], seen: { trainer: 0, client: 0 }, intake: null, onboarded: 0 };
+// A PocketBase as the previous release left it: users in place, these collections still blobs.
+async function seedOldColls(pb, which = ['push_subscriptions', 'invites', 'training']) {
+  const s0 = await open(pb);
+  s0.write('db.json', JSON.stringify({ users: [{ id: U1, name: 'A', email: 'a@x.io' }], subs: [], invites: [] }));
+  await s0.idle();
+  s0.close();
+  for (const n of which) await deleteCollection(pb, n);
+  if (which.includes('push_subscriptions')) await seedOldColl(pb, 'push_subscriptions', [[OLD_SUB.endpoint, OLD_SUB]], [{ name: 'user', type: 'text' }]);
+  if (which.includes('invites')) await seedOldColl(pb, 'invites', [['INV1', { code: 'INV1', note: 'gym' }], ['INV0', { code: 'INV0', revoked: true }]], [{ name: 'note', type: 'text' }]);
+  if (which.includes('training')) await seedOldColl(pb, 'training', [[U1, OLD_REC], ['gone-user-000001', { notes: [{ id: 'n9', text: 'orphan', at: 1 }] }]]);
+}
+
+test('pocketbase: old push_subscriptions, invites and training are converted, ids and order kept', async t => {
+  const pb = await fake(t, { withStockUsers: false });
+  await seedOldColls(pb);
+  const logs = [];
+  const s = await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  const db = JSON.parse(s.read('db.json'));
+  assert.deepEqual(db.subs, [OLD_SUB]);
+  assert.deepEqual(db.invites, [{ code: 'INV1', note: 'gym' }, { code: 'INV0', revoked: true }]);
+  assert.deepEqual(JSON.parse(s.read('training-' + U1 + '.json')), OLD_REC);
+  assert.deepEqual(JSON.parse(s.read('training-gone-user-000001.json')), { notes: [{ id: 'n9', text: 'orphan', at: 1 }] });
+  for (const n of ['push_subscriptions_pre_records', 'invites_pre_records', 'training_pre_records']) assert.equal(pb.collection(n), null, n);
+  assert.equal(row(pb, 'push_subscriptions', OLD_SUB.endpoint).user, U1);
+  assert.equal(row(pb, 'training_notes', U1 + '/n1').user, U1);
+  assert.equal(row(pb, 'training_notes', 'gone-user-000001/n9').user, '');
+  assert.equal(row(pb, 'invites', 'INV1').note, 'gym');
+  assert.match(logs.join('\n'), /pocketbase: push_subscriptions is now typed \(1 records\)/);
+  assert.match(logs.join('\n'), /pocketbase: invites is now typed \(2 records\)/);
+  assert.match(logs.join('\n'), /pocketbase: training is now typed \(2 records\)/);
+  s.close();
+  const changes = () => pb.requests.filter(r => r.method !== 'GET' && !r.path.endsWith('/auth-with-password')).length;
+  const before = changes();
+  const again = await open(pb);                                          // nothing left to convert
+  assert.equal(changes(), before);
+  assert.deepEqual(JSON.parse(again.read('db.json')).subs, [OLD_SUB]);
+});
+
+const STOPS = {
+  rename: r => r.method === 'PATCH' && r.path === '/api/collections/push_subscriptions',
+  copy: r => r.method === 'POST' && r.path === '/api/collections/push_subscriptions/records',
+  delete: r => r.method === 'DELETE' && r.path === '/api/collections/push_subscriptions_pre_records'
+};
+for (const [stopAt, when] of Object.entries(STOPS)) {
+  test(`pocketbase: a collection conversion that stopped at ${stopAt} picks up again`, async t => {
+    const pb = await fake(t, { withStockUsers: false });
+    await seedOldColls(pb, ['push_subscriptions']);
+    pb.fault({ count: 1, status: 500, when });
+    await assert.rejects(open(pb), /500/);
+    assert.ok(pb.collection('push_subscriptions_pre_records') || pb.collection('push_subscriptions').fields.some(f => f.name === 'raw'), 'the source is still there');
+    const s = await open(pb);
+    assert.deepEqual(JSON.parse(s.read('db.json')).subs, [OLD_SUB]);
+    assert.equal(pb.collection('push_subscriptions_pre_records'), null);
+    assert.ok(pb.collection('push_subscriptions').fields.some(f => f.name === 'extra'));
+  });
+}
+
+test('pocketbase: a coaching-record conversion that stopped part-way copies again, dropping rows no longer in the source', async t => {
+  const pb = await fake(t, { withStockUsers: false });
+  await seedOldColls(pb, ['training']);
+  pb.fault({ count: 1, status: 500, when: r => r.method === 'DELETE' && r.path === '/api/collections/training_pre_records' });
+  await assert.rejects(open(pb));
+  // A row of that client that is not in its source (as if left by an earlier copy).
+  const tok = await suToken(pb);
+  await fetch(pb.url + '/api/collections/training_notes/records', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify({ key: U1 + '/stray', pos: 5, text: 's', at: 1 }) });
+  const s = await open(pb);
+  assert.deepEqual(JSON.parse(s.read('training-' + U1 + '.json')), OLD_REC);
+  assert.equal(row(pb, 'training_notes', U1 + '/stray'), undefined);
+  assert.equal(pb.collection('training_pre_records'), null);
+});
+
+test('pocketbase: a collection copy that does not read back the same leaves the source', async t => {
+  const pb = await fake(t, { withStockUsers: false });
+  await seedOldColls(pb, ['invites']);
+  pb.tamper('invites', r => { if (r.key === 'INV0') r.code = 'changed'; });
+  await assert.rejects(open(pb), /^Error: pocketbase: invites did not copy over \(invites\/INV0\); nothing deleted, restart to try again$/);
+  assert.equal(pb.rows('invites_pre_records').length, 2);
+  pb.tamper('invites', null);
+  assert.deepEqual(JSON.parse((await open(pb)).read('db.json')).invites, [{ code: 'INV1', note: 'gym' }, { code: 'INV0', revoked: true }]);
+});
+
+test('pocketbase: a row PocketBase refuses stops the collection conversion, naming it; nothing deleted', async t => {
+  const pb = await fake(t, { withStockUsers: false });
+  await seedOldColls(pb, ['invites']);
+  pb.fault({ count: 1, status: 400, when: r => r.method === 'POST' && r.path === '/api/collections/invites/records' });
+  await assert.rejects(open(pb), /pocketbase: invites\/INV1 could not be copied from invites_pre_records \(PocketBase POST .*400.*\); nothing was deleted/);
+  assert.equal(pb.rows('invites_pre_records').length, 2);
+});
+
+test('pocketbase: a foreign <name>_pre_records stops the start, left alone', async t => {
+  const pb = await fake(t);
+  const tok = await suToken(pb);
+  await fetch(pb.url + '/api/collections', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify({ name: 'invites_pre_records', type: 'base', fields: [{ name: 'title', type: 'text' }] }) });
+  await assert.rejects(open(pb), /^Error: pocketbase: a collection named invites_pre_records exists and is not the old invites collection: rename or remove it in the dashboard$/);
+  assert.ok(pb.collection('invites_pre_records'));
+});

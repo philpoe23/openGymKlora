@@ -313,7 +313,6 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     ? c.type === 'base' && hasField(c, 'key') && hasField(c, 'extra')
     : (name === 'users' ? c.type === 'auth' : c.type === 'base') && shaped(c, name));
   // The shape the previous release kept these records in: the whole record in `raw`/`data`.
-  // eslint-disable-next-line no-unused-vars
   const blobShaped = c => c?.type === 'base' && hasField(c, 'key') && hasField(c, 'data') && !hasField(c, 'extra');
   // usersId: set once `users` is in place (the typed collections' relations point at it).
   const schemaOpts = { emailOptional, usersId: null };
@@ -394,16 +393,89 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     if (!have) { await call('POST', '/api/collections', { body: schemaFor(name, schemaOpts) }); log.log?.(`pocketbase: created collection ${name}`); }
     else if (!ours(have, name)) throw new Error(`pocketbase: a collection named ${name} already exists and is not one of ours (type ${have.type}): rename or remove it in the dashboard`);
   }
+  const OLD_COLLS = ['push_subscriptions', 'invites', 'training'];
   async function convertRecords() {
+    const collsToConvert = [];
+    for (const name of OLD_COLLS) {
+      const have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
+      if (blobShaped(have) || await call('GET', `/api/collections/${name}_pre_records`, { nullOn404: true })) collsToConvert.push(name);
+    }
     const docRowsToConvert = [];
     if (await call('GET', '/api/collections/documents', { nullOn404: true })) {
       for (const key of OLD_DOCS) { const r = await rowByKey('documents', key); if (r) docRowsToConvert.push(r); }
     }
-    if (!docRowsToConvert.length) return;
+    if (!collsToConvert.length && !docRowsToConvert.length) return;
     // The codec fills a relation only for an account PocketBase has.
     const known = new Set((await rowsOf('users')).map(r => r.key));
     const conv = { userKnown: id => known.has(id) };
+    for (const name of collsToConvert) await convertColl(name, conv);
     for (const r of docRowsToConvert) await convertDoc(r, conv);
+  }
+  // Part A: a collection whose name stays. The blob one is renamed to <name>_pre_records (as users
+  // was to users_pre_auth), the typed one made, every row copied and read back, then the source goes.
+  async function convertColl(name, conv) {
+    const pre = name + '_pre_records';
+    const have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
+    if (blobShaped(have)) {
+      await call('PATCH', `/api/collections/${name}`, { body: { name: pre } });
+      log.log?.(`pocketbase: ${name} renamed to ${pre} for the move to typed rows`);
+    }
+    const old = await call('GET', `/api/collections/${pre}`, { nullOn404: true });
+    if (!old) return;
+    if (!blobShaped(old)) throw new Error(`pocketbase: a collection named ${pre} exists and is not the old ${name} collection: rename or remove it in the dashboard`);
+    const lists = name === 'training' ? SHAPES.training.map(l => l[1]) : [];
+    for (const c of [name, ...lists]) await ensureTyped(c);
+    const source = (await rowsOf(pre)).map(r => {
+      try { return { key: r.key, pos: r.pos, rec: JSON.parse(rawOf(r)) }; }
+      catch { throw new Error(`pocketbase: ${pre}/${r.key} is not valid JSON and cannot be moved into typed rows; nothing was deleted. Look at that row in the dashboard.`); }
+    });
+    const notCopied = where => new Error(`pocketbase: ${name} did not copy over (${where}); nothing deleted, restart to try again`);
+    if (name !== 'training') {
+      const ids = new Map((await rowsOf(name)).map(r => [r.key, r.id]));
+      for (const s of source) await putRow(name, ids, s.key, typedBody(name, s.key, s.rec, s.pos, conv), pre);
+      const keep = new Set(source.map(s => s.key));
+      for (const [k, id] of ids) if (!keep.has(k)) await delRow(name, id);
+      // Read back: the same records, in the same order.
+      const back = await rowsOf(name);
+      const i = source.findIndex((s, j) => !back[j] || back[j].key !== s.key || !same(decodeItem(name, back[j]), s.rec));
+      if (i >= 0) throw notCopied(`${name}/${source[i].key}`);
+      if (back.length !== source.length) throw notCopied(`${name}/${back[source.length].key}`);
+    } else {
+      // Each source row is one client's coaching record, keyed by the client's id: split into rows.
+      const ids = {};
+      for (const c of [name, ...lists]) ids[c] = new Map((await rowsOf(c)).map(r => [r.key, r.id]));
+      const splits = new Map();
+      for (const s of source) {
+        const uid = s.key;
+        const { meta, rows } = splitDoc('training', s.rec, uid);
+        splits.set(uid, rows);
+        for (const c of lists) {
+          const mine = rows.filter(r => r.coll === c);
+          for (const [i, r] of mine.entries()) await putRow(c, ids[c], r.key, typedBody(c, r.key, r.item, i, conv, { owner: uid }), pre);
+          // Rows of this client that are not in its record (a copy that stopped part-way, then changed).
+          const keep = new Set(mine.map(r => r.key));
+          for (const [k, id] of ids[c]) if (k.startsWith(uid + '/') && !keep.has(k)) { await delRow(c, id); ids[c].delete(k); }
+        }
+        await putRow(name, ids[name], uid, typedBody(name, uid, meta, 0, conv, { owner: uid }), pre);
+      }
+      // Read back: per client, its rows joined with its meta are its record.
+      const metas = new Map((await rowsOf(name)).map(r => [r.key, decodeItem(name, r)]));
+      const rowsBack = new Map();
+      for (const c of lists) for (const r of await rowsOf(c)) {
+        const uid = r.key.split('/')[0];
+        if (!rowsBack.has(uid)) rowsBack.set(uid, []);
+        rowsBack.get(uid).push({ coll: c, key: r.key, item: decodeItem(c, r) });
+      }
+      for (const s of source) {
+        const got = rowsBack.get(s.key) || [];
+        const byKey = new Map(got.map(r => [r.coll + '\0' + r.key, r]));
+        const bad = splits.get(s.key).find(r => { const b = byKey.get(r.coll + '\0' + r.key); return !b || !same(b.item, r.item); });
+        if (bad) throw notCopied(`${bad.coll}/${bad.key}`);
+        if (!metas.has(s.key) || !same(joinDoc('training', metas.get(s.key), got), s.rec)) throw notCopied(`training/${s.key}`);
+      }
+    }
+    await call('DELETE', `/api/collections/${pre}`);
+    log.log?.(`pocketbase: ${name} is now typed (${source.length} records)`);
   }
   const same = (a, b) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
   const typedBody = (coll, key, item, pos, conv, ctx = {}) => {
