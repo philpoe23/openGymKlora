@@ -76,3 +76,15 @@ test('fake pocketbase: partial unique indexes, and index names are global', asyn
   assert.equal(again.status, 400);
   assert.equal(again.body.data.indexes.code, 'validation_existing_index_name');
 });
+
+test('fake pocketbase: a renamed collection keeps its index names, the indexes follow the table (as v0.40.6)', async t => {
+  const pb = await startFakePocketBase({ withStockUsers: false });
+  t.after(() => pb.close());
+  const tok = await su(pb);
+  await call(pb, tok, 'POST', '/api/collections', { name: 'users', type: 'base', fields: [{ name: 'key', type: 'text' }], indexes: ['CREATE UNIQUE INDEX idx_users_key ON users (`key`)'] });
+  const ren = await call(pb, tok, 'PATCH', '/api/collections/users', { name: 'users_pre_auth' });
+  // What the real binary answered (checked 2026-12-14, Task 4).
+  assert.deepEqual(ren.body.indexes, ['CREATE UNIQUE INDEX `idx_users_key` ON `users_pre_auth` (`key`)']);
+  // The name stays taken: a new collection cannot reuse it.
+  assert.equal((await call(pb, tok, 'POST', '/api/collections', { name: 'users', type: 'base', fields: [{ name: 'key', type: 'text' }], indexes: ['CREATE UNIQUE INDEX idx_users_key ON users (`key`)'] })).status, 400);
+});

@@ -260,13 +260,98 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     }
   }
 
+  // PocketBase hands a json field back with its keys sorted, so a row is compared in that form:
+  // otherwise the first save after every start rewrites each row (5000 of them for the audit log).
+  const sigOf = payload => JSON.stringify(sortKeys(payload));
+  // A user's payload carries the split (secrets to hidden fields), and an e-mail: a placeholder
+  // when PocketBase insists on one and the account has none.
+  const payloadOf = (coll, rowKey, data, pos, raw = JSON.stringify(data)) => {
+    if (coll !== 'users') return { key: rowKey, pos, raw, data, ...(COLUMNS[coll] ? COLUMNS[coll](data || {}) : {}) };
+    const { pub, legacyPw, secrets } = splitUser(data);
+    const email = str(data?.email, 300) || (emailOptional ? '' : rowKey + NO_EMAIL);
+    return { key: rowKey, pos, raw: JSON.stringify(pub), data: pub, email, legacyPw, secrets, ...COLUMNS.users(data || {}) };
+  };
+  // A row's record as the API wrote it: `raw`, or, for a row without one, its `data`.
+  const rawOf = r => (typeof r.raw === 'string' && r.raw ? r.raw : JSON.stringify(r.data));
+  // A user row back together: `raw` plus the hidden fields. `raw` holds the e-mail the API wrote
+  // (or none); the e-mail column is only a copy, which may be empty or the placeholder (see sendUser).
+  const userOf = r => orderPw(joinUser(JSON.parse(rawOf(r)) || {}, r.legacyPw, r.secrets));
+  // PocketBase validates the e-mail column (format, unique). A user it refuses there is still
+  // saved, with the column empty (or the placeholder): db.json, and `raw`, keep the address.
+  async function sendUser(rowKey, payload, send) {
+    try { return await send(payload); }
+    catch (e) {
+      const noEmail = emailOptional ? '' : rowKey + NO_EMAIL;
+      if (e.status !== 400 || !e.data?.email || payload.email === noEmail) throw e;
+      log.error?.(`pocketbase: PocketBase refused the e-mail of user ${rowKey} (${maskEmail(payload.email)}: ${e.data.email.code || e.data.email.message || 'invalid'}); saved without it. Sign-in by password needs it: fix the address.`);
+      return send({ ...payload, email: noEmail });
+    }
+  }
+
   const shaped = (c, name) => c.fields?.some(f => f.name === 'key') && c.fields.some(f => f.name === (name === 'files' ? 'file' : 'data'));
   const ours = (c, name) => (name === 'users' ? c.type === 'auth' : c.type === 'base') && shaped(c, name);
   const schemaOpts = { emailOptional };
+  const PRE_AUTH = 'users_pre_auth';
+
+  // Spec section 1: PocketBase cannot change a collection's type, so a base `users` (the previous
+  // release) is renamed aside, an auth `users` is made, every row is copied with record id = user id,
+  // the copy is read back and compared, and only then is the old one deleted. Each step can be re-run:
+  // a start that stopped anywhere picks up from the renamed source, which is never changed.
+  async function convertUsers() {
+    const cur = await call('GET', '/api/collections/users', { nullOn404: true });
+    if (cur && cur.type === 'base' && shaped(cur, 'users')) {
+      await call('PATCH', '/api/collections/users', { body: { name: PRE_AUTH } });
+      log.log?.(`pocketbase: users renamed to ${PRE_AUTH} for the move to an auth collection`);
+    }
+    const old = await call('GET', `/api/collections/${PRE_AUTH}`, { nullOn404: true });
+    if (!old) return;
+    if (old.type !== 'base' || !shaped(old, 'users')) throw new Error(`pocketbase: a collection named ${PRE_AUTH} exists and is not the old users collection: rename or remove it in the dashboard`);
+    const target = await call('GET', '/api/collections/users', { nullOn404: true });
+    if (!target) { await call('POST', '/api/collections', { body: usersSchema(schemaOpts) }); log.log?.('pocketbase: created collection users (auth)'); }
+    else if (!ours(target, 'users')) throw new Error(`pocketbase: a collection named users already exists and is not one of ours (type ${target.type}), while ${PRE_AUTH} waits to be moved: rename or remove it in the dashboard`);
+    // The main listAll comes later; this one reads the same way.
+    const rowsOf = async coll => {
+      const out = [];
+      for (let page = 1; ; page++) {
+        const j = await call('GET', `/api/collections/${coll}/records?perPage=500&page=${page}&skipTotal=1&sort=pos,key`);
+        out.push(...(j.items || []));
+        if ((j.items || []).length < 500) return out;
+      }
+    };
+    const source = await rowsOf(PRE_AUTH);
+    const userIn = r => JSON.parse(rawOf(r)) || {};
+    for (const r of source) {
+      const at = `/api/collections/users/records/${encodeURIComponent(r.key)}`;
+      const payload = payloadOf('users', r.key, userIn(r), r.pos);
+      const exists = await call('GET', at, { nullOn404: true });
+      await sendUser(r.key, payload, async p => {
+        if (exists) return call('PATCH', at, { body: p });
+        // PocketBase requires a password: a random one nobody knows, as for any new user.
+        const pw = crypto.randomBytes(48).toString('base64url');
+        return call('POST', '/api/collections/users/records', { body: { ...p, id: r.key, password: pw, passwordConfirm: pw } });
+      });
+    }
+    // Read back: the joined user (raw + hidden fields) must be the source's, under the user's id.
+    // The e-mail column is not compared: `raw` holds the address, the column may have been left empty.
+    const copied = new Map((await rowsOf('users')).map(r => [r.key, r]));
+    for (const r of source) {
+      const c = copied.get(r.key);
+      if (!c || c.id !== r.key || JSON.stringify(sortKeys(userOf(c))) !== JSON.stringify(sortKeys(userIn(r)))) {
+        throw new Error(`pocketbase: users did not copy over for ${r.key}; nothing deleted, restart to try again`);
+      }
+    }
+    await call('DELETE', `/api/collections/${PRE_AUTH}`);
+    log.log?.(`pocketbase: users is now an auth collection (${source.length} accounts moved)`);
+  }
+
   for (const name of COLLECTIONS) {
     let have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
-    // Ours from before sign-in moved to PocketBase: a base collection, which cannot change type.
-    if (have && name === 'users' && have.type === 'base' && shaped(have, name)) throw new Error('pocketbase: users needs converting (Task 4)');
+    // Ours from before sign-in moved to PocketBase: a base collection, which cannot change type,
+    // or a move that stopped part-way (the source waits as users_pre_auth).
+    if (name === 'users' && ((have?.type === 'base' && shaped(have, name)) || await call('GET', `/api/collections/${PRE_AUTH}`, { nullOn404: true }))) {
+      await convertUsers();
+      have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
+    }
     if (have && !ours(have, name)) {
       // A fresh PocketBase ships a `users` collection of its own (type auth, for app sign-ins),
       // which takes no rows of ours. Replaced while it is empty; anything else is left to a person.
@@ -330,23 +415,6 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       if ((j.items || []).length < 500) return out;
     }
   }
-  // PocketBase hands a json field back with its keys sorted, so a row is compared in that form:
-  // otherwise the first save after every start rewrites each row (5000 of them for the audit log).
-  const sigOf = payload => JSON.stringify(sortKeys(payload));
-  // A user's payload carries the split (secrets to hidden fields), and an e-mail: a placeholder
-  // when PocketBase insists on one and the account has none.
-  const payloadOf = (coll, rowKey, data, pos, raw = JSON.stringify(data)) => {
-    if (coll !== 'users') return { key: rowKey, pos, raw, data, ...(COLUMNS[coll] ? COLUMNS[coll](data || {}) : {}) };
-    const { pub, legacyPw, secrets } = splitUser(data);
-    const email = str(data?.email, 300) || (emailOptional ? '' : rowKey + NO_EMAIL);
-    return { key: rowKey, pos, raw: JSON.stringify(pub), data: pub, email, legacyPw, secrets, ...COLUMNS.users(data || {}) };
-  };
-  // A row's record as the API wrote it: `raw`, or, for a row without one, its `data`.
-  const rawOf = r => (typeof r.raw === 'string' && r.raw ? r.raw : JSON.stringify(r.data));
-  // A user row back together: `raw` plus the hidden fields. `raw` holds the e-mail the API wrote
-  // (or none); the e-mail column is only a copy, which may be empty or the placeholder (see apply).
-  const userOf = r => orderPw(joinUser(JSON.parse(rawOf(r)) || {}, r.legacyPw, r.secrets));
-
   for (const [field, coll] of DB_PARTS) {
     for (const r of await listAll(coll)) {
       ids.set(rk(coll, r.key), r.id);
@@ -418,15 +486,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       ids.delete(k); sigs.delete(k);
       return;
     }
-    try { await write(op, op.payload); }
-    catch (e) {
-      // PocketBase validates the e-mail column (format, unique). A user it refuses there is still
-      // saved, with the column empty (or the placeholder): db.json, and `raw`, keep the address.
-      const noEmail = emailOptional ? '' : rowKey + NO_EMAIL;
-      if (coll !== 'users' || e.status !== 400 || !e.data?.email || op.payload.email === noEmail) throw e;
-      log.error?.(`pocketbase: PocketBase refused the e-mail of user ${rowKey} (${maskEmail(op.payload.email)}: ${e.data.email.code || e.data.email.message || 'invalid'}); saved without it. Sign-in by password needs it: fix the address.`);
-      await write(op, { ...op.payload, email: noEmail });
-    }
+    if (coll === 'users') await sendUser(rowKey, op.payload, p => write(op, p));
+    else await write(op, op.payload);
     if (!op.blob) sigs.set(k, op.sig);
   }
   async function write(op, payload) {

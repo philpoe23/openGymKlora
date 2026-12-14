@@ -19,7 +19,8 @@
  * field's pattern/min/max, need password + passwordConfirm, hash the password (never returned),
  * hide `hidden` fields from everyone but a superuser, and answer auth-with-password.
  * Unique indexes on one column are enforced (a `WHERE col != ''` one skips empty values), and an
- * index name already used by another collection is refused (SQLite index names are global). Options:
+ * index name already used by another collection is refused (SQLite index names are global). A
+ * collection renamed by PATCH {name} keeps its index names; the indexes move to the new table. Options:
  *   emailOptional (default true)  an empty e-mail is accepted, as on the real binary
  *   authAsGuest   (default false) auth-with-password on a collection with a null authRule works
  *                                 without a superuser token (real: guest 403, superuser 200)
@@ -305,6 +306,8 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         if (body.name && body.name !== name) {
           if (colls.has(body.name)) return err(res, 400, 'An error occurred while validating the submitted data.', { name: { code: 'validation_collection_name_exists', message: 'Collection name must be unique (case insensitive).' } });
           colls.delete(name); c.schema.name = body.name; c.schema.id = c.schema.id || 'pbc_' + body.name; colls.set(body.name, c);
+          // The real binary rewrites each index onto the new table, quoted, and keeps its name.
+          c.schema.indexes = (c.schema.indexes || []).map(sql => sql.replace(/^(\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+)`?(\w+)`?\s+ON\s+`?\w+`?\s*/i, (_, head, n) => `${head}\`${n}\` ON \`${body.name}\` `));
         }
         const taken = body.indexes && indexClash(body.indexes, c);
         if (taken) return err(res, 400, 'An error occurred while validating the submitted data.', { indexes: { code: 'validation_existing_index_name', message: 'Index name ' + taken + ' is already used.' } });

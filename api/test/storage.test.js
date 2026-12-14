@@ -626,12 +626,120 @@ test('pocketbase: credentials and device_links are deleted, and not in COLLECTIO
   s.close();
 });
 
-test('pocketbase: a base users collection of ours (from before) is not used as it is', async t => {
+test('pocketbase: a base users collection that is not ours stops the start, left alone', async t => {
   const pb = await fake(t, { withStockUsers: false });
   const tok = await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json();
-  await fetch(pb.url + '/api/collections', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok.token }, body: JSON.stringify({ name: 'users', fields: [{ name: 'key', type: 'text' }, { name: 'data', type: 'json' }] }) });
-  await assert.rejects(open(pb), /users needs converting/);
-  assert.equal(pb.collection('users').type, 'base');                 // left alone
+  await fetch(pb.url + '/api/collections', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok.token }, body: JSON.stringify({ name: 'users', fields: [{ name: 'title', type: 'text' }] }) });
+  await assert.rejects(open(pb), /not one of ours/);
+  assert.equal(pb.collection('users').type, 'base');
+  assert.equal(pb.collection('users_pre_auth'), null);
+});
+
+// The users collection as the previous release made it (base, our fields, PocketBase's own record ids).
+async function oldShape(pb, users) {
+  const tok = (await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json()).token;
+  const post = (p, b) => fetch(pb.url + p, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify(b) }).then(r => r.json());
+  await fetch(pb.url + '/api/collections/users', { method: 'DELETE', headers: { Authorization: tok } });
+  await post('/api/collections', { name: 'users', type: 'base', fields: [{ name: 'key', type: 'text', required: true }, { name: 'name', type: 'text' }, { name: 'email', type: 'text' }, { name: 'admin', type: 'bool' }, { name: 'pos', type: 'number' }, { name: 'raw', type: 'text', max: 16777216 }, { name: 'data', type: 'json', maxSize: 16777216 }], indexes: ['CREATE UNIQUE INDEX idx_users_key ON users (`key`)'] });
+  let pos = 0;
+  for (const u of users) await post('/api/collections/users/records', { key: u.id, name: u.name, email: u.email || '', admin: u.admin === true, pos: pos++, raw: JSON.stringify(u), data: u });
+  return { tok, post };
+}
+const OLD = [
+  { id: UID, name: 'Ann', email: 'ann@x.test', admin: true, sv: 3, pw: { h: '$scrypt$v=1$ln=15,r=8,p=1$c2FsdA==$a2V5a2V5a2V5a2V5a2V5aw==', set: '2026-01-01T00:00:00.000Z' }, pwReset: { h: 'abc', exp: 1, by: 'x' } },
+  { id: 'Zz9_yx8-WV7utS6r', name: 'Bob', google: 'g-123' }
+];
+
+test('pocketbase: a base users collection is converted to auth, rows and ids kept', async t => {
+  const pb = await fake(t);
+  await oldShape(pb, OLD);
+  const logs = [];
+  const s = await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  assert.equal(pb.collection('users').type, 'auth');
+  assert.equal(pb.collection('users_pre_auth'), null);
+  assert.deepEqual(pb.rows('users').map(r => r.id).sort(), [UID, 'Zz9_yx8-WV7utS6r'].sort());
+  assert.match(row(pb, 'users', UID).legacyPw, /^\$scrypt\$/);
+  assert.deepEqual(row(pb, 'users', UID).secrets, { pwReset: { by: 'x', exp: 1, h: 'abc' } });
+  assert.ok(!row(pb, 'users', UID).raw.includes('scrypt') && !row(pb, 'users', UID).raw.includes('"abc"'));
+  assert.equal(row(pb, 'users', 'Zz9_yx8-WV7utS6r').googleId, 'g-123');
+  assert.ok(pb.passwordOf('users', 'Zz9_yx8-WV7utS6r').length >= 40);  // a random one nobody knows
+  assert.deepEqual(JSON.parse(s.read('db.json')).users, OLD);
+  assert.match(logs.join('\n'), /2 accounts moved/);
+  s.close();
+  // A second start finds nothing to convert and writes nothing.
+  const changes = () => pb.requests.filter(r => r.method !== 'GET' && !r.path.endsWith('/auth-with-password')).length;
+  const before = changes();
+  const again = await open(pb);
+  assert.equal(changes(), before);
+  assert.deepEqual(JSON.parse(again.read('db.json')).users, OLD);
+  again.close();
+});
+
+test('pocketbase: a conversion that stopped after the rename picks up again', async t => {
+  const pb = await fake(t);
+  const { tok } = await oldShape(pb, OLD);
+  await fetch(pb.url + '/api/collections/users', { method: 'PATCH', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify({ name: 'users_pre_auth' }) });
+  const s = await open(pb);
+  assert.equal(pb.collection('users').type, 'auth');
+  assert.equal(pb.collection('users_pre_auth'), null);
+  assert.deepEqual(JSON.parse(s.read('db.json')).users, OLD);
+  s.close();
+});
+
+test('pocketbase: a conversion that stopped half-way through the copy picks up again', async t => {
+  const pb = await fake(t);
+  await oldShape(pb, OLD);
+  pb.fault({ count: 1, status: 'drop', when: r => r.method === 'POST' && r.path.startsWith('/api/collections/users/records') && r.body?.id === 'Zz9_yx8-WV7utS6r' });
+  await assert.rejects(open(pb, { waitMs: 0 }));
+  assert.equal(pb.collection('users_pre_auth').type, 'base');           // the source is still there
+  assert.equal(pb.rows('users').length, 1);
+  const s = await open(pb);
+  assert.deepEqual(JSON.parse(s.read('db.json')).users, OLD);
+  assert.equal(pb.collection('users_pre_auth'), null);
+  s.close();
+});
+
+test('pocketbase: a conversion that stopped before deleting the source picks up again', async t => {
+  const pb = await fake(t);
+  await oldShape(pb, OLD);
+  pb.fault({ count: 1, status: 'drop', when: r => r.method === 'DELETE' && r.path === '/api/collections/users_pre_auth' });
+  await assert.rejects(open(pb, { waitMs: 0 }));
+  assert.equal(pb.rows('users').length, 2);
+  assert.equal(pb.rows('users_pre_auth').length, 2);
+  const s = await open(pb);
+  assert.equal(pb.collection('users_pre_auth'), null);
+  assert.deepEqual(JSON.parse(s.read('db.json')).users, OLD);
+  s.close();
+});
+
+test('pocketbase: a copy that does not match leaves the source in place', async t => {
+  const pb = await fake(t);
+  await oldShape(pb, OLD);
+  // The read-back of the copy shows Bob without his Google account (as if a field were lost).
+  const fetchImpl = async (u, o) => {
+    const res = await fetch(u, o);
+    if (o.method !== 'GET' || !String(u).includes('/api/collections/users/records?')) return res;
+    const j = await res.json();
+    for (const r of j.items || []) if (r.key === 'Zz9_yx8-WV7utS6r') r.raw = r.raw.replace(/,"google":"g-123"/, '');
+    return new Response(JSON.stringify(j), { status: res.status, headers: { 'content-type': 'application/json' } });
+  };
+  await assert.rejects(open(pb, { fetchImpl }), /users did not copy over for Zz9_yx8-WV7utS6r; nothing deleted/);
+  assert.equal(pb.rows('users_pre_auth').length, 2);
+  assert.equal(pb.collection('users_pre_auth').type, 'base');
+});
+
+test('pocketbase: an old user whose e-mail PocketBase refuses is moved without it in the column', async t => {
+  const pb = await fake(t);
+  const twins = [{ id: U1, email: 'same@x.test' }, { id: U2, name: 'Twin', email: 'same@x.test' }];
+  await oldShape(pb, twins);
+  const errors = [];
+  const s = await open(pb, { log: { ...silent, error: m => errors.push(m) } });
+  assert.deepEqual(pb.rows('users').map(r => [r.id, r.email]), [[U1, 'same@x.test'], [U2, '']]);
+  assert.equal(pb.collection('users_pre_auth'), null);
+  assert.match(errors.join('\n'), new RegExp(`e-mail of user ${U2}`));
+  assert.ok(!errors.join('\n').includes('same@x.test'), 'the address is masked');
+  assert.deepEqual(JSON.parse(s.read('db.json')).users, twins);
+  s.close();
 });
 
 test('pocketbase: googleId is unique when set; a user PocketBase refuses is logged as not saved', async t => {
