@@ -1,7 +1,7 @@
 name: opengym
 
 services:
-  # Passkey auth + per-user data (Node, no framework).
+  # E-mail + password / Google sign-in + per-user data (Node, no framework).
   # image: prebuilt (docker compose pull). build: from source (docker compose up --build).
   api:
     image: ghcr.io/duartesantos8/opengym-api:latest
@@ -31,6 +31,8 @@ services:
       - TRUST_PROXY=${TRUST_PROXY:-1}
       # Klora: the web is the staff sign-in only (clients use the phone app). On unless set to 0.
       - STAFF_ONLY_WEB=${STAFF_ONLY_WEB:-1}
+      # Sign-in by e-mail and password, the way everyone signs in (passkeys are gone). On unless set to 0.
+      - PASSWORD_LOGIN=${PASSWORD_LOGIN:-1}
       # Where the records live: pocketbase (Klora's default) or json (the files in ./data, as
       # upstream openGym keeps them). The first start on pocketbase moves the files across and
       # leaves them where they are, as a snapshot. docs/KLORA_COOLIFY.md, "The database".
@@ -72,7 +74,8 @@ services:
     #   - "127.0.0.1:8090:8090"
 
   # Builds the React frontend (multi-stage) and serves it, proxying /api → api
-  # and the exercise animations, which are part of the image. Single origin for passkeys.
+  # and the exercise animations, which are part of the image. Single origin, so the session
+  # cookie and the API share one address.
   web:
     image: ghcr.io/duartesantos8/opengym-web:latest
     build:
