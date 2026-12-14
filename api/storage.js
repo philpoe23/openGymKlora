@@ -12,13 +12,32 @@
 //
 // With PocketBase that is everything the API keeps: the records, the instance's keys (session
 // secret, push keys) and the coach's files as documents, progress photos and custom exercise
-// media as files. In PocketBase the records are rows a person can browse in its dashboard: db.json becomes the
-// users, push_subscriptions and invites collections (one row each), each profile's workout
-// document a workout_state row, and so on. Every row keeps the whole record in its `data` field,
-// which is what the API reads; the other columns (name, email, admin, …) are copies to make the
-// dashboard readable. `users` is a PocketBase auth collection (record id = user id): a user's
-// secrets (the old password hash, reset and e-mail codes) go to hidden fields, never to `data`. Edit rows only with the API stopped: it
-// reads PocketBase once, at start-up, and its next write of a record replaces that row.
+// media as files. In PocketBase the records are rows a person can browse in its dashboard.
+//
+// Typed collections (records.js, RECORD_COLLECTIONS): push_subscriptions and invites (db.json's
+// `subs` and `invites`, one row each), bookings, programs, forms, exercise_videos and
+// exercise_howtos (bookings.json, programs.json, forms.json and videos.json split into one row per
+// item), and training plus training_notes, training_assignments, training_messages,
+// training_goals and form_responses (each training-<uid>.json split the same way). Their columns
+// are the record: real types (date, select, number, json, a `user`/`client` relation to users),
+// read back by decodeItem. Whatever a column cannot hold exactly goes to the row's `extra` json,
+// which wins on read, so nothing is lost. A split document's own fields (the parts that are not
+// one of its lists, e.g. forms.json's `seeded`) are its meta: a `meta:<document>` row in
+// `documents` for the four library files, the `training` row (key = uid) for a coaching record.
+// `pos` keeps each list's order.
+//
+// The other collections keep the whole record as text in `raw` (and as json in `data`, for
+// browsing): users (the API reads `raw`; the other columns are copies), workout_state,
+// photo_albums, and documents for everything else (keys, coach files, the migration marker, the
+// meta rows).
+// `users` is a PocketBase auth collection (record id = user id): a user's secrets (the old
+// password hash, reset and e-mail codes) go to hidden fields, never to `data`.
+//
+// A database from before the typed collections (blob rows in push_subscriptions, invites,
+// training, and documents rows for the four library files) is converted once at start-up
+// (convertRecords): a `pre_records_*.zip` backup, copy, read back, compare, and only then the
+// source is deleted. Edit rows only with the API stopped: it reads PocketBase once, at start-up,
+// and its next write of a record replaces that row.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';

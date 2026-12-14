@@ -136,6 +136,50 @@ unchanged. **Going back to the previous release is not supported**: passkeys and
 collection are gone, and the previous release cannot read the new one. To undo, restore the backup
 you took.
 
+### Release notes: records as typed tables
+
+On its first start this release turns the server's records into proper tables, one row per
+record with real columns: push subscriptions, invites, bookings, the program and form libraries,
+exercise videos and how-to steps, and each client's coaching record (notes, assigned programs,
+messages, goals, form answers). Nothing changes in the apps, and everyone stays signed in.
+
+What happens, all by itself:
+
+1. If there is anything to convert, the API first makes a PocketBase backup named
+   `pre_records_<date>_<time>.zip` (UTC), and logs
+   `pocketbase: made backup pre_records_… before converting the records`. It is made once, never
+   again on later starts. The nightly rotation does not remove it: once you are happy with the
+   release, delete it in the dashboard (**Settings → Backups**). If the backup cannot be made, the
+   log says `pocketbase: could not make a backup before converting the records (…)` and the
+   conversion goes on (nothing is deleted before it is checked); take one by hand from the
+   dashboard if you want one.
+2. `push_subscriptions`, `invites` and `training` are renamed to `<name>_pre_records`, copied into
+   the new tables (for `training`, also `training_notes`, `training_assignments`,
+   `training_messages`, `training_goals` and `form_responses`), read back and compared, and only
+   then deleted. The log says `pocketbase: <name> is now typed (N records)`.
+3. The `bookings.json`, `programs.json`, `forms.json` and `videos.json` rows of `documents` are
+   copied into `bookings`, `programs`, `forms`, `exercise_videos` and `exercise_howtos`, checked,
+   and then deleted. The log says `pocketbase: <file> moved into <tables> (N records)`.
+
+Later starts find nothing to convert and say nothing about it.
+
+If the start stops, nothing has been deleted, and the log line says what to do:
+
+- `… did not copy over (…); nothing deleted, restart to try again`, or PocketBase could not be
+  reached: restart `api`. The conversion picks up where it stopped.
+- `pocketbase: <table>/<key> could not be copied from <source> (…)`: PocketBase refused one
+  record. Fix that row in the dashboard (with `api` stopped) and restart.
+- `… is not valid JSON and cannot be moved into typed rows`: that source row was edited by hand.
+  Fix or restore it, then restart.
+- `a collection named <name>_pre_records exists and is not the old <name> collection`, or
+  `a collection named <name> already exists and is not one of ours`: a collection with that name
+  was made by hand. Rename or remove it in the dashboard, then restart.
+
+**Going back to the previous release** needs the `pre_records_*.zip` backup: restore it
+(**Settings → Backups → Restore**), then deploy the previous release. The previous release does
+not start on the converted database (it stops with `push_subscriptions … is not one of ours`)
+rather than write into it, and anything saved since the conversion is lost with the restore.
+
 ### Accounts and passwords
 
 - `users` is PocketBase's **auth** collection: one record per account, and the record's id is the
@@ -179,7 +223,9 @@ plain words).
 PocketBase makes its own backup every night at 03:00 UTC and keeps the last 7, as zip files in
 `pb_data/backups/` (the API turns this on when no schedule is set; change the time with
 `PB_BACKUP_CRON`, or in the dashboard under **Settings → Backups**, which can also send them to
-S3). They sit on the same disk as the database, so copy them off the server too. They hold
+S3). A backup the API made itself before converting the database (`pre_records_*.zip`, see the
+release notes above) is not part of the rotation: it stays until you delete it. They sit on the
+same disk as the database, so copy them off the server too. They hold
 everything, keys included, so keep the copies somewhere private. For example a Coolify scheduled task or a nightly cron on the server, run
 from the app's folder (the **Storages** tab shows it), some time after 03:00 UTC:
 
@@ -194,10 +240,20 @@ in the dashboard, or with `pocketbase` stopped, unzip a backup into an empty `pb
 ### Viewing the database
 
 PocketBase has a dashboard at `/_/`; sign in with `PB_ADMIN_EMAIL` and `PB_ADMIN_PASSWORD`. Each
-kind of record is a collection (users, workout_state, bookings, …), one row per record. The
-whole record is in the row's `raw` field (and, for browsing, `data`), which is what the API reads;
-the other columns are copies to make the table readable. For `users`, see "Accounts and passwords"
-above.
+kind of record is a collection (users, workout_state, bookings, …), one row per record.
+
+- **Typed tables:** `push_subscriptions`, `invites`, `bookings`, `programs`, `forms`,
+  `exercise_videos`, `exercise_howtos`, `training`, `training_notes`, `training_assignments`,
+  `training_messages`, `training_goals` and `form_responses`. Their columns are the record, which
+  is what the API reads. `user` (and a booking's `client`) links to the account in `users`. A
+  value a column cannot hold exactly is kept in the row's `extra` field instead, and `extra` wins
+  over the column; it is usually empty. `pos` keeps the order of a list. The
+  `meta:bookings.json`-style rows in `documents` hold what is left of each library file (for
+  example whether the starting forms were added).
+- **Whole-record rows:** `users`, `workout_state`, `photo_albums` and `documents` still keep the
+  whole record in the row's `raw` field (and, for browsing, `data`), which is what the API reads;
+  their other columns are copies to make the table readable. For `users`, see "Accounts and
+  passwords" above.
 
 > **Look, don't edit, while the API runs.** The API reads the whole database once, when it starts,
 > and keeps it in memory. A change made in the dashboard while `api` is running is not seen by it,

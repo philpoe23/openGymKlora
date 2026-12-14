@@ -1,6 +1,6 @@
 # Server records as typed tables (sub-project #2 of 4)
 
-Date: 2026-12-14. Status: designed, not implemented. Branch: klora/pocketbase-records.
+Date: 2026-12-14. Status: implemented on branch klora/pocketbase-records (2026-12-14), including the end-to-end run against the real PocketBase binary (section 7). Branch: klora/pocketbase-records.
 
 The four sub-projects that make Klora's database PocketBase-native:
 
