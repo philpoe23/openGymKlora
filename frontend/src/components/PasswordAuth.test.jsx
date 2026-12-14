@@ -358,7 +358,7 @@ describe('Settings → Sign-in e-mail', () => {
     const input = byPlaceholder(host, 'E-mail address')
     expect(input.type).toBe('email')
     expect(input.getAttribute('autocomplete')).toBe('email')
-    expect(host.textContent).toContain('We never send anything to it')
+    expect(host.textContent).toContain('a reset link can be sent to it')
     type(input, 'not an address')
     await submit(host)
     expect(alertText(host)).toBe('That is not an e-mail address.')

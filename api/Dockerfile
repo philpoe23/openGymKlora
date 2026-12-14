@@ -20,7 +20,7 @@ ARG BUILD_DATE=unknown
 
 LABEL maintainer="Duarte Santos https://gitlab.com/DuarteSantos8" \
     org.opencontainers.image.title="opengym-api" \
-    org.opencontainers.image.description="Backend for Self-hosted gym & body-weight tracker — plan routines, log workouts (supersets & cardio too), track your weight and progress, passkey login. Your data, your server." \
+    org.opencontainers.image.description="Backend for Self-hosted gym & body-weight tracker — plan routines, log workouts (supersets & cardio too), track your weight and progress, e-mail and password sign-in. Your data, your server." \
     org.opencontainers.image.source="https://gitlab.com/DuarteSantos8/opengym" \
     org.opencontainers.image.url="https://gitlab.com/DuarteSantos8/opengym/container_registry" \
     org.opencontainers.image.documentation="https://gitlab.com/DuarteSantos8/opengym#readme" \
@@ -37,7 +37,7 @@ WORKDIR /app
 RUN apk upgrade --no-cache
 
 # The unprivileged user Coach jobs drop to. Its uid cannot read /data, which is the control that
-# keeps a provider runtime away from users, passkeys and the session secret.
+# keeps a provider runtime away from users, password hashes and the session secret.
 #
 # Not optional, and not only for the real providers: canDropPrivileges() fails closed on Linux,
 # so in an image without this user *every* job is refused with "no `coach` user exists in this

@@ -423,7 +423,7 @@ export function EmailSheet({ status, close, done }) {
   return <>
     <h3>{status.email ? t('Change sign-in e-mail') : t('Add a sign-in e-mail')}</h3>
     <div className="muted small" style={{ marginBottom: 14 }}>
-      {t('Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.')}
+      {t('Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.')}
     </div>
     {step === 'edit' ? <>
       <form onSubmit={next} noValidate>

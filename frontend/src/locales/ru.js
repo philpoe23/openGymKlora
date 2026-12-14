@@ -317,7 +317,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'Не задан. Позволяет входить по e-mail вместо имени.',
   'Change sign-in e-mail': 'Изменить e-mail для входа',
   'Add a sign-in e-mail': 'Добавить e-mail для входа',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'Вводите его в «Войти по паролю» вместо имени профиля. Мы ничего на него не отправляем; забытый пароль по-прежнему сбрасывает ваш админ.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'Адрес e-mail',
   'That is already your sign-in e-mail.': 'Это уже ваш e-mail для входа.',
   'E-mail saved': 'E-mail сохранён',

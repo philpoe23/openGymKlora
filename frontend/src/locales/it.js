@@ -325,7 +325,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'Non impostata. Ti permette di accedere con un’e-mail invece che con il tuo nome.',
   'Change sign-in e-mail': 'Cambia e-mail di accesso',
   'Add a sign-in e-mail': 'Aggiungi un’e-mail di accesso',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'Inseriscila in «Accedi con password» al posto del nome del profilo. Non le inviamo mai nulla; una password dimenticata la reimposta sempre il tuo admin.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'Indirizzo e-mail',
   'That is already your sign-in e-mail.': 'È già la tua e-mail di accesso.',
   'E-mail saved': 'E-mail salvata',

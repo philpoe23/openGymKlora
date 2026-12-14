@@ -356,7 +356,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'সেট করা নেই। নামের বদলে ই-মেইল দিয়ে সাইন ইন করতে দেয়।',
   'Change sign-in e-mail': 'সাইন-ইন ই-মেইল বদলান',
   'Add a sign-in e-mail': 'সাইন-ইন ই-মেইল যোগ করুন',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': '“পাসওয়ার্ড দিয়ে সাইন ইন করুন”-এ প্রোফাইলের নামের বদলে এটি লিখুন। আমরা এতে কখনো কিছু পাঠাই না; পাসওয়ার্ড ভুলে গেলে এখনও আপনার অ্যাডমিনই রিসেট করবেন।',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'ই-মেইল ঠিকানা',
   'That is already your sign-in e-mail.': 'এটি ইতিমধ্যে আপনার সাইন-ইন ই-মেইল।',
   'E-mail saved': 'ই-মেইল সেভ হয়েছে',

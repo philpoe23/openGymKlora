@@ -325,7 +325,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': '설정 안 됨. 이름 대신 이메일로 로그인할 수 있게 해 줘요.',
   'Change sign-in e-mail': '로그인 이메일 변경',
   'Add a sign-in e-mail': '로그인 이메일 추가',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': '"비밀번호로 로그인"에서 프로필 이름 대신 입력하세요. 이 주소로는 아무것도 보내지 않으며, 비밀번호를 잊으면 여전히 관리자가 재설정합니다.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': '이메일 주소',
   'That is already your sign-in e-mail.': '이미 로그인 이메일로 설정되어 있습니다.',
   'E-mail saved': '이메일 저장됨',

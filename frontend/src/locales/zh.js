@@ -325,7 +325,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': '未设置。设置后可以用邮箱代替名字登录。',
   'Change sign-in e-mail': '更改登录邮箱',
   'Add a sign-in e-mail': '添加登录邮箱',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': '在“用密码登录”中用它代替档案名字。我们不会向它发送任何邮件；忘记密码仍由管理员重置。',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': '邮箱地址',
   'That is already your sign-in e-mail.': '这已经是你的登录邮箱。',
   'E-mail saved': '邮箱已保存',

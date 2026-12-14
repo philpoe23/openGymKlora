@@ -330,7 +330,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'Nincs beállítva. Lehetővé teszi, hogy a neved helyett e-maillel jelentkezz be.',
   'Change sign-in e-mail': 'Bejelentkezési e-mail módosítása',
   'Add a sign-in e-mail': 'Bejelentkezési e-mail hozzáadása',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'A „Bejelentkezés jelszóval” képernyőn a profilod neve helyett ezt írd be. Soha nem küldünk rá semmit; elfelejtett jelszót továbbra is az adminod állít vissza.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'E-mail-cím',
   'That is already your sign-in e-mail.': 'Ez már a bejelentkezési e-mailed.',
   'E-mail saved': 'E-mail mentve',

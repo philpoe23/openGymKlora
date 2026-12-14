@@ -325,7 +325,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'Não definido. Permite iniciar sessão com um e-mail em vez do teu nome.',
   'Change sign-in e-mail': 'Alterar e-mail de início de sessão',
   'Add a sign-in e-mail': 'Adicionar um e-mail de início de sessão',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'Escreve-o em «Iniciar sessão com palavra-passe» em vez do nome do teu perfil. Nunca lhe enviamos nada; uma palavra-passe esquecida continua a ser reposta pelo teu admin.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'Endereço de e-mail',
   'That is already your sign-in e-mail.': 'Esse já é o teu e-mail de início de sessão.',
   'E-mail saved': 'E-mail guardado',

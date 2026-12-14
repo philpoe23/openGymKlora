@@ -350,7 +350,7 @@ export const PT_BR_OVERRIDES = {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'Não definido. Permite entrar com um e-mail em vez do seu nome.',
   'Change sign-in e-mail': 'Alterar e-mail de login',
   'Add a sign-in e-mail': 'Adicionar um e-mail de login',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'Digite-o em “Entrar com senha” em vez do nome do seu perfil. Nunca enviamos nada para ele; uma senha esquecida continua sendo redefinida pelo seu admin.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'Endereço de e-mail',
   'That is already your sign-in e-mail.': 'Esse já é o seu e-mail de login.',
   'E-mail saved': 'E-mail salvo',

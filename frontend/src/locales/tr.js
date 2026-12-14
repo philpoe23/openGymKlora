@@ -325,7 +325,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'Belirlenmedi. İsmin yerine bir e-postayla giriş yapmanı sağlar.',
   'Change sign-in e-mail': 'Giriş e-postasını değiştir',
   'Add a sign-in e-mail': 'Giriş e-postası ekle',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': '“Şifreyle giriş yap” ekranında profil adının yerine bunu yaz. Bu adrese asla bir şey göndermeyiz; unutulan şifreyi yine yöneticin sıfırlar.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'E-posta adresi',
   'That is already your sign-in e-mail.': 'Bu zaten giriş e-postan.',
   'E-mail saved': 'E-posta kaydedildi',

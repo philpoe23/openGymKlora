@@ -2333,8 +2333,8 @@ const routes = {
     const admin = requireAdmin(req, res); if (!admin) return;
     const body = await readBody(req);
     let code;
-    // 16 hex chars = 64 bits, up from 8 chars / 32 bits. Signup has no rate limiting by
-    // design (that's the reverse proxy's job) and sign-up tells a caller whether a
+    // 16 hex chars = 64 bits, up from 8 chars / 32 bits. Password sign-up counts wrong
+    // codes per address ('signup' in rate-limit.js), Google sign-up does not, and sign-up tells a caller whether a
     // code is good, so the code itself has to be the thing that isn't worth guessing. Codes already
     // in db.json keep working — validation is an exact string compare, never a length or format check.
     do { code = crypto.randomBytes(8).toString('hex').toUpperCase(); } while (db.invites.some(i => i.code === code));

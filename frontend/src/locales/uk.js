@@ -1502,7 +1502,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'Не задано. Дає змогу входити з e-mail замість імені.',
   'Change sign-in e-mail': 'Змінити e-mail для входу',
   'Add a sign-in e-mail': 'Додати e-mail для входу',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'Вводь його в «Увійти з паролем» замість назви профілю. Ми ніколи нічого на нього не надсилаємо; забутий пароль і далі скидає твій адмін.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'Адреса e-mail',
   'That is already your sign-in e-mail.': 'Це вже твій e-mail для входу.',
   'E-mail saved': 'E-mail збережено',

@@ -330,7 +330,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'ยังไม่ได้ตั้ง ช่วยให้เข้าสู่ระบบด้วยอีเมลแทนชื่อได้',
   'Change sign-in e-mail': 'เปลี่ยนอีเมลสำหรับเข้าสู่ระบบ',
   'Add a sign-in e-mail': 'เพิ่มอีเมลสำหรับเข้าสู่ระบบ',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'พิมพ์อีเมลนี้ที่ “เข้าสู่ระบบด้วยรหัสผ่าน” แทนชื่อโปรไฟล์ เราไม่ส่งอะไรไปที่อีเมลนี้เลย ถ้าลืมรหัสผ่าน แอดมินยังคงเป็นผู้รีเซ็ตให้',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'ที่อยู่อีเมล',
   'That is already your sign-in e-mail.': 'นี่เป็นอีเมลสำหรับเข้าสู่ระบบของคุณอยู่แล้ว',
   'E-mail saved': 'บันทึกอีเมลแล้ว',

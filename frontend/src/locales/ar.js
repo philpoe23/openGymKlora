@@ -1560,7 +1560,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': 'غير معيّن. يتيح لك تسجيل الدخول ببريد إلكتروني بدلًا من اسمك.',
   'Change sign-in e-mail': 'تغيير بريد تسجيل الدخول',
   'Add a sign-in e-mail': 'إضافة بريد لتسجيل الدخول',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': 'اكتبه في «تسجيل الدخول بكلمة المرور» بدلًا من اسم ملفك الشخصي. لا نرسل إليه أي شيء أبدًا؛ وكلمة المرور المنسية يعيد المشرف تعيينها كما من قبل.',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': 'عنوان البريد الإلكتروني',
   'That is already your sign-in e-mail.': 'هذا هو بريد تسجيل الدخول الخاص بك بالفعل.',
   'E-mail saved': 'تم حفظ البريد الإلكتروني',

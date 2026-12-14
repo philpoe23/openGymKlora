@@ -809,8 +809,8 @@ export async function migrateFiles(files, pb, { reopen, log = console } = {}) {
       return [...byId.values()].sort().join('\n');
     }
     const v = JSON.parse(t);
-    // Read back from rows, db.json always has every list (an older file may lack one). The
-    // passkey lists (creds, deviceLinks) are no longer rows: they go to db.extra and back as they were.
+    // Read back from rows, db.json always has every list (an older file may lack one). An older
+    // file's passkey lists (creds, deviceLinks) are not rows: they ride in db.extra, and the server drops them on load.
     if (k === 'db.json') for (const [f] of DB_PARTS) if (!Array.isArray(v[f])) v[f] = [];
     return JSON.stringify(sortKeys(v));
   };

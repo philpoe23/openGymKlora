@@ -321,7 +321,7 @@ export default {
   'Not set. Lets you sign in with an e-mail instead of your name.': '未設定。設定後可用電子郵件代替名稱登入。',
   'Change sign-in e-mail': '變更登入電子郵件',
   'Add a sign-in e-mail': '新增登入電子郵件',
-  'Type it at “Sign in with password” instead of your profile name. We never send anything to it; a forgotten password is still reset by your admin.': '在「使用密碼登入」時用它代替個人檔案名稱。我們不會寄任何東西給它；忘記密碼仍須由管理員重設。',
+  'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.': 'Type it at “Sign in with password” instead of your profile name. If you forget your password, a reset link can be sent to it.',
   'E-mail address': '電子郵件地址',
   'That is already your sign-in e-mail.': '這已經是你的登入電子郵件。',
   'E-mail saved': '電子郵件已儲存',
