@@ -194,8 +194,9 @@ export const RECORD_COLLECTIONS = {
     iso('createdAt', ABSENT, 'created')
   ], indexes: ['user'] },
   // db.json `invites`, key = code. createdBy/usedBy stay text: an emptied usedBy would make a used code good again.
+  // note: server.js always writes one ('' without), so an empty column reads back as ''.
   invites: { cols: [
-    text('code', 200), text('note', 1000, ABSENT), text('createdBy', 100, ABSENT), iso('createdAt', ABSENT, 'created'),
+    text('code', 200), text('note', 1000), text('createdBy', 100, ABSENT), iso('createdAt', ABSENT, 'created'),
     text('usedBy', 100, ABSENT), iso('usedAt', ABSENT)
   ], indexes: [] },
   // bookings.json `slots`

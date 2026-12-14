@@ -111,7 +111,7 @@ ISO string and the column is a `date`. "→ null/0/absent" says what an empty co
   `deviceId` text max 200 → absent; `createdAt` date iso ← `created` → absent.
 
 **`invites`** (db.json `invites`), key = `code`
-- `code` text max 200; `note` text max 1000 → absent; `createdBy` text max 100 → absent;
+- `code` text max 200; `note` text max 1000 → `''` (server.js always writes one, `''` without); `createdBy` text max 100 → absent;
   `createdAt` date iso ← `created` → absent; `usedBy` text max 100 → absent; `usedAt` date iso → absent.
   (`revoked`, found in older data, rides in `extra`.)
 

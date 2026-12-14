@@ -196,6 +196,17 @@ test('collections: an invite keeps used-by as text, even for an account that is 
   assert.equal(encodeItem('invites', inv, kctx).columns.usedBy, 'gone-user-000001');
 });
 
+test('collections: an invite made without a note (server.js writes note: \'\') needs no extra', () => {
+  const inv = { code: 'X2', note: '', createdBy: U, created: '2026-12-14T09:00:00.000Z' };
+  const e = encodeItem('invites', inv, kctx);
+  assert.equal(e.extra, null);
+  assert.equal(e.columns.note, '');
+  assert.deepEqual(back('invites', inv), inv);
+  // One with no note at all still reads back without it.
+  const bare = { code: 'X3' };
+  assert.deepEqual(back('invites', bare), bare);
+});
+
 import { shapeOf, splitDoc, joinDoc } from '../records.js';
 const same = (a, b, m) => assert.deepEqual(a, b, m);
 const rejoin = (shape, doc, owner) => { const { meta, rows } = splitDoc(shape, doc, owner); return joinDoc(shape, meta, rows); };
