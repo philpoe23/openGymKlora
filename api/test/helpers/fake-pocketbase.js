@@ -15,6 +15,8 @@
  *   pb.requests                  -> [{ method, path }] seen so far
  *   pb.passwordOf(coll, id)      -> the plain password last set on an auth-collection record (test only)
  *   pb.backups()                 -> the names of the backups made through POST /api/backups
+ *   pb.tamper(coll, fn)          -> fn(row) changes each row of `coll` after a create or update is
+ *                                   stored, as if PocketBase altered it (tamper(coll, null) stops it)
  *
  * Auth collections (type 'auth') get the system fields, take a client `id` that fits the id
  * field's pattern/min/max, need password + passwordConfirm, hash the password (never returned),
@@ -86,6 +88,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
   const faults = [];
   const requests = [];
   const backups = [];               // { key, size, modified }
+  const tampers = new Map();        // collection name -> fn(row), applied after a create or update
   let isDown = false;
   let settings = {
     meta: { appName: 'Acme', appURL: 'http://localhost:8090', senderName: 'Support', senderAddress: 'support@example.com', hideControls: false },
@@ -312,6 +315,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         const bad = assign(c, rec, body, true) || (c.schema.type === 'auth' ? authChecks(c, rec, body, true) : null);
         if (bad) { c.files.delete(rec.id); return err(res, 400, 'Failed to create record.', bad); }
         c.rows.set(rec.id, rec);
+        tampers.get(c.schema.name)?.(rec);
         if (c.schema.type === 'auth') passwords.set(c.schema.name + '\0' + rec.id, { hash: sha(body.password), plain: body.password });
         return send(res, 200, strip(c, rec, true));
       }
@@ -324,6 +328,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         const bad = assign(c, next, body, false) || (c.schema.type === 'auth' ? authChecks(c, next, body, false) : null);
         if (bad) { if (oldFile) c.files.set(id, oldFile); return err(res, 400, 'Failed to update record.', bad); }
         c.rows.set(id, next);
+        tampers.get(c.schema.name)?.(next);
         if (c.schema.type === 'auth' && body.password !== undefined) passwords.set(c.schema.name + '\0' + id, { hash: sha(body.password), plain: body.password });
         return send(res, 200, strip(c, next, true));
       }
@@ -416,6 +421,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
       faults.push({ count, status, message, when });
     },
     clearFaults() { faults.length = 0; },
+    tamper(coll, fn) { if (fn) tampers.set(coll, fn); else tampers.delete(coll); },
     down(v = true) { isDown = v; },
     expireTokens() { tokens.clear(); },
     close() { server.closeAllConnections?.(); return new Promise(r => server.close(() => r())); }

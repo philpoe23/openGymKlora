@@ -1102,3 +1102,127 @@ test('pocketbase: the auth users collection has the sign-in alert e-mail off, pa
   await open(pb);                                                        // a third start changes nothing
   assert.equal(changes(), before);
 });
+
+/* ------------------------------------------------------------------ converting the records (spec section 4) */
+
+const suToken = async pb => (await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json()).token;
+// The previous release's shape: one `documents` row per library, the record in raw/data.
+async function seedOldDoc(pb, key, value, { raw = JSON.stringify(value) } = {}) {
+  if (!pb.collection('documents')) (await open(pb)).close();      // creates documents etc.; then the old row goes in by hand
+  const tok = await suToken(pb);
+  const r = await fetch(pb.url + '/api/collections/documents/records', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify({ key, pos: 0, raw, data: value }) });
+  assert.equal(r.status, 200);
+}
+const OLD_BOOKINGS = { slots: [{ id: 'b_1', start: 1765706400000, minutes: 30, kind: 'session', note: 'x', client: null, by: null, bookedAt: null, created: 1 }] };
+
+test('pocketbase: an old bookings.json row is converted, checked, then deleted', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  await seedOldDoc(pb, 'forms.json', { forms: [], seeded: true });
+  const logs = [];
+  const s = await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  assert.deepEqual(JSON.parse(s.read('bookings.json')), OLD_BOOKINGS);
+  assert.deepEqual(JSON.parse(s.read('forms.json')), { forms: [], seeded: true });
+  assert.equal(row(pb, 'documents', 'bookings.json'), undefined);
+  assert.equal(row(pb, 'documents', 'forms.json'), undefined);
+  assert.equal(row(pb, 'bookings', 'b_1').note, 'x');
+  assert.ok(row(pb, 'documents', 'meta:bookings.json'));
+  assert.match(logs.join('\n'), /pocketbase: bookings\.json moved into bookings \(1 records\)/);
+  s.close();
+  const changes = () => pb.requests.filter(r => r.method !== 'GET' && !r.path.endsWith('/auth-with-password')).length;
+  const before = changes();
+  const again = await open(pb);                 // nothing left to convert
+  assert.equal(changes(), before);
+  assert.deepEqual(JSON.parse(again.read('bookings.json')), OLD_BOOKINGS);
+});
+
+test('pocketbase: the four documents of every shape convert, videos as maps', async t => {
+  const pb = await fake(t);
+  const s0 = await open(pb);
+  s0.write('db.json', JSON.stringify({ users: [{ id: U1, name: 'A', email: 'a@x.io' }], subs: [], invites: [] }));
+  await s0.idle();
+  const docs = {
+    'bookings.json': { slots: [{ id: 'b_1', start: 1765706400000, minutes: 30, kind: 'session', note: '', client: U1, by: 'client', bookedAt: 1765706400001, created: 1 }, { id: 'b_2', start: 1765706400000, minutes: 45, kind: 'consult', note: '', client: 'gone-user-000001', by: 'trainer', bookedAt: 2, created: 2 }] },
+    'programs.json': { programs: [{ id: 'p1', owner: U1, name: 'P', note: '', bundle: { routines: [] }, created: 1, updated: 2 }], odd: 1 },
+    'forms.json': { forms: [{ id: 'f1', title: 'T', description: '', fields: [], published: true, repeat: false, onboarding: false, created: 1, updated: 1 }], seeded: true },
+    'videos.json': { videos: { ex1: { url: 'https://v/1', at: 1 } }, howto: { ex2: { steps: ['a'], at: 2 } } }
+  };
+  for (const [k, v] of Object.entries(docs)) await seedOldDoc(pb, k, v);
+  const s = await open(pb);
+  for (const [k, v] of Object.entries(docs)) { assert.deepEqual(JSON.parse(s.read(k)), v, k); assert.equal(row(pb, 'documents', k), undefined, k); }
+  assert.equal(row(pb, 'bookings', 'b_1').client, U1);
+  assert.equal(row(pb, 'bookings', 'b_2').client, '');                   // no such account: kept in extra
+  assert.equal(row(pb, 'exercise_videos', 'ex1').url, 'https://v/1');
+  assert.deepEqual(pb.rows('bookings').map(r => r.pos), [0, 1]);
+});
+
+test('pocketbase: a document conversion that stopped half-way picks up again', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  pb.fault({ count: 1, status: 500, when: r => r.method === 'DELETE' && r.path.startsWith('/api/collections/documents/records') });
+  await assert.rejects(open(pb));            // copied, not deleted
+  assert.ok(row(pb, 'documents', 'bookings.json'));
+  assert.ok(row(pb, 'bookings', 'b_1'));
+  const s = await open(pb);
+  assert.deepEqual(JSON.parse(s.read('bookings.json')), OLD_BOOKINGS);
+  assert.equal(row(pb, 'documents', 'bookings.json'), undefined);
+});
+
+test('pocketbase: a document conversion that stopped in the middle of its copy copies again from the source', async t => {
+  const pb = await fake(t);
+  const two = { slots: [OLD_BOOKINGS.slots[0], { ...OLD_BOOKINGS.slots[0], id: 'b_2', note: 'y' }] };
+  await seedOldDoc(pb, 'bookings.json', two);
+  let n = 0;
+  pb.fault({ count: 1, status: 'drop', when: r => r.method === 'POST' && r.path === '/api/collections/bookings/records' && ++n === 2 });
+  await assert.rejects(open(pb, { waitMs: 0 }));
+  assert.deepEqual(pb.rows('bookings').map(r => r.key), ['b_1']);       // one row in, no meta row yet
+  assert.equal(row(pb, 'documents', 'meta:bookings.json'), undefined);
+  const s = await open(pb);
+  assert.deepEqual(JSON.parse(s.read('bookings.json')), two);
+  assert.equal(row(pb, 'documents', 'bookings.json'), undefined);
+});
+
+test('pocketbase: an old document row left behind by a typed write is stale: deleted, not converted', async t => {
+  const pb = await fake(t);
+  const s0 = await open(pb);
+  const now = { slots: [{ ...OLD_BOOKINGS.slots[0], id: 'b_9', note: 'newer' }] };
+  s0.write('bookings.json', JSON.stringify(now));
+  await s0.idle();
+  s0.close();
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);                  // its delete did not land
+  const logs = [];
+  const s = await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  assert.deepEqual(JSON.parse(s.read('bookings.json')), now);
+  assert.equal(row(pb, 'documents', 'bookings.json'), undefined);
+  assert.deepEqual(pb.rows('bookings').map(r => r.key), ['b_9']);
+  assert.match(logs.join('\n'), /bookings\.json in documents is older than its typed rows/);
+});
+
+test('pocketbase: a document copy that does not read back the same leaves the source', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  // PocketBase "changes" the note on the way in, so the read-back differs.
+  pb.tamper('bookings', r => { r.note = 'changed'; });
+  await assert.rejects(open(pb), /pocketbase: bookings\.json did not copy over \(bookings\/b_1\); nothing deleted, restart to try again/);
+  assert.ok(row(pb, 'documents', 'bookings.json'));
+  assert.equal(row(pb, 'documents', 'meta:bookings.json'), undefined);
+  await assert.rejects(open(pb), /did not copy over/);                  // and again: the source stays
+  assert.ok(row(pb, 'documents', 'bookings.json'));
+  pb.tamper('bookings', null);
+  assert.deepEqual(JSON.parse((await open(pb)).read('bookings.json')), OLD_BOOKINGS);
+});
+
+test('pocketbase: an old document that is not JSON stops the start, nothing deleted', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'videos.json', null, { raw: '{"videos":' });
+  await assert.rejects(open(pb), /^Error: pocketbase: videos\.json in documents is not valid JSON and cannot be moved into typed rows; nothing was deleted\. Look at that row in the dashboard\.$/);
+  assert.ok(row(pb, 'documents', 'videos.json'));
+});
+
+test('pocketbase: a row PocketBase refuses stops the document conversion, naming it', async t => {
+  const pb = await fake(t);
+  await seedOldDoc(pb, 'bookings.json', OLD_BOOKINGS);
+  pb.fault({ count: 1, status: 400, when: r => r.method === 'POST' && r.path === '/api/collections/bookings/records' });
+  await assert.rejects(open(pb), /pocketbase: bookings\/b_1 could not be copied from bookings\.json \(PocketBase POST .*400.*\); nothing was deleted/);
+  assert.ok(row(pb, 'documents', 'bookings.json'));
+});

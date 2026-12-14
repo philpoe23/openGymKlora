@@ -319,6 +319,21 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const schemaOpts = { emailOptional, usersId: null };
   const PRE_AUTH = 'users_pre_auth';
 
+  // Every row of a collection, a page at a time, in the order the API keeps them.
+  async function rowsOf(coll, sort = 'pos,key') {
+    const out = [];
+    for (let page = 1; ; page++) {
+      const j = await call('GET', `/api/collections/${coll}/records?perPage=500&page=${page}&skipTotal=1&sort=${sort}`);
+      out.push(...(j.items || []));
+      if ((j.items || []).length < 500) return out;
+    }
+  }
+  /** The row of `coll` whose key is `rowKey`, or null. */
+  async function rowByKey(coll, rowKey) {
+    const j = await call('GET', `/api/collections/${coll}/records?perPage=1&skipTotal=1&filter=${encodeURIComponent('key=' + quote(rowKey))}`);
+    return j.items?.[0] || null;
+  }
+
   // Spec section 1: PocketBase cannot change a collection's type, so a base `users` (the previous
   // release) is renamed aside, an auth `users` is made, every row is copied with record id = user id,
   // the copy is read back and compared, and only then is the old one deleted. Each step can be re-run:
@@ -335,15 +350,6 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     const target = await call('GET', '/api/collections/users', { nullOn404: true });
     if (!target) { await call('POST', '/api/collections', { body: usersSchema(schemaOpts) }); log.log?.('pocketbase: created collection users (auth)'); }
     else if (!ours(target, 'users')) throw new Error(`pocketbase: a collection named users already exists and is not one of ours (type ${target.type}), while ${PRE_AUTH} waits to be moved: rename or remove it in the dashboard`);
-    // The main listAll comes later; this one reads the same way.
-    const rowsOf = async coll => {
-      const out = [];
-      for (let page = 1; ; page++) {
-        const j = await call('GET', `/api/collections/${coll}/records?perPage=500&page=${page}&skipTotal=1&sort=pos,key`);
-        out.push(...(j.items || []));
-        if ((j.items || []).length < 500) return out;
-      }
-    };
     const source = await rowsOf(PRE_AUTH);
     const userIn = r => JSON.parse(rawOf(r)) || {};
     for (const r of source) {
@@ -374,6 +380,97 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     }
     await call('DELETE', `/api/collections/${PRE_AUTH}`);
     log.log?.(`pocketbase: users is now an auth collection (${source.length} accounts moved)`);
+  }
+
+  // Spec section 4: the previous release kept these records whole, one blob row each (`raw`/`data`).
+  // They are copied into the typed collections, read back and compared, and only then is the source
+  // deleted. Runs once `users` is in place (the relations need it) and before anything is loaded.
+  // Each step can be re-run: a start that stopped anywhere picks up from the source, which is never
+  // changed. A transient error stops the start as it is (a restart resumes); anything else stops it
+  // with a line saying what to look at.
+  const OLD_DOCS = ['bookings.json', 'programs.json', 'forms.json', 'videos.json'];
+  async function ensureTyped(name) {
+    const have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
+    if (!have) { await call('POST', '/api/collections', { body: schemaFor(name, schemaOpts) }); log.log?.(`pocketbase: created collection ${name}`); }
+    else if (!ours(have, name)) throw new Error(`pocketbase: a collection named ${name} already exists and is not one of ours (type ${have.type}): rename or remove it in the dashboard`);
+  }
+  async function convertRecords() {
+    const docRowsToConvert = [];
+    if (await call('GET', '/api/collections/documents', { nullOn404: true })) {
+      for (const key of OLD_DOCS) { const r = await rowByKey('documents', key); if (r) docRowsToConvert.push(r); }
+    }
+    if (!docRowsToConvert.length) return;
+    // The codec fills a relation only for an account PocketBase has.
+    const known = new Set((await rowsOf('users')).map(r => r.key));
+    const conv = { userKnown: id => known.has(id) };
+    for (const r of docRowsToConvert) await convertDoc(r, conv);
+  }
+  const same = (a, b) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
+  const typedBody = (coll, key, item, pos, conv, ctx = {}) => {
+    const e = encodeItem(coll, item, { userKnown: conv.userKnown, key, ...ctx });
+    return { key, pos, ...e.columns, extra: e.extra };
+  };
+  // Upsert by key; `have` (key -> record id) is kept up to date. A row PocketBase refuses stops it, named.
+  async function putRow(coll, have, key, body, from) {
+    try {
+      const id = have.get(key);
+      if (id) await call('PATCH', `/api/collections/${coll}/records/${id}`, { body });
+      else have.set(key, (await call('POST', `/api/collections/${coll}/records`, { body })).id);
+    } catch (e) {
+      if (e.transient) throw e;
+      throw new Error(`pocketbase: ${coll}/${key} could not be copied from ${from} (${e.message}); nothing was deleted. Fix that record and restart`);
+    }
+  }
+  const delRow = (coll, id) => call('DELETE', `/api/collections/${coll}/records/${id}`, { nullOn404: true });
+  // Part B: one of the four documents. Its meta row is written last, once its rows have read back
+  // right, so a meta row means the rows are complete: either this conversion got that far, or this
+  // release wrote the document since (writeShaped). Either way the old row is no longer the
+  // truth and is deleted without being copied again. Rows without a meta row are a copy that
+  // stopped part-way: copied again from the source.
+  async function convertDoc(src, conv) {
+    const key = src.key;
+    const { shape } = shapeOf(key);
+    const colls = SHAPES[shape].map(l => l[1]);
+    for (const c of colls) await ensureTyped(c);
+    const metaKey = metaKeyOf(shape, key);
+    const joinTyped = async meta => {
+      const rows = [];
+      for (const c of colls) for (const r of await rowsOf(c)) rows.push({ coll: c, key: r.key, item: decodeItem(c, r), pos: r.pos });
+      return { rows, doc: joinDoc(shape, meta, rows) };
+    };
+    let doc;
+    try { doc = JSON.parse(rawOf(src)); } catch { doc = undefined; }
+    const metaRow = await rowByKey('documents', metaKey);
+    if (metaRow) {
+      const done = doc !== undefined && same((await joinTyped(JSON.parse(rawOf(metaRow)))).doc, doc);
+      await delRow('documents', src.id);
+      log.log?.(done
+        ? `pocketbase: ${key} moved into ${colls.join(', ')} (finished; the old row is deleted)`
+        : `pocketbase: ${key} in documents is older than its typed rows (written since by this release); the old row is deleted`);
+      return;
+    }
+    if (doc === undefined) throw new Error(`pocketbase: ${key} in documents is not valid JSON and cannot be moved into typed rows; nothing was deleted. Look at that row in the dashboard.`);
+    const { meta, rows } = splitDoc(shape, doc, null);
+    for (const c of colls) {
+      const have = new Map((await rowsOf(c)).map(r => [r.key, r.id]));
+      const mine = rows.filter(r => r.coll === c);
+      const keep = new Set(mine.map(r => r.key));
+      for (const [i, r] of mine.entries()) await putRow(c, have, r.key, typedBody(c, r.key, r.item, i, conv), key);
+      for (const [k, id] of have) if (!keep.has(k)) await delRow(c, id);
+    }
+    // Read back: every row, then the whole document.
+    const back = await joinTyped(meta);
+    const backOf = new Map(back.rows.map(x => [x.coll + '\0' + x.key, x]));
+    const bad = rows.find(r => { const b = backOf.get(r.coll + '\0' + r.key); return !b || !same(b.item, r.item); });
+    if (bad || !same(back.doc, doc)) throw new Error(`pocketbase: ${key} did not copy over (${bad ? bad.coll + '/' + bad.key : 'documents/' + metaKey}); nothing deleted, restart to try again`);
+    await putRow('documents', new Map(), metaKey, payloadOf('documents', metaKey, meta, 0), key);
+    const metaBack = await rowByKey('documents', metaKey);
+    if (!metaBack || !same(JSON.parse(rawOf(metaBack)), meta)) {
+      if (metaBack) await delRow('documents', metaBack.id);
+      throw new Error(`pocketbase: ${key} did not copy over (documents/${metaKey}); nothing deleted, restart to try again`);
+    }
+    await delRow('documents', src.id);
+    log.log?.(`pocketbase: ${key} moved into ${colls.join(', ')} (${rows.length} records)`);
   }
 
   for (const name of COLLECTIONS) {
@@ -416,7 +513,10 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
         log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : []), ...wantIdx.map(i => (uniqueOn(i) ? 'unique ' + uniqueOn(i) : 'index ' + plainIndexName(i))), ...(alertOn ? ['sign-in alert e-mail off'] : [])].join(', ')})`);
       }
     }
-    if (name === 'users') schemaOpts.usersId = (await call('GET', '/api/collections/users')).id;
+    if (name === 'users') {
+      schemaOpts.usersId = (await call('GET', '/api/collections/users')).id;
+      await convertRecords();
+    }
   }
   // Passkey public keys and device-link hashes: nothing reads them any more.
   for (const name of RETIRED) {
@@ -448,14 +548,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const docRows = new Map();  // split document key -> Set of coll \0 rowKey: its list rows (not its meta row)
   const posOf = new Map();    // coll \0 rowKey -> the row's pos, for the split documents' rows
 
-  async function listAll(coll) {
-    const out = [];
-    for (let page = 1; ; page++) {
-      const j = await call('GET', `/api/collections/${coll}/records?perPage=500&page=${page}&skipTotal=1&sort=${coll === 'files' ? 'key' : 'pos,key'}`);
-      out.push(...(j.items || []));
-      if ((j.items || []).length < 500) return out;
-    }
-  }
+  const listAll = coll => rowsOf(coll, coll === 'files' ? 'key' : 'pos,key');
   for (const [field, coll] of DB_PARTS) {
     for (const r of await listAll(coll)) {
       ids.set(rk(coll, r.key), r.id);
