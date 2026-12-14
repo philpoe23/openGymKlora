@@ -24,7 +24,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { atomicWrite } from './durable.js';
-import { RECORD_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, schemaOf } from './records.js';
+import { RECORD_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, schemaOf, SHAPES, shapeOf, splitDoc, joinDoc, metaKeyOf, positions } from './records.js';
 
 const KEY_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 function checkKey(key) {
@@ -114,6 +114,12 @@ const COLUMN_TYPES = {
   audit_log: { ts: 'number', event: 'text', user: 'text', ok: 'bool' }
 };
 const typed = name => Object.prototype.hasOwnProperty.call(RECORD_COLLECTIONS, name);
+// The typed collections the split documents keep their rows in: per collection, its instance
+// document (null for the coaching record's, grouped by the `<uid>/` key prefix).
+const SPLIT_DOC_OF = new Map([
+  ...['bookings.json', 'programs.json', 'forms.json', 'videos.json'].flatMap(d => SHAPES[shapeOf(d).shape].map(l => [l[1], d])),
+  ['training', null], ...SHAPES.training.map(l => [l[1], null])
+]);
 // A user row: the secrets go to hidden fields, never to `raw`/`data` (spec section 1).
 function splitUser(d) {
   const { pw, pwReset, pwMail, ...rest } = d || {};
@@ -133,10 +139,10 @@ function joinUser(pub, legacyPw, secrets) {
 }
 // Key order inside `pw` must survive the round trip ({h, set} as server.js writes it), so `h` goes first again.
 function orderPw(u) { if (u.pw && 'h' in u.pw) { const { h, ...m } = u.pw; u.pw = { h, ...m }; } return u; }
-// Whole documents, one row each, and where their keys come from.
+// Whole documents, one row each, and where their keys come from. The split documents (bookings,
+// the libraries, videos, coaching records: records.js shapeOf) are rows of the typed collections.
 const DOCS = [
   ['workout_state', /^state-([A-Za-z0-9_-]+)\.json$/, k => `state-${k}.json`],
-  ['training', /^training-([A-Za-z0-9_-]+)\.json$/, k => `training-${k}.json`],
   ['photo_albums', /^photos\/([A-Za-z0-9_-]+)\/index\.json$/, k => `photos/${k}/index.json`]
 ];
 // `users` first: the typed collections' relations need its id.
@@ -439,6 +445,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const blobs = new Map();    // key -> { id, filename, size, mime, pending?: Buffer }
   let ver = 0;
   const rk = (coll, key) => coll + '\0' + key;
+  const docRows = new Map();  // split document key -> Set of coll \0 rowKey: its list rows (not its meta row)
+  const posOf = new Map();    // coll \0 rowKey -> the row's pos, for the split documents' rows
 
   async function listAll(coll) {
     const out = [];
@@ -463,19 +471,45 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       dbRows[field].set(r.key, JSON.stringify(item));
     }
   }
+  // The split documents (spec section 3): their rows, grouped by document. An instance document
+  // is the whole of its collections; a coaching record is the rows whose key starts with `<uid>/`
+  // (never the `user` column: it is blank once the account is gone) and its `training` row, which
+  // is its meta. An instance document's meta is the `documents` row `meta:<docKey>`.
+  const split = new Map();    // docKey -> { shape, owner, meta, rows: [{ coll, key, item }], rks: Set }
+  const groupOf = docKey => {
+    if (!split.has(docKey)) split.set(docKey, { ...shapeOf(docKey), meta: undefined, rows: [], rks: new Set() });
+    return split.get(docKey);
+  };
+  for (const [coll, instanceDoc] of SPLIT_DOC_OF) {
+    for (const r of await listAll(coll)) {
+      const k = rk(coll, r.key);
+      ids.set(k, r.id);
+      const owner = instanceDoc ? null : (coll === 'training' ? r.key : r.key.split('/')[0]);
+      const docKey = instanceDoc || `training-${owner}.json`;
+      const item = decodeItem(coll, r);
+      sigs.set(k, sigOf(payloadOf(coll, r.key, item, r.pos, undefined, owner ? { owner } : undefined)));
+      if (!shapeOf(docKey)) { log.warn?.(`pocketbase: ${coll} row ${r.key} belongs to no coaching record (its key must be <uid>/<id>), left out`); continue; }
+      const g = groupOf(docKey);
+      if (coll === 'training') { g.meta = item; continue; }
+      g.rows.push({ coll, key: r.key, item });
+      g.rks.add(k);
+      posOf.set(k, r.pos);
+    }
+  }
   for (const coll of [...DOCS.map(d => d[0]), 'documents']) {
     for (const r of await listAll(coll)) {
       ids.set(rk(coll, r.key), r.id);
-      if (typed(coll)) {
-        const item = decodeItem(coll, r);
-        sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, item, r.pos, undefined, { owner: r.key })));
-        docs.set(docKeyOf(coll, r.key), { text: JSON.stringify(item), ver: ++ver });
-        continue;
-      }
       sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, r.data, 0, rawOf(r))));
       if (coll === 'documents' && r.key === 'db.extra') { dbExtra = JSON.parse(rawOf(r)) || {}; continue; }
+      if (coll === 'documents' && r.key.startsWith('meta:') && shapeOf(r.key.slice(5))) { groupOf(r.key.slice(5)).meta = JSON.parse(rawOf(r)); continue; }
+      // (A split document's blob row from before the split is read as it is, unless rows of it exist.)
       docs.set(docKeyOf(coll, r.key), { text: rawOf(r), ver: ++ver });
     }
+  }
+  // A document with rows but no meta (stopped between its writes) joins with an empty one.
+  for (const [docKey, g] of split) {
+    docs.set(docKey, { text: JSON.stringify(joinDoc(g.shape, g.meta === undefined ? {} : g.meta, g.rows, g.owner)), ver: ++ver });
+    docRows.set(docKey, g.rks);
   }
   for (const r of await listAll('audit_log')) {
     ids.set(rk('audit_log', r.key), r.id);
@@ -629,6 +663,43 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   }
 
   /* --- documents --- */
+  // A split document (spec section 3): its lists become rows, each with a pos that changes only
+  // when the row moves (records.js positions), the rows no longer there are deleted, and the meta
+  // row is always written: it is how "the document exists" survives a restart.
+  function writeShaped(docKey, text, { shape, owner }) {
+    const { meta, rows } = splitDoc(shape, JSON.parse(text), owner);
+    const ctx = owner ? { owner } : undefined;
+    const prev = docRows.get(docKey) || new Set();
+    const next = new Set();
+    const byColl = new Map();
+    for (const r of rows) { if (!byColl.has(r.coll)) byColl.set(r.coll, []); byColl.get(r.coll).push(r); }
+    for (const [coll, list] of byColl) {
+      const prevPos = new Map();
+      for (const k of prev) if (k.startsWith(coll + '\0') && posOf.has(k)) prevPos.set(k.slice(coll.length + 1), posOf.get(k));
+      const pos = positions(prevPos, list.map(r => r.key));
+      for (const r of list) {
+        const k = rk(coll, r.key);
+        posOf.set(k, pos.get(r.key));
+        next.add(k);
+        upsertRow(coll, r.key, r.item, pos.get(r.key), undefined, ctx);
+      }
+    }
+    for (const k of prev) if (!next.has(k)) { const i = k.indexOf('\0'); posOf.delete(k); deleteRow(k.slice(0, i), k.slice(i + 1)); }
+    if (shape === 'training') upsertRow('training', owner, meta, 0, undefined, ctx);
+    else {
+      upsertRow('documents', metaKeyOf(shape, docKey), meta);
+      // Its blob row from before the split, if one is still there: this write replaces it.
+      if (ids.has(rk('documents', docKey))) deleteRow('documents', docKey);
+    }
+    docRows.set(docKey, next);
+    docs.set(docKey, { text, ver: ++ver });
+  }
+  function removeShaped(docKey, { shape, owner }) {
+    for (const k of docRows.get(docKey) || []) { const i = k.indexOf('\0'); posOf.delete(k); deleteRow(k.slice(0, i), k.slice(i + 1)); }
+    docRows.delete(docKey);
+    if (shape === 'training') deleteRow('training', owner);
+    else { deleteRow('documents', metaKeyOf(shape, docKey)); deleteRow('documents', docKey); }
+  }
   function writeDb(text) {
     const db = JSON.parse(text);
     if (!db || typeof db !== 'object' || Array.isArray(db)) throw new Error('db.json must be an object');
@@ -687,10 +758,12 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       checkKey(key);
       if (key === 'db.json') return writeDb(String(text));
       if (key === 'audit.log') return writeAudit(text);
+      const shaped = shapeOf(key);
+      if (shaped) return writeShaped(key, String(text), shaped);
       const data = JSON.parse(String(text));     // documents are JSON; anything else is a bug
       const [coll, rowKey] = docTarget(key);
       docs.set(key, { text: String(text), ver: ++ver });
-      upsertRow(coll, rowKey, data, 0, String(text), typed(coll) ? { owner: rowKey } : undefined);
+      upsertRow(coll, rowKey, data, 0, String(text));
     },
     append(key, line) {
       if (key !== 'audit.log') { const cur = store.read(key); return store.write(key, (cur || '') + line + '\n'); }
@@ -706,6 +779,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       if (key === 'audit.log') return writeAudit('');
       if (!docs.has(key)) return;
       docs.delete(key); ver++;
+      const shaped = shapeOf(key);
+      if (shaped) return removeShaped(key, shaped);
       const [coll, rowKey] = docTarget(key);
       deleteRow(coll, rowKey);
     },
