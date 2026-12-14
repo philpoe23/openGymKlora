@@ -1226,3 +1226,62 @@ test('pocketbase: a row PocketBase refuses stops the document conversion, naming
   await assert.rejects(open(pb), /pocketbase: bookings\/b_1 could not be copied from bookings\.json \(PocketBase POST .*400.*\); nothing was deleted/);
   assert.ok(row(pb, 'documents', 'bookings.json'));
 });
+
+test('pocketbase: rows saved before their user existed get the relation on an unchanged rewrite after a restart', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const rec = { notes: [{ id: 'n1', text: 'x', at: 1765706400000 }], seen: { trainer: 0, client: 0 } };
+  const slots = { slots: [{ id: 'b_1', start: 1765706400000, minutes: 30, kind: 'session', note: '', client: U2, by: 'client', bookedAt: 1, created: 1 }] };
+  s.write('training-' + U2 + '.json', JSON.stringify(rec));             // no account yet: the relations stay blank
+  s.write('bookings.json', JSON.stringify(slots));
+  await s.idle();
+  s.write('db.json', JSON.stringify({ users: [{ id: U2, name: 'B', email: 'b@x.io' }], subs: [], invites: [] }));
+  await s.idle();
+  assert.equal(row(pb, 'training_notes', U2 + '/n1').user, '');
+  assert.equal(row(pb, 'bookings', 'b_1').client, '');
+  s.close();
+  const again = await open(pb);
+  again.write('training-' + U2 + '.json', JSON.stringify(rec));          // unchanged
+  again.write('bookings.json', JSON.stringify(slots));
+  await again.idle();
+  assert.equal(row(pb, 'training_notes', U2 + '/n1').user, U2);
+  assert.equal(row(pb, 'training', U2).user, U2);
+  assert.equal(row(pb, 'bookings', 'b_1').client, U2);
+  assert.equal(row(pb, 'bookings', 'b_1').extra, null);
+  // And once filled, a further restart and rewrite sends nothing.
+  again.close();
+  const third = await open(pb);
+  const before = writesSeen(pb);
+  third.write('training-' + U2 + '.json', JSON.stringify(rec));
+  third.write('bookings.json', JSON.stringify(slots));
+  await third.idle();
+  assert.equal(writesSeen(pb), before);
+});
+
+test('pocketbase: deleting an account (as the admin route does) frees its bookings and removes its rows', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const sub = { userId: U1, endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' } };
+  s.write('db.json', JSON.stringify({ users: [{ id: U1, name: 'A', email: 'a@x.io' }, { id: U2, name: 'B', email: 'b@x.io' }], subs: [sub], invites: [] }));
+  s.write('bookings.json', JSON.stringify({ slots: [{ id: 'b_1', start: 1765706400000, minutes: 30, kind: 'session', note: '', client: U1, by: 'client', bookedAt: 1, created: 1 }] }));
+  s.write('training-' + U1 + '.json', JSON.stringify({ notes: [{ id: 'n1', text: 'x', at: 1 }], messages: [{ id: 'm1', from: 'client', text: 'hi', at: 2 }] }));
+  await s.idle();
+  // server.js: free the bookings, remove the coaching record, then save db.json without the user.
+  const free = { slots: [{ id: 'b_1', start: 1765706400000, minutes: 30, kind: 'session', note: '', client: null, by: null, bookedAt: null, created: 1 }] };
+  s.write('bookings.json', JSON.stringify(free));
+  s.remove('training-' + U1 + '.json');
+  s.write('db.json', JSON.stringify({ users: [{ id: U2, name: 'B', email: 'b@x.io' }], subs: [], invites: [] }));
+  await s.idle();
+  assert.equal(s.health().rejected, 0);
+  assert.equal(row(pb, 'users', U1), undefined);
+  assert.deepEqual(pb.rows('push_subscriptions'), []);
+  assert.deepEqual(pb.rows('training_notes'), []);
+  assert.deepEqual(pb.rows('training_messages'), []);
+  assert.equal(row(pb, 'training', U1), undefined);
+  assert.equal(row(pb, 'bookings', 'b_1').client, '');
+  s.close();
+  const back = await open(pb);
+  assert.equal(back.read('training-' + U1 + '.json'), null);
+  assert.deepEqual(JSON.parse(back.read('bookings.json')), free);
+  assert.deepEqual(JSON.parse(back.read('db.json')).users.map(u => u.id), [U2]);
+});

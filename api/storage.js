@@ -549,6 +549,16 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const posOf = new Map();    // coll \0 rowKey -> the row's pos, for the split documents' rows
 
   const listAll = coll => rowsOf(coll, coll === 'files' ? 'key' : 'pos,key');
+  // A typed row's sig at load. Its payload is encoded again with the users known now, so a relation
+  // stored blank (the account was not there yet) would look filled and an unchanged rewrite would
+  // never send it: when a relation column differs from what PocketBase holds, no sig is kept, so
+  // the next write of the row sends it and fills the column.
+  const RELATION_COLS = Object.fromEntries(Object.entries(RECORD_COLLECTIONS).map(([c, d]) => [c, d.cols.filter(x => x.kind === 'relation').map(x => x.col)]));
+  function loadSig(coll, r, payload) {
+    const k = rk(coll, r.key);
+    if (RELATION_COLS[coll].some(col => (payload[col] ?? '') !== (r[col] ?? ''))) sigs.delete(k);
+    else sigs.set(k, sigOf(payload));
+  }
   for (const [field, coll] of DB_PARTS) {
     for (const r of await listAll(coll)) {
       ids.set(rk(coll, r.key), r.id);
@@ -560,7 +570,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       }
       // Typed: the record from its columns (the users are in by now, so relations re-encode alike).
       const item = decodeItem(coll, r);
-      sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, item, r.pos)));
+      loadSig(coll, r, payloadOf(coll, r.key, item, r.pos));
       dbRows[field].set(r.key, JSON.stringify(item));
     }
   }
@@ -580,7 +590,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       const owner = instanceDoc ? null : (coll === 'training' ? r.key : r.key.split('/')[0]);
       const docKey = instanceDoc || `training-${owner}.json`;
       const item = decodeItem(coll, r);
-      sigs.set(k, sigOf(payloadOf(coll, r.key, item, r.pos, undefined, owner ? { owner } : undefined)));
+      loadSig(coll, r, payloadOf(coll, r.key, item, r.pos, undefined, owner ? { owner } : undefined));
       if (!shapeOf(docKey)) { log.warn?.(`pocketbase: ${coll} row ${r.key} belongs to no coaching record (its key must be <uid>/<id>), left out`); continue; }
       const g = groupOf(docKey);
       if (coll === 'training') { g.meta = item; continue; }
