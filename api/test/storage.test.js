@@ -150,7 +150,8 @@ test('pocketbase: documents of every kind land in their collection and read back
   for (const [k, v] of Object.entries(docs)) s.write(k, JSON.stringify(v));
   for (const [k, v] of Object.entries(docs)) assert.equal(s.read(k), JSON.stringify(v), 'read before idle: ' + k);
   await s.idle();
-  assert.deepEqual(row(pb, 'workout_state', 'u1').data, docs['state-u1.json']);
+  assert.equal(row(pb, 'workout_state', 'u1').rev, 2);   // a state document is typed rows (sub-project 3)
+  assert.equal(row(pb, 'workouts', 'u1/w1').raw, JSON.stringify(docs['state-u1.json'].workouts[0]));
   assert.deepEqual(row(pb, 'training', 'u1').extra.blocks, docs['training-u1.json'].blocks);   // the coaching record's own fields: no column holds `blocks`
   assert.equal(row(pb, 'training', 'u1').raw, undefined);
   assert.deepEqual(row(pb, 'photo_albums', 'u1').data, docs['photos/u1/index.json']);
@@ -407,7 +408,8 @@ test('pocketbase: a record reads back as the exact text written, not with its ke
   assert.equal(s2.read('state-u2.json'), state);
   assert.equal(JSON.stringify(JSON.parse(s2.read('db.json')).users), '[{"name":"B","id":"user-two-0000002","admin":true}]');
   assert.equal(s2.read('audit.log'), audit);
-  assert.deepEqual(Object.keys(row(pb, 'workout_state', 'u2').data), ['a', 'workouts', 'z'], 'the browsable copy is PocketBase-sorted');
+  assert.deepEqual(row(pb, 'workout_settings', 'u2/a').value, { b: 2, y: 1 });
+  assert.deepEqual(Object.keys(row(pb, 'workout_settings', 'u2/a').value), ['b', 'y'], 'the browsable copy is PocketBase-sorted');
 });
 
 test('pocketbase: rewriting unchanged records after a restart sends nothing (keys come back sorted)', async t => {
@@ -543,7 +545,7 @@ test('pocketbase: transient 500s are retried, idle() waits until the write lands
   assert.match(s.health().error, /500/);
   assert.equal(s.health().pending, 1);
   await s.idle();
-  assert.deepEqual(row(pb, 'workout_state', 'u1').data, { _rev: 1 });
+  assert.equal(row(pb, 'workout_state', 'u1').rev, 1);
   assert.deepEqual(s.health(), { ok: true, pending: 0, rejected: 0 });
 });
 
@@ -560,8 +562,8 @@ test('pocketbase: while PocketBase is unreachable writes wait, then land in orde
   assert.equal(s.read('state-u1.json'), '{"_rev":2}');   // reads stay answered from memory
   pb.down(false);
   await s.idle();
-  assert.deepEqual(row(pb, 'workout_state', 'u1').data, { _rev: 2 });
-  assert.deepEqual(row(pb, 'workout_state', 'u2').data, { _rev: 1 });
+  assert.equal(row(pb, 'workout_state', 'u1').rev, 2);
+  assert.equal(row(pb, 'workout_state', 'u2').rev, 1);
   assert.equal(s.health().ok, true);
 });
 
@@ -629,7 +631,7 @@ test('pocketbase: rapid writes to one document coalesce, the last one wins', asy
   for (let i = 1; i <= 50; i++) s.write('state-u1.json', JSON.stringify({ _rev: i }));
   await s.idle();
   assert.ok(writesSeen(pb) - before <= 2, `sent ${writesSeen(pb) - before} writes for 50 saves`);
-  assert.deepEqual(row(pb, 'workout_state', 'u1').data, { _rev: 50 });
+  assert.equal(row(pb, 'workout_state', 'u1').rev, 50);
   s.write('state-u1.json', JSON.stringify({ _rev: 50 }));   // unchanged: nothing to send
   await s.idle();
   assert.ok(writesSeen(pb) - before <= 2);

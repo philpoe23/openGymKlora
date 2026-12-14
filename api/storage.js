@@ -26,9 +26,16 @@
 // `documents` for the four library files, the `training` row (key = uid) for a coaching record.
 // `pos` keeps each list's order.
 //
+// Each user's workout state (state-<uid>.json, records.js STATE_COLLECTIONS) is split the same
+// way, exactly: workouts, routines, custom_exercises, bodyweight and measurements one row per
+// item, workout_settings one row per other top-level property, and its workout_state row (key =
+// uid) the meta (_rev, _wid, _wids, _ts and the top-level key order). Each of those rows also
+// keeps its item's exact JSON in `raw`, read back when it agrees with the columns, so the
+// document reads back as the very text written (the sync compares JSON text). A sync push writes
+// only the rows it changed, the meta row last.
+//
 // The other collections keep the whole record as text in `raw` (and as json in `data`, for
-// browsing): users (the API reads `raw`; the other columns are copies), workout_state,
-// photo_albums, and documents for everything else (keys, coach files, the migration marker, the
+// browsing): users (the API reads `raw`; the other columns are copies), photo_albums, and documents for everything else (keys, coach files, the migration marker, the
 // meta rows).
 // `users` is a PocketBase auth collection (record id = user id): a user's secrets (the old
 // password hash, reset and e-mail codes) go to hidden fields, never to `data`.
@@ -43,10 +50,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { atomicWrite } from './durable.js';
-import { RECORD_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, schemaOf, SHAPES, shapeOf as shapeOfDoc, splitDoc, joinDoc, metaKeyOf, positions } from './records.js';
-// Until state documents are stored as typed rows (sub-project 3, plan Task 3), `state-<uid>.json`
-// stays a `workout_state` blob row here although records.js already knows its shape.
-const shapeOf = key => { const s = shapeOfDoc(key); return s && s.shape === 'state' ? null : s; };
+import { RECORD_COLLECTIONS, STATE_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, decodeExact, hasRaw, schemaOf, SHAPES, shapeOf, splitDoc, joinDoc, metaCollOf, metaKeyOf, positions } from './records.js';
 
 const KEY_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 function checkKey(key) {
@@ -135,13 +139,25 @@ const COLUMN_TYPES = {
   users: { name: 'text', admin: 'bool', disabled: 'bool', googleId: 'text' },
   audit_log: { ts: 'number', event: 'text', user: 'text', ok: 'bool' }
 };
-const typed = name => Object.prototype.hasOwnProperty.call(RECORD_COLLECTIONS, name);
+const typed = name => Object.prototype.hasOwnProperty.call(RECORD_COLLECTIONS, name) || Object.prototype.hasOwnProperty.call(STATE_COLLECTIONS, name);
 // The typed collections the split documents keep their rows in: per collection, its instance
-// document (null for the coaching record's, grouped by the `<uid>/` key prefix).
+// document (null for the coaching record's and the workout state's, grouped by the `<uid>/` key prefix).
 const SPLIT_DOC_OF = new Map([
   ...['bookings.json', 'programs.json', 'forms.json', 'videos.json'].flatMap(d => SHAPES[shapeOf(d).shape].map(l => [l[1], d])),
-  ['training', null], ...SHAPES.training.map(l => [l[1], null])
+  ['training', null], ...SHAPES.training.map(l => [l[1], null]),
+  ...Object.keys(STATE_COLLECTIONS).map(c => [c, null])
 ]);
+// A per-user row of a split document -> { docKey, owner, meta } (meta: it is the document's meta row).
+// Its owner is the key before the first `/`, never the `user` column (blank once the account is gone).
+const STATE_LISTS = new Set(SHAPES.state.map(l => l[1]));
+function userDocOf(coll, rowKey) {
+  const state = Object.prototype.hasOwnProperty.call(STATE_COLLECTIONS, coll);
+  const meta = coll === (state ? 'workout_state' : 'training');
+  // A list or settings row of a workout state needs the `<uid>/` prefix (hand-made rows are left out).
+  if (!meta && state && !rowKey.includes('/')) return null;
+  const owner = meta ? rowKey : rowKey.split('/')[0];
+  return { docKey: state ? `state-${owner}.json` : `training-${owner}.json`, owner, meta };
+}
 // A user row: the secrets go to hidden fields, never to `raw`/`data` (spec section 1).
 function splitUser(d) {
   const { pw, pwReset, pwMail, ...rest } = d || {};
@@ -163,12 +179,12 @@ function joinUser(pub, legacyPw, secrets) {
 function orderPw(u) { if (u.pw && 'h' in u.pw) { const { h, ...m } = u.pw; u.pw = { h, ...m }; } return u; }
 // Whole documents, one row each, and where their keys come from. The split documents (bookings,
 // the libraries, videos, coaching records: records.js shapeOf) are rows of the typed collections.
+// (state-<uid>.json, once a `workout_state` blob row, is typed rows since sub-project 3.)
 const DOCS = [
-  ['workout_state', /^state-([A-Za-z0-9_-]+)\.json$/, k => `state-${k}.json`],
   ['photo_albums', /^photos\/([A-Za-z0-9_-]+)\/index\.json$/, k => `photos/${k}/index.json`]
 ];
 // `users` first: the typed collections' relations need its id.
-export const COLLECTIONS = ['users', ...Object.keys(RECORD_COLLECTIONS), 'workout_state', 'photo_albums', 'documents', 'audit_log', 'files'];
+export const COLLECTIONS = ['users', ...Object.keys(RECORD_COLLECTIONS), ...Object.keys(STATE_COLLECTIONS), 'photo_albums', 'documents', 'audit_log', 'files'];
 const JSON_MAX = 16 * 1024 * 1024;   // a workout document is capped at 5 MB on the way in
 // Room for any custom exercise video MEDIA_VIDEO_MAX_MB is likely to allow (40 MB by default).
 const FILE_MAX = 256 * 1024 * 1024;
@@ -305,7 +321,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       const { unknown, ...rest } = ctx;
       const userKnown = id => dbRows.users.has(id) && !(unknown && unknown.has(id));
       const e = encodeItem(coll, data, { userKnown, key: rowKey, ...rest });
-      return { key: rowKey, pos, ...e.columns, extra: e.extra };
+      // A workout state row also carries its item's exact text (records.js decodeExact).
+      return { key: rowKey, pos, ...e.columns, ...(hasRaw(coll) ? { raw } : {}), extra: e.extra };
     }
     if (coll !== 'users') return { key: rowKey, pos, raw, data, ...(COLUMNS[coll] ? COLUMNS[coll](data || {}) : {}) };
     const { pub, legacyPw, secrets } = splitUser(data);
@@ -662,13 +679,16 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const rk = (coll, key) => coll + '\0' + key;
   const docRows = new Map();  // split document key -> Set of coll \0 rowKey: its list rows (not its meta row)
   const posOf = new Map();    // coll \0 rowKey -> the row's pos, for the split documents' rows
+  // coll \0 rowKey -> the item's JSON text as last written or loaded: workout state rows (hasRaw)
+  // only, and not a row changed outside the API. What writeShaped's fast path compares.
+  const rawAt = new Map();
 
   const listAll = coll => rowsOf(coll, coll === 'files' ? 'key' : 'pos,key');
   // A typed row's sig at load. Its payload is encoded again with the users known now, so a relation
   // stored blank (the account was not there yet) would look filled and an unchanged rewrite would
   // never send it: when a relation column differs from what PocketBase holds, no sig is kept, so
   // the next write of the row sends it and fills the column.
-  const RELATION_COLS = Object.fromEntries(Object.entries(RECORD_COLLECTIONS).map(([c, d]) => [c, d.cols.filter(x => x.kind === 'relation').map(x => x.col)]));
+  const RELATION_COLS = Object.fromEntries([...Object.entries(RECORD_COLLECTIONS), ...Object.entries(STATE_COLLECTIONS)].map(([c, d]) => [c, d.cols.filter(x => x.kind === 'relation').map(x => x.col)]));
   function loadSig(coll, r, payload) {
     const k = rk(coll, r.key);
     if (RELATION_COLS[coll].some(col => (payload[col] ?? '') !== (r[col] ?? ''))) sigs.delete(k);
@@ -698,22 +718,32 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     if (!split.has(docKey)) split.set(docKey, { ...shapeOf(docKey), meta: undefined, rows: [], rks: new Set() });
     return split.get(docKey);
   };
+  // A workout state row is read with decodeExact: a row changed outside the API (its `raw` no
+  // longer agrees with its columns) is read from its columns, logged, and keeps no sig, so the
+  // API's next write of that document rewrites it, `raw` included.
+  let outside = 0;
   for (const [coll, instanceDoc] of SPLIT_DOC_OF) {
     for (const r of await listAll(coll)) {
       const k = rk(coll, r.key);
       ids.set(k, r.id);
-      const owner = instanceDoc ? null : (coll === 'training' ? r.key : r.key.split('/')[0]);
-      const docKey = instanceDoc || `training-${owner}.json`;
-      const item = decodeItem(coll, r);
+      const at = instanceDoc ? { docKey: instanceDoc, owner: null, meta: false } : userDocOf(coll, r.key);
+      const exact = hasRaw(coll) ? decodeExact(coll, r) : { item: decodeItem(coll, r), outside: false };
+      const item = exact.item;
+      const owner = at?.owner;
       loadSig(coll, r, payloadOf(coll, r.key, item, r.pos, undefined, owner ? { owner } : undefined));
-      if (!shapeOf(docKey)) { log.warn?.(`pocketbase: ${coll} row ${r.key} belongs to no coaching record (its key must be <uid>/<id>), left out`); continue; }
-      const g = groupOf(docKey);
-      if (coll === 'training') { g.meta = item; continue; }
+      if (!at || !shapeOf(at.docKey)) { log.warn?.(`pocketbase: ${coll} row ${r.key} belongs to no ${hasRaw(coll) ? 'workout state' : 'coaching record'} (its key must be <uid>/<id>), left out`); continue; }
+      if (exact.outside) {
+        sigs.delete(k);
+        if (++outside <= 20) log.warn?.(`pocketbase: ${coll}/${r.key} was changed outside the API; its columns are used`);
+      } else if (hasRaw(coll)) rawAt.set(k, typeof r.raw === 'string' ? r.raw : JSON.stringify(item));
+      const g = groupOf(at.docKey);
+      if (at.meta) { g.meta = item; continue; }
       g.rows.push({ coll, key: r.key, item });
       g.rks.add(k);
       posOf.set(k, r.pos);
     }
   }
+  if (outside > 20) log.warn?.(`pocketbase: ${outside} rows in all were changed outside the API (the first 20 are named above); their columns are used`);
   for (const coll of [...DOCS.map(d => d[0]), 'documents']) {
     for (const r of await listAll(coll)) {
       ids.set(rk(coll, r.key), r.id);
@@ -892,18 +922,23 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     const byColl = new Map();
     for (const r of rows) { if (!byColl.has(r.coll)) byColl.set(r.coll, []); byColl.get(r.coll).push(r); }
     for (const [coll, list] of byColl) {
+      // A workout state's settings rows are not a list: their order is the meta row's `~keys`.
+      const listed = shape !== 'state' || STATE_LISTS.has(coll);
       const prevPos = new Map();
-      for (const k of prev) if (k.startsWith(coll + '\0') && posOf.has(k)) prevPos.set(k.slice(coll.length + 1), posOf.get(k));
-      const pos = positions(prevPos, list.map(r => r.key));
+      if (listed) for (const k of prev) if (k.startsWith(coll + '\0') && posOf.has(k)) prevPos.set(k.slice(coll.length + 1), posOf.get(k));
+      const pos = listed ? positions(prevPos, list.map(r => r.key)) : null;
       for (const r of list) {
         const k = rk(coll, r.key);
-        posOf.set(k, pos.get(r.key));
+        const p = listed ? pos.get(r.key) : 0;
+        posOf.set(k, p);
         next.add(k);
-        upsertRow(coll, r.key, r.item, pos.get(r.key), undefined, ctx);
+        upsertRow(coll, r.key, r.item, p, undefined, ctx);
       }
     }
     for (const k of prev) if (!next.has(k)) { const i = k.indexOf('\0'); posOf.delete(k); deleteRow(k.slice(0, i), k.slice(i + 1)); }
-    if (shape === 'training') upsertRow('training', owner, meta, 0, undefined, ctx);
+    // The meta row last: every row of the document points at its user, so the queue sends them in
+    // the order queued, and a restart never sees a revision whose rows have not landed.
+    if (shape === 'training' || shape === 'state') upsertRow(metaCollOf(shape), metaKeyOf(shape, docKey, owner), meta, 0, undefined, ctx);
     else {
       upsertRow('documents', metaKeyOf(shape, docKey), meta);
       // Its blob row from before the split, if one is still there: this write replaces it.
@@ -915,7 +950,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   function removeShaped(docKey, { shape, owner }) {
     for (const k of docRows.get(docKey) || []) { const i = k.indexOf('\0'); posOf.delete(k); deleteRow(k.slice(0, i), k.slice(i + 1)); }
     docRows.delete(docKey);
-    if (shape === 'training') deleteRow('training', owner);
+    if (shape === 'training' || shape === 'state') deleteRow(metaCollOf(shape), metaKeyOf(shape, docKey, owner));
     else { deleteRow('documents', metaKeyOf(shape, docKey)); deleteRow('documents', docKey); }
   }
   function writeDb(text) {
