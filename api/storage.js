@@ -1,0 +1,678 @@
+// Where the API keeps its records: plain files under DATA_DIR (STORAGE=json, the default), or a
+// PocketBase database (STORAGE=pocketbase, Klora's choice).
+//
+// Both look the same to the rest of the API: documents under a key shaped like the file the
+// JSON storage keeps ('db.json', 'state-<uid>.json', 'photos/<uid>/index.json'), read and written
+// synchronously, plus binary blobs (progress photos). The synchronous reads are why PocketBase is
+// used as a write-through store: every record is loaded into memory at start-up, a read is
+// answered from there, and every write goes to PocketBase straight away, in order, retried until
+// it lands. `idle()` resolves once everything written so far is in PocketBase; the server holds
+// each response until then (see the request handler), so a client is never told "saved" before
+// the database has it. Only one API process may use a PocketBase at a time.
+//
+// With PocketBase that is everything the API keeps: the records, the instance's keys (session
+// secret, push keys) and the coach's files as documents, progress photos and custom exercise
+// media as files. In PocketBase the records are rows a person can browse in its dashboard: db.json becomes the
+// users, credentials, push_subscriptions, invites and device_links collections (one row each),
+// each profile's workout document a workout_state row, and so on. Every row keeps the whole
+// record in its `data` field, which is what the API reads; the other columns (name, email,
+// admin, …) are copies to make the dashboard readable. Edit rows only with the API stopped: it
+// reads PocketBase once, at start-up, and its next write of a record replaces that row.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { atomicWrite } from './durable.js';
+
+const KEY_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
+function checkKey(key) {
+  if (typeof key !== 'string' || !KEY_RE.test(key) || key.split('/').some(p => p === '..')) throw new Error('bad storage key: ' + String(key).slice(0, 80));
+  return key;
+}
+
+/* ---------------------------------------------------------------- files (STORAGE=json) */
+
+export function createFileStorage(dir) {
+  const full = key => path.join(dir, ...checkKey(key).split('/'));
+  const parent = file => fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  return {
+    kind: 'json',
+    dir,
+    /** The document's text, or null when there is none. Throws when it exists but cannot be read. */
+    read(key) {
+      try { return fs.readFileSync(full(key), 'utf8'); }
+      catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    },
+    write(key, text) { const f = full(key); parent(f); atomicWrite(f, text, 0o600); },
+    append(key, line) { const f = full(key); parent(f); fs.appendFileSync(f, line + '\n'); },
+    remove(key) { try { fs.unlinkSync(full(key)); } catch { /* none kept */ } },
+    removePrefix(prefix) { fs.rmSync(full(prefix.replace(/\/$/, '')), { recursive: true, force: true }); },
+    /** Changes whenever the document does: what a cache of the parsed document compares. */
+    version(key) {
+      try { const st = fs.statSync(full(key)); return st.mtimeMs + ':' + st.size; } catch { return null; }
+    },
+    /** Keys of documents directly under `dir` (no '/'), or in one sub-folder ('photos/x/'). */
+    keys(prefix = '') {
+      const slash = prefix.lastIndexOf('/');
+      const sub = slash < 0 ? '' : prefix.slice(0, slash + 1);
+      let names = [];
+      try { names = fs.readdirSync(sub ? full(sub.slice(0, -1)) : dir, { withFileTypes: true }); } catch { return []; }
+      return names.filter(d => d.isFile()).map(d => sub + d.name).filter(k => k.startsWith(prefix) && !k.endsWith('.tmp'));
+    },
+    /** Sub-folder names under `prefix` ('photos/'). */
+    folders(prefix) {
+      try { return fs.readdirSync(full(prefix.replace(/\/$/, '')), { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); }
+      catch { return []; }
+    },
+    putBlob(key, buf) { const f = full(key); parent(f); atomicWrite(f, buf, 0o600); },
+    async blob(key) {
+      const f = full(key);
+      let st; try { st = fs.statSync(f); } catch { return null; }
+      return { size: st.size, path: f, stream: () => fs.createReadStream(f) };
+    },
+    removeBlob(key) { try { fs.unlinkSync(full(key)); } catch { /* already gone */ } },
+    idle: () => Promise.resolve(),
+    /** Whether writes are getting through: a probe file under DATA_DIR. */
+    health() {
+      const probe = path.join(dir, '.health-' + process.pid);
+      try { fs.writeFileSync(probe, ''); return { ok: true }; }
+      catch (e) { return { ok: false, error: 'cannot write to ' + dir + ': ' + e.message }; }
+      finally { try { fs.unlinkSync(probe); } catch { /* never got created */ } }
+    },
+    close() {}
+  };
+}
+
+/* ---------------------------------------------------------------- PocketBase */
+
+// db.json, one collection per list: [field in db.json, collection, the field that names a row].
+const DB_PARTS = [
+  ['users', 'users', 'id'],
+  ['creds', 'credentials', 'id'],
+  ['subs', 'push_subscriptions', 'endpoint'],
+  ['invites', 'invites', 'code'],
+  ['deviceLinks', 'device_links', 'h']
+];
+const str = (v, n = 200) => (typeof v === 'string' ? v.slice(0, n) : '');
+// The readable copies of a row's record, per collection. `data` stays the record itself.
+const COLUMNS = {
+  users: d => ({ name: str(d.name), email: str(d.email), admin: d.admin === true }),
+  credentials: d => ({ user: str(d.userId), name: str(d.name) }),
+  push_subscriptions: d => ({ user: str(d.userId) }),
+  invites: d => ({ note: str(d.note) }),
+  device_links: d => ({ user: str(d.userId) }),
+  audit_log: d => ({ ts: +d.ts || 0, event: str(d.ev), user: str(d.uid), ok: d.ok !== false })
+};
+const COLUMN_TYPES = {
+  users: { name: 'text', email: 'text', admin: 'bool' },
+  credentials: { user: 'text', name: 'text' },
+  push_subscriptions: { user: 'text' },
+  invites: { note: 'text' },
+  device_links: { user: 'text' },
+  audit_log: { ts: 'number', event: 'text', user: 'text', ok: 'bool' }
+};
+// Whole documents, one row each, and where their keys come from.
+const DOCS = [
+  ['workout_state', /^state-([A-Za-z0-9_-]+)\.json$/, k => `state-${k}.json`],
+  ['training', /^training-([A-Za-z0-9_-]+)\.json$/, k => `training-${k}.json`],
+  ['photo_albums', /^photos\/([A-Za-z0-9_-]+)\/index\.json$/, k => `photos/${k}/index.json`]
+];
+export const COLLECTIONS = [...DB_PARTS.map(p => p[1]), ...DOCS.map(d => d[0]), 'documents', 'audit_log', 'files'];
+const JSON_MAX = 16 * 1024 * 1024;   // a workout document is capped at 5 MB on the way in
+// Room for any custom exercise video MEDIA_VIDEO_MAX_MB is likely to allow (40 MB by default).
+const FILE_MAX = 256 * 1024 * 1024;
+
+function docTarget(key) {
+  for (const [coll, re] of DOCS) { const m = re.exec(key); if (m) return [coll, m[1]]; }
+  return ['documents', key];
+}
+function docKeyOf(coll, rowKey) {
+  const d = DOCS.find(x => x[0] === coll);
+  return d ? d[2](rowKey) : rowKey;
+}
+function schemaFor(name) {
+  const fields = [{ name: 'key', type: 'text', required: true, max: 4000 }];
+  if (name === 'files') {
+    fields.push({ name: 'mime', type: 'text', max: 100 }, { name: 'size', type: 'number' },
+      { name: 'file', type: 'file', maxSelect: 1, maxSize: FILE_MAX, protected: true });
+  } else {
+    for (const [n, type] of Object.entries(COLUMN_TYPES[name] || {})) fields.push({ name: n, type });
+    // `raw` is the record exactly as the API wrote it, which is what it reads back: PocketBase
+    // sorts the keys of a json field, and the sync merge compares records as JSON text. `data` is
+    // the same record for browsing in the dashboard.
+    fields.push({ name: 'pos', type: 'number' }, { name: 'raw', type: 'text', max: JSON_MAX }, { name: 'data', type: 'json', maxSize: JSON_MAX });
+  }
+  fields.push({ name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
+    { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true });
+  // No API rules: only a superuser (the API, and you in the dashboard) can read or write.
+  return { name, type: 'base', fields, indexes: [`CREATE UNIQUE INDEX idx_${name}_key ON ${name} (\`key\`)`] };
+}
+
+class PbError extends Error {
+  constructor(status, message, transient) { super(message); this.status = status; this.transient = transient; }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const quote = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+
+/**
+ * A PocketBase storage, loaded and ready. `url` is where PocketBase listens (http://pocketbase:8090),
+ * `email`/`password` a superuser's. Waits up to `waitMs` for PocketBase to come up.
+ */
+export async function createPocketBaseStorage({ url, email, password, waitMs = 60000, log = console, fetchImpl = fetch, backupCron = '0 3 * * *' } = {}) {
+  if (!url || !email || !password) throw new Error('STORAGE=pocketbase needs POCKETBASE_URL, PB_ADMIN_EMAIL and PB_ADMIN_PASSWORD');
+  const base = url.replace(/\/+$/, '');
+  let token = null;
+
+  async function raw(method, p, { body, form } = {}) {
+    let res;
+    try {
+      res = await fetchImpl(base + p, {
+        method,
+        headers: { ...(token ? { Authorization: token } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        body: form || (body !== undefined ? JSON.stringify(body) : undefined)
+      });
+    } catch (e) { throw new PbError(0, 'PocketBase unreachable: ' + (e.cause?.code || e.message), true); }
+    return res;
+  }
+  async function auth() {
+    token = null;
+    const res = await raw('POST', '/api/collections/_superusers/auth-with-password', { body: { identity: email, password } });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.token) throw new PbError(res.status, 'PocketBase superuser sign-in failed (' + res.status + '): check PB_ADMIN_EMAIL and PB_ADMIN_PASSWORD', res.status >= 500 || res.status === 429);
+    token = j.token;
+  }
+  /** → parsed JSON, or null on 404 (when `nullOn404`). Throws PbError. */
+  async function call(method, p, opts = {}) {
+    let res = await raw(method, p, opts);
+    // An expired or revoked superuser token is not a 401 everywhere: PocketBase treats the caller
+    // as a guest, and the records routes (superuser-only, no API rules) answer that with a 403.
+    if (res.status === 401 || res.status === 403) { await auth(); res = await raw(method, p, opts); }
+    if (res.status === 404 && opts.nullOn404) return null;
+    if (res.status === 204) return {};
+    const text = await res.text();
+    let j = null; try { j = text ? JSON.parse(text) : {}; } catch { /* not JSON */ }
+    if (!res.ok) {
+      const detail = j?.data && Object.keys(j.data).length ? ' ' + JSON.stringify(j.data).slice(0, 300) : '';
+      throw new PbError(res.status, `PocketBase ${method} ${p.split('?')[0]}: ${res.status} ${j?.message || text.slice(0, 200)}${detail}`, res.status >= 500 || res.status === 429);
+    }
+    return j;
+  }
+
+  // Up: PocketBase may still be starting next to us.
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try { await auth(); break; }
+    catch (e) {
+      if (!e.transient || Date.now() > until) throw e;
+      await sleep(1000);
+    }
+  }
+
+  const ours = (c, name) => c.type === 'base' && c.fields?.some(f => f.name === 'key') && c.fields.some(f => f.name === (name === 'files' ? 'file' : 'data'));
+  for (const name of COLLECTIONS) {
+    let have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
+    if (have && !ours(have, name)) {
+      // A fresh PocketBase ships a `users` collection of its own (type auth, for app sign-ins),
+      // which takes no rows of ours. Replaced while it is empty; anything else is left to a person.
+      const rows = await call('GET', `/api/collections/${name}/records?perPage=1&skipTotal=1&fields=id`);
+      if (name === 'users' && have.type === 'auth' && !rows.items?.length) {
+        await call('DELETE', `/api/collections/${name}`);
+        log.log?.('pocketbase: replaced the stock users collection');
+        have = null;
+      } else throw new Error(`pocketbase: a collection named ${name} already exists and is not one of ours (type ${have.type}): rename or remove it in the dashboard`);
+    }
+    if (!have) { await call('POST', '/api/collections', { body: schemaFor(name) }); log.log?.(`pocketbase: created collection ${name}`); }
+    else {
+      // A field added since the collection was made (`raw`): added to it, nothing else changed.
+      const want = schemaFor(name).fields.filter(f => !have.fields.some(h => h.name === f.name));
+      // And the file size cap, raised when exercise videos moved in.
+      const fileField = have.fields.find(f => f.name === 'file' && f.type === 'file');
+      const grow = fileField && (fileField.maxSize || 0) < FILE_MAX;
+      if (want.length || grow) {
+        const fields = have.fields.map(f => (f === fileField && grow ? { ...f, maxSize: FILE_MAX } : f));
+        await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want] } });
+        log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : [])].join(', ')})`);
+      }
+    }
+  }
+  // Nightly backups of the whole database, kept for a week, unless set otherwise in the dashboard.
+  try {
+    const s = await call('GET', '/api/settings');
+    const patch = {};
+    if (backupCron && !s?.backups?.cron) patch.backups = { ...s.backups, cron: backupCron, cronMaxKeep: 7 };
+    if (s?.meta?.appName === 'Acme') patch.meta = { ...s.meta, appName: 'Klora' };
+    if (Object.keys(patch).length) await call('PATCH', '/api/settings', { body: patch });
+  } catch (e) { log.warn?.('pocketbase: could not set up backups: ' + e.message); }
+
+  /* --- the in-memory copy --- */
+  const ids = new Map();      // coll \0 rowKey -> PocketBase record id
+  const sigs = new Map();     // coll \0 rowKey -> JSON of the row as PocketBase last had it
+  const docs = new Map();     // document key -> { text, ver }
+  const dbRows = Object.fromEntries(DB_PARTS.map(([f]) => [f, new Map()]));   // field -> rowKey -> item JSON
+  let dbExtra = {};           // anything else db.json holds
+  let dbText = null;          // the assembled db.json, until the next write
+  let dbVer = 0;
+  const auditRows = new Map(); // id -> line
+  let auditVer = 0;
+  const blobs = new Map();    // key -> { id, filename, size, mime, pending?: Buffer }
+  let ver = 0;
+  const rk = (coll, key) => coll + '\0' + key;
+
+  async function listAll(coll) {
+    const out = [];
+    for (let page = 1; ; page++) {
+      const j = await call('GET', `/api/collections/${coll}/records?perPage=500&page=${page}&skipTotal=1&sort=${coll === 'files' ? 'key' : 'pos,key'}`);
+      out.push(...(j.items || []));
+      if ((j.items || []).length < 500) return out;
+    }
+  }
+  // PocketBase hands a json field back with its keys sorted, so a row is compared in that form:
+  // otherwise the first save after every start rewrites each row (5000 of them for the audit log).
+  const sigOf = payload => JSON.stringify(sortKeys(payload));
+  const payloadOf = (coll, rowKey, data, pos, raw = JSON.stringify(data)) => ({ key: rowKey, pos, raw, data, ...(COLUMNS[coll] ? COLUMNS[coll](data || {}) : {}) });
+  // A row's record as the API wrote it: `raw`, or, for a row without one, its `data`.
+  const rawOf = r => (typeof r.raw === 'string' && r.raw ? r.raw : JSON.stringify(r.data));
+
+  for (const [field, coll] of DB_PARTS) {
+    for (const r of await listAll(coll)) {
+      ids.set(rk(coll, r.key), r.id);
+      sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, r.data, r.pos, rawOf(r))));
+      dbRows[field].set(r.key, rawOf(r));
+    }
+  }
+  for (const coll of [...DOCS.map(d => d[0]), 'documents']) {
+    for (const r of await listAll(coll)) {
+      ids.set(rk(coll, r.key), r.id);
+      sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, r.data, 0, rawOf(r))));
+      if (coll === 'documents' && r.key === 'db.extra') { dbExtra = JSON.parse(rawOf(r)) || {}; continue; }
+      docs.set(docKeyOf(coll, r.key), { text: rawOf(r), ver: ++ver });
+    }
+  }
+  for (const r of await listAll('audit_log')) {
+    ids.set(rk('audit_log', r.key), r.id);
+    sigs.set(rk('audit_log', r.key), sigOf(payloadOf('audit_log', r.key, r.data, r.pos, rawOf(r))));
+    auditRows.set(r.key, rawOf(r));
+  }
+  for (const r of await listAll('files')) {
+    ids.set(rk('files', r.key), r.id);
+    blobs.set(r.key, { id: r.id, filename: r.file, size: r.size, mime: r.mime });
+  }
+
+  /* --- the write queue --- */
+  const queue = new Map();    // coll \0 rowKey -> op; a newer write of the same row replaces the older
+  let running = false;
+  let failing = null;         // the error while PocketBase is not taking writes
+  let rejected = 0;           // writes PocketBase refused outright (logged)
+  let waiters = [];
+  let inflight = null;        // the row being sent right now
+
+  function enqueue(coll, rowKey, op) {
+    const k = rk(coll, rowKey);
+    queue.set(k, { coll, rowKey, ...op });
+    if (!running) pump();
+  }
+  function upsertRow(coll, rowKey, data, pos = 0, raw) {
+    const payload = payloadOf(coll, rowKey, data, pos, raw);
+    const sig = sigOf(payload);
+    if (sigs.get(rk(coll, rowKey)) === sig && !queue.has(rk(coll, rowKey))) return;
+    enqueue(coll, rowKey, { payload, sig });
+  }
+  function deleteRow(coll, rowKey) {
+    // Never in PocketBase and not on its way: dropping the queued write is enough. A create that
+    // is being sent right now will land, so it needs the delete after it.
+    if (!ids.has(rk(coll, rowKey)) && !sigs.has(rk(coll, rowKey)) && inflight !== rk(coll, rowKey)) { queue.delete(rk(coll, rowKey)); return; }
+    enqueue(coll, rowKey, { del: true });
+  }
+
+  async function findId(coll, rowKey) {
+    const j = await call('GET', `/api/collections/${coll}/records?perPage=1&skipTotal=1&fields=id&filter=${encodeURIComponent('key=' + quote(rowKey))}`);
+    return j.items?.[0]?.id || null;
+  }
+  async function apply(op) {
+    const { coll, rowKey } = op;
+    const k = rk(coll, rowKey);
+    let id = ids.get(k);
+    if (op.del) {
+      id = id || await findId(coll, rowKey);
+      if (id) await call('DELETE', `/api/collections/${coll}/records/${id}`, { nullOn404: true });
+      ids.delete(k); sigs.delete(k);
+      return;
+    }
+    const send = async (method, p) => {
+      if (!op.blob) return call(method, p, { body: op.payload });
+      const form = new FormData();
+      form.append('key', rowKey);
+      form.append('mime', op.mime || '');
+      form.append('size', String(op.blob.length));
+      form.append('file', new Blob([op.blob], { type: op.mime || 'application/octet-stream' }), op.filename);
+      return call(method, p, { form });
+    };
+    let rec = null;
+    if (id) rec = await send('PATCH', `/api/collections/${coll}/records/${id}`).catch(e => { if (e.status === 404) return null; throw e; });
+    if (!rec) {
+      try { rec = await send('POST', `/api/collections/${coll}/records`); }
+      catch (e) {
+        // Already there under another id (written by an earlier run that stopped mid-way).
+        if (e.status !== 400) throw e;
+        const found = await findId(coll, rowKey);
+        if (!found) throw e;
+        rec = await send('PATCH', `/api/collections/${coll}/records/${found}`);
+      }
+    }
+    ids.set(k, rec.id);
+    if (op.blob) {
+      const b = blobs.get(rowKey);
+      if (b && b.pending === op.blob) { b.id = rec.id; b.filename = rec.file; delete b.pending; }
+    } else sigs.set(k, op.sig);
+  }
+  async function pump() {
+    running = true;
+    let backoff = 0;
+    while (queue.size) {
+      const [k, op] = queue.entries().next().value;
+      inflight = k;
+      try {
+        await apply(op);
+        if (queue.get(k) === op) queue.delete(k);
+        inflight = null;
+        if (failing) log.log?.('pocketbase: writes are getting through again');
+        failing = null; backoff = 0;
+      } catch (e) {
+        inflight = null;
+        if (e instanceof PbError && !e.transient) {
+          rejected++;
+          log.error?.(`pocketbase: write of ${op.coll}/${op.rowKey} refused, dropped: ${e.message}`);
+          if (queue.get(k) === op) queue.delete(k);
+          continue;
+        }
+        if (!failing) log.error?.('pocketbase: write failed, retrying: ' + e.message);
+        failing = e.message;
+        backoff = Math.min(Math.max(backoff * 2, 250), 10000);
+        await sleep(backoff);
+      }
+    }
+    running = false;
+    const w = waiters; waiters = [];
+    for (const r of w) r();
+  }
+
+  /* --- documents --- */
+  function writeDb(text) {
+    const db = JSON.parse(text);
+    if (!db || typeof db !== 'object' || Array.isArray(db)) throw new Error('db.json must be an object');
+    const extra = {};
+    for (const [k, v] of Object.entries(db)) if (!DB_PARTS.some(p => p[0] === k)) extra[k] = v;
+    for (const [field, coll, keyField] of DB_PARTS) {
+      const next = new Map();
+      const list = Array.isArray(db[field]) ? db[field] : [];
+      list.forEach(item => {
+        if (!item || typeof item !== 'object') return;
+        const key = String(item[keyField] ?? '') || 'h-' + crypto.createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0, 32);
+        next.set(key, JSON.stringify(item));
+      });
+      let pos = 0;
+      for (const [key, json] of next) upsertRow(coll, key, JSON.parse(json), pos++, json);
+      for (const key of dbRows[field].keys()) if (!next.has(key)) deleteRow(coll, key);
+      dbRows[field] = next;
+    }
+    if (JSON.stringify(extra) !== JSON.stringify(dbExtra)) { dbExtra = extra; upsertRow('documents', 'db.extra', extra); }
+    dbText = text; dbVer = ++ver;
+  }
+  function readDb() {
+    if (dbText != null) return dbText;
+    const empty = DB_PARTS.every(([f]) => dbRows[f].size === 0) && !Object.keys(dbExtra).length;
+    if (empty) return null;
+    const out = { ...dbExtra };
+    for (const [field] of DB_PARTS) out[field] = [...dbRows[field].values()].map(j => JSON.parse(j));
+    dbText = JSON.stringify(out); dbVer = dbVer || ++ver;
+    return dbText;
+  }
+  const auditText = () => (auditRows.size ? [...auditRows.values()].join('\n') + '\n' : null);
+  function writeAudit(text) {
+    const next = new Map();
+    for (const line of String(text).split('\n')) {
+      if (!line) continue;
+      try { const r = JSON.parse(line); if (r && r.id != null) next.set(String(r.id), JSON.stringify(r)); } catch { /* torn line */ }
+    }
+    for (const [id, line] of next) if (auditRows.get(id) !== line) upsertRow('audit_log', id, JSON.parse(line), +id || 0, line);
+    for (const id of auditRows.keys()) if (!next.has(id)) deleteRow('audit_log', id);
+    auditRows.clear(); for (const [id, l] of next) auditRows.set(id, l);
+    auditVer = ++ver;
+  }
+
+  const store = {
+    kind: 'pocketbase',
+    read(key) {
+      checkKey(key);
+      if (key === 'db.json') return readDb();
+      if (key === 'audit.log') return auditText();
+      return docs.get(key)?.text ?? null;
+    },
+    write(key, text) {
+      checkKey(key);
+      if (key === 'db.json') return writeDb(String(text));
+      if (key === 'audit.log') return writeAudit(text);
+      const data = JSON.parse(String(text));     // documents are JSON; anything else is a bug
+      const [coll, rowKey] = docTarget(key);
+      docs.set(key, { text: String(text), ver: ++ver });
+      upsertRow(coll, rowKey, data, 0, String(text));
+    },
+    append(key, line) {
+      if (key !== 'audit.log') { const cur = store.read(key); return store.write(key, (cur || '') + line + '\n'); }
+      let r; try { r = JSON.parse(line); } catch { return; }
+      if (!r || r.id == null) return;
+      auditRows.set(String(r.id), JSON.stringify(r));
+      auditVer = ++ver;
+      upsertRow('audit_log', String(r.id), r, +r.id || 0);
+    },
+    remove(key) {
+      checkKey(key);
+      if (key === 'db.json') return writeDb('{}');
+      if (key === 'audit.log') return writeAudit('');
+      if (!docs.has(key)) return;
+      docs.delete(key); ver++;
+      const [coll, rowKey] = docTarget(key);
+      deleteRow(coll, rowKey);
+    },
+    removePrefix(prefix) {
+      prefix = prefix.replace(/\/?$/, '/');     // a folder, as for the files: 'photos/u1' is not 'photos/u10/'
+      for (const k of [...docs.keys()]) if (k.startsWith(prefix)) store.remove(k);
+      for (const k of [...blobs.keys()]) if (k.startsWith(prefix)) store.removeBlob(k);
+    },
+    version(key) {
+      if (key === 'db.json') return readDb() == null ? null : String(dbVer);
+      if (key === 'audit.log') return auditRows.size ? String(auditVer) : null;
+      const d = docs.get(key);
+      return d ? String(d.ver) : null;
+    },
+    keys(prefix = '') {
+      const out = [...docs.keys()].filter(k => k.startsWith(prefix));
+      if ('db.json'.startsWith(prefix) && readDb() != null) out.push('db.json');
+      if ('audit.log'.startsWith(prefix) && auditRows.size) out.push('audit.log');
+      return out;
+    },
+    folders(prefix) {
+      const out = new Set();
+      for (const k of [...docs.keys(), ...blobs.keys()]) if (k.startsWith(prefix)) { const rest = k.slice(prefix.length); if (rest.includes('/')) out.add(rest.split('/')[0]); }
+      return [...out];
+    },
+    blobKeys(prefix = '') { return [...blobs.keys()].filter(k => k.startsWith(prefix)); },
+    /** The size of a stored blob without fetching it, or null. */
+    blobSize(key) { return blobs.get(key)?.size ?? null; },
+    putBlob(key, buf, mime) {
+      checkKey(key);
+      const b = Buffer.from(buf);
+      const prev = blobs.get(key);
+      blobs.set(key, { ...(prev || {}), size: b.length, mime, pending: b });
+      enqueue('files', key, { blob: b, mime, filename: key.split('/').pop() });
+    },
+    async blob(key) {
+      const b = blobs.get(key);
+      if (!b) return null;
+      if (b.pending) { const buf = b.pending; return { size: buf.length, mime: b.mime, stream: () => Readable.from([buf]) }; }
+      const { token: fileToken } = await call('POST', '/api/files/token');
+      const res = await raw('GET', `/api/files/files/${b.id}/${encodeURIComponent(b.filename)}?token=${encodeURIComponent(fileToken)}`);
+      if (!res.ok || !res.body) { await res.body?.cancel?.(); return null; }
+      const body = res.body;
+      return { size: b.size, mime: b.mime, stream: () => Readable.fromWeb(body) };
+    },
+    removeBlob(key) {
+      if (!blobs.has(key)) return;
+      blobs.delete(key);
+      deleteRow('files', key);
+    },
+    /** Resolves when every write so far is in PocketBase. */
+    idle() {
+      if (!running && !queue.size) return Promise.resolve();
+      return new Promise(r => waiters.push(r));
+    },
+    health() {
+      if (failing) return { ok: false, error: failing, pending: queue.size };
+      return { ok: true, pending: queue.size, rejected };
+    },
+    close() { /* nothing held open */ }
+  };
+  return store;
+}
+
+/* ---------------------------------------------------------------- moving the files in */
+
+// Everything the JSON storage keeps under DATA_DIR moves: the records, the session secret and the
+// push keys, the coach's settings and job records, progress photos and custom exercise media.
+// The keys and the coach's files are documents under their own keys ('_keys/…', 'coach…'); the
+// coach's provider sign-ins under /coach-auth stay files, because the provider programs the
+// coach runs read them from disk.
+const MOVED_DOC = /^(db\.json|audit\.log|state-[A-Za-z0-9_-]+\.json|training-[A-Za-z0-9_-]+\.json|programs\.json|videos\.json|bookings\.json|forms\.json|coach\.json|coach-auth-[A-Za-z0-9_-]+\.json)$/;
+const MIGRATED = '_klora/migrated.json';
+export const SECRET_KEY = '_keys/secret.json';
+export const VAPID_KEY = '_keys/vapid.json';
+const MEDIA_FILE = /^[0-9a-f]{64}\.(jpg|png|webp|gif|mp4|mov|webm)$/;
+const MIME_OF = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+export const mimeOfName = name => MIME_OF[String(name).split('.').pop()] || 'application/octet-stream';
+
+/**
+ * What the files hold that the database should: [docs, blobs]. A doc is { key, text: () => the
+ * text to store under that key }, a blob { key, path }. `key` is where it lands in PocketBase.
+ */
+export function movableKeys(files) {
+  const dir = files.dir;
+  const docs = files.keys('').filter(k => MOVED_DOC.test(k)).map(k => ({ key: k, text: () => files.read(k) }));
+  const blobs = [];
+  const plain = (key, file, wrap) => {
+    const f = path.join(dir, ...file.split('/'));
+    if (fs.existsSync(f)) docs.push({ key, text: () => wrap(fs.readFileSync(f, 'utf8')) });
+  };
+  plain(SECRET_KEY, 'secret', t => { const v = t.trim(); if (!v) throw new Error('empty'); return JSON.stringify({ value: v }); });
+  plain(VAPID_KEY, 'vapid.json', t => JSON.stringify({ value: JSON.parse(t) }));
+  for (const k of files.keys('coach/')) if (/^coach\/[A-Za-z0-9_-]+\.json$/.test(k)) docs.push({ key: k, text: () => files.read(k) });
+  for (const uid of files.folders('photos/')) {
+    for (const k of files.keys(`photos/${uid}/`)) {
+      if (k.endsWith('/index.json')) docs.push({ key: k, text: () => files.read(k) });
+      else if (/\.(jpg|png|webp)$/.test(k)) blobs.push({ key: k, path: path.join(dir, ...k.split('/')) });
+    }
+  }
+  for (const uid of files.folders('uploads/')) {
+    if (!/^[A-Za-z0-9_-]+$/.test(uid)) continue;
+    const udir = path.join(dir, 'uploads', uid);
+    let names = [];
+    try { names = fs.readdirSync(udir); } catch { continue; }
+    for (const n of names) {
+      if (MEDIA_FILE.test(n) && fs.statSync(path.join(udir, n)).size) blobs.push({ key: `uploads/${uid}/${n}`, path: path.join(udir, n) });
+    }
+    plain(`uploads/${uid}/gc.json`, `uploads/${uid}/.gc.json`, t => JSON.stringify(JSON.parse(t)));
+  }
+  return [docs, blobs];
+}
+
+/**
+ * Copies `files` into `pb` once: on the first start against an empty PocketBase. Afterwards
+ * `MIGRATED` says so and the files are never read again (they stay, untouched, as a snapshot).
+ * `reopen` makes a fresh storage on the same database: the copy is checked against what
+ * PocketBase actually holds, not against this process's memory. Throws if anything differs,
+ * so the server does not start on a half-moved database.
+ */
+export async function migrateFiles(files, pb, { reopen, log = console } = {}) {
+  if (pb.read(MIGRATED)) return null;
+  const [docs, blobs] = movableKeys(files);
+  const docsIn = new Map();
+  for (const { key: k, text: get } of docs) {
+    let text;
+    try { text = get(); JSON.parse(k === 'audit.log' ? '0' : text); }
+    catch (e) {
+      if (k === 'db.json' || k === SECRET_KEY) throw new Error(`${k === 'db.json' ? 'db.json' : 'secret'} cannot be read, so it cannot be moved to PocketBase: restore it from a backup first (${e.message})`);
+      log.warn?.(`pocketbase: ${k} cannot be read, left out of the move: ${e.message}`); continue;
+    }
+    if (text == null) continue;
+    pb.write(k, text);
+    docsIn.set(k, text);
+  }
+  const blobsIn = new Map();
+  for (const { key: k, path: f } of blobs) {
+    let buf;
+    try { buf = fs.readFileSync(f); } catch (e) { log.warn?.(`pocketbase: ${k} cannot be read, left out of the move: ${e.message}`); continue; }
+    pb.putBlob(k, buf, mimeOfName(k));
+    blobsIn.set(k, buf.length);
+    // One at a time: a video is tens of MB, and the queue holds each until it has landed.
+    if (buf.length > 4 * 1024 * 1024) await pb.idle();
+  }
+  await pb.idle();
+  if (!pb.health().ok) throw new Error('pocketbase: the move did not finish: ' + pb.health().error);
+
+  // Read it all back from PocketBase itself.
+  const check = reopen ? await reopen() : pb;
+  const canon = (k, t) => {
+    if (k === 'audit.log') {
+      // As writeAudit keeps it: one row per id (the last line wins), torn lines dropped.
+      const byId = new Map();
+      for (const l of String(t || '').split('\n')) { try { const r = JSON.parse(l); if (r && r.id != null) byId.set(String(r.id), JSON.stringify(sortKeys(r))); } catch { /* torn line */ } }
+      return [...byId.values()].sort().join('\n');
+    }
+    const v = JSON.parse(t);
+    // Read back from rows, db.json always has every list (an older file may lack deviceLinks).
+    if (k === 'db.json') for (const [f] of DB_PARTS) if (!Array.isArray(v[f])) v[f] = [];
+    return JSON.stringify(sortKeys(v));
+  };
+  const bad = [];
+  for (const [k, text] of docsIn) {
+    const got = check.read(k);
+    if (got == null || canon(k, got) !== canon(k, text)) bad.push(k);
+  }
+  for (const [k, size] of blobsIn) {
+    const b = await check.blob(k);
+    if (!b || b.size !== size) bad.push(k);
+    else b.stream().resume();
+  }
+  if (bad.length) throw new Error('pocketbase: the move did not check out for ' + bad.slice(0, 10).join(', ') + (bad.length > 10 ? ` and ${bad.length - 10} more` : '') + '. Nothing was deleted; the files are still in DATA_DIR.');
+  const photos = [...blobsIn.keys()].filter(k => k.startsWith('photos/')).length;
+  const summary = { at: new Date().toISOString(), documents: docsIn.size, photos, media: blobsIn.size - photos };
+  pb.write(MIGRATED, JSON.stringify(summary));
+  await pb.idle();
+  log.log?.(`pocketbase: moved ${docsIn.size} documents, ${photos} photos and ${summary.media} exercise media files from DATA_DIR. The files there are left as they were, as a snapshot.`);
+  return summary;
+}
+// db.json written back from rows comes out with the same content but its own key order.
+function sortKeys(v) {
+  if (Array.isArray(v)) return v.map(sortKeys);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])]));
+  return v;
+}
+
+/** The storage STORAGE asks for, ready to use. */
+export async function openStorage({ dataDir, env = process.env, log = console, fetchImpl } = {}) {
+  const files = createFileStorage(dataDir);
+  const kind = String(env.STORAGE || 'json').toLowerCase();
+  if (kind === 'json') return files;
+  if (kind !== 'pocketbase') throw new Error(`STORAGE=${kind}: use json or pocketbase`);
+  const opts = {
+    url: env.POCKETBASE_URL || 'http://pocketbase:8090',
+    email: env.PB_ADMIN_EMAIL,
+    password: env.PB_ADMIN_PASSWORD,
+    waitMs: +(env.POCKETBASE_WAIT_MS || 60000) || 60000,
+    backupCron: env.PB_BACKUP_CRON ?? '0 3 * * *',
+    log,
+    ...(fetchImpl ? { fetchImpl } : {})
+  };
+  const pb = await createPocketBaseStorage(opts);
+  await migrateFiles(files, pb, { reopen: () => createPocketBaseStorage({ ...opts, backupCron: '' }), log });
+  return pb;
+}

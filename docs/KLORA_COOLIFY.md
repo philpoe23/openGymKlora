@@ -1,8 +1,9 @@
 # Hosting Klora on Coolify
 
-Klora runs as two containers from this repo's `docker-compose.yml`: `api` (accounts, workouts)
-and `web` (the web app, which also forwards `/api` to `api`). Coolify builds both from the GitHub
-repo and puts HTTPS in front of `web`. The phone app talks to the same address.
+Klora runs as three containers from this repo's `docker-compose.yml`: `api` (accounts, workouts),
+`pocketbase` (the database the API keeps every record in) and `web` (the web app, which also
+forwards `/api` to `api`). Coolify builds all three from the GitHub repo and puts HTTPS in front
+of `web`. The phone app talks to the same address.
 
 The address the app is built for is **`https://klora.emeraldapps.com.au`**
 (`app/lib/config.dart`). If you use a different one, see "Using another address" below.
@@ -19,7 +20,7 @@ certificate is issued.)
    or **Public Repository** if the repo is public.
 2. Repository: `philpoe23/openGymKlora`, branch `main`.
 3. **Build Pack: Docker Compose**. Base directory `/`, compose file `/docker-compose.yml`.
-4. Continue. Coolify reads the file and lists two services, `api` and `web`.
+4. Continue. Coolify reads the file and lists three services, `api`, `pocketbase` and `web`.
 
 ## 3. Give `web` the domain
 
@@ -29,7 +30,9 @@ On the **web** service, set **Domains** to:
 https://klora.emeraldapps.com.au
 ```
 
-Leave **api** without a domain; it is only reached through `web`.
+Leave **api** and **pocketbase** without a domain; `api` is only reached through `web`, and
+`pocketbase` only by `api`. (To open the database dashboard you may later give `pocketbase` a
+domain of its own, see "Viewing the database" below.)
 
 ## 4. Environment variables
 
@@ -44,6 +47,9 @@ In the resource's **Environment Variables**, add:
 | `FIRST_USER_ADMIN` | `1` (the first account created becomes the admin: make yours right after the first deploy) |
 | `STAFF_ONLY_WEB` | `1`, already the default in `docker-compose.yml`: the website shows only a staff username and password sign-in, and clients use the phone app. Set `0` to turn it off |
 | `WEB_PORT` | a free port on the server, e.g. `8087` (see below) |
+| `PB_ADMIN_EMAIL` | any address, e.g. `admin@klora.local` (it receives no mail): the PocketBase superuser |
+| `PB_ADMIN_PASSWORD` | a **strong, unique** password, e.g. the output of `openssl rand -base64 32`. Used nowhere else |
+| `STORAGE` | optional: `pocketbase` is already the default in `docker-compose.yml`. `json` keeps the records as files in `data/` instead (see "Going back to files") |
 
 `PASSWORD_LOGIN=1` matters: the phone app signs in with a name and password, and without it the
 server has no password sign-in at all.
@@ -54,12 +60,18 @@ host port (8080 unless told otherwise), and if anything else holds that port the
 reaches `web` over its own network, so nobody ever types this port. To find a free one, run
 `docker ps --format '{{.Ports}}'` on the server and choose a number not listed.
 
+`PB_ADMIN_EMAIL` and `PB_ADMIN_PASSWORD` are required: without them the deploy stops with
+`set PB_ADMIN_EMAIL in .env`. The API signs in to PocketBase with them, and they are your login
+for the database dashboard. The `pocketbase` container applies them every time it starts, so to
+change the password, change it here and redeploy (or restart the resource).
+
 ## 5. Deploy
 
 Press **Deploy**. The first build takes a few minutes (it builds the web app). When it finishes:
 
 - `https://klora.emeraldapps.com.au` opens the web app.
 - `https://klora.emeraldapps.com.au/api/health` answers `{"ok":true,...}`.
+- The `pocketbase` service shows **healthy** (the `api` service only starts once it is).
 - `https://klora.emeraldapps.com.au/exercise-media/still/0025.webp` shows a bench press. The
   phone app streams its exercise demos (the clip and still of every exercise) from here, so
   they only work when the app's server is the `web` domain.
@@ -83,6 +95,11 @@ bind mounts under `/data/coolify/applications/<id>/`; the resource's **Storages*
 exact path), then restart the resource. Passkeys made on `localhost` will not work on the new
 domain, but passwords do.
 
+Do this **before the first deploy that runs PocketBase**, or while `pb_data/` is still empty: the
+files are copied into PocketBase only once, into an empty database (see "The database" below).
+Once it holds records, files dropped into `data/` are not read again. If your local stack already
+runs on PocketBase, copy both `data/` and `pb_data/` instead, with both stacks stopped.
+
 ### Onboarding forms
 
 The first time a client signs in on the phone app, it takes them through the Client Consultation
@@ -91,12 +108,130 @@ agreement. Their answers appear on the web app under Clients → the client → 
 screening read-out at the top (a "yes" on any stage 1 question is flagged as needing medical
 clearance first). Clients can update their answers later from Settings → Health & goals.
 
-## 7. Backups
+## 7. The database
 
-Everything is in that `data/` folder: the JSON files, `secret`, `uploads/` (custom exercise
-media) and `photos/` (clients' progress photos, one folder per client). Back it up, for
-example with a Coolify scheduled task or a nightly `tar czf klora-data-$(date +%F).tgz data/` on
-the server.
+Klora keeps everything in PocketBase, in the `pb_data/` folder next to `data/`: profiles,
+passkeys, workouts, programs, videos, bookings, forms, the activity log, clients' progress
+photos, custom exercise media, the AI coach's settings, and the instance's keys (the secret that
+signs every session, and the push notification keys).
+
+What is still in `data/`: a working copy of custom exercise media under `uploads/` (uploads are
+checked and streamed from disk; each one is saved to PocketBase before the app is told it worked,
+and anything missing is fetched back from PocketBase at start-up, so it can be lost safely), and
+the pre-move snapshot described below. The coach's provider sign-ins (`coach-auth/`, only when
+the AI coach is on) stay files, because the programs the coach runs read them from disk.
+
+The keys being in the database means a copy of the database (or of one of its backups) is enough
+to sign in as anyone: guard `pb_data/` and its backups like a password.
+
+### The first deploy with PocketBase
+
+On its first start against an empty PocketBase, the API copies everything in `data/` across
+(`db.json`, every `state-*.json` and `training-*.json`, `programs.json`, `videos.json`,
+`bookings.json`, `forms.json`, `audit.log`, `photos/`, `uploads/`, `secret`, `vapid.json` and the
+coach's files), checks the copy, and writes a marker so
+it never does it again. Nothing to do but watch: open the resource's **Logs**, pick `api`, and
+look for
+
+```
+pocketbase: moved N documents
+```
+
+The files in `data/` are left exactly as they were, as a snapshot of the moment of the move. They
+are not updated after that, so don't restore from them later without knowing they are old. A
+brand-new install with an empty `data/` simply starts with an empty database.
+
+If the API logs that it cannot reach PocketBase, it gave up after `POCKETBASE_WAIT_MS` (60 s by
+default): check the `pocketbase` service's logs (a missing `PB_ADMIN_*` variable is said there in
+plain words).
+
+### Backups
+
+PocketBase makes its own backup every night at 03:00 UTC and keeps the last 7, as zip files in
+`pb_data/backups/` (the API turns this on when no schedule is set; change the time with
+`PB_BACKUP_CRON`, or in the dashboard under **Settings → Backups**, which can also send them to
+S3). They sit on the same disk as the database, so copy them off the server too. They hold
+everything, keys included, so keep the copies somewhere private. For example a Coolify scheduled task or a nightly cron on the server, run
+from the app's folder (the **Storages** tab shows it), some time after 03:00 UTC:
+
+```bash
+tar czf klora-$(date +%F).tgz data/ pb_data/backups/
+```
+
+(`pb_data/backups/` holds consistent snapshots; tarring the live `pb_data/*.db` files while the
+database is writing can catch them half-written.) To restore, use **Settings → Backups → Restore**
+in the dashboard, or with `pocketbase` stopped, unzip a backup into an empty `pb_data/`.
+
+### Viewing the database
+
+PocketBase has a dashboard at `/_/`; sign in with `PB_ADMIN_EMAIL` and `PB_ADMIN_PASSWORD`. Each
+kind of record is a collection (users, credentials, workout_state, bookings, …), one row per
+record. The whole record is in the row's `data` field, which is what the API reads; the other
+columns are copies to make the table readable.
+
+> **Look, don't edit, while the API runs.** The API reads the whole database once, when it starts,
+> and keeps it in memory. A change made in the dashboard while `api` is running is not seen by it,
+> and its next save of that record overwrites your change. To edit: stop `api`, make the change,
+> start `api` again. On the server: `docker ps --format '{{.Names}}' | grep api` gives the
+> container's name, then `docker stop <name>` … `docker start <name>`.
+
+The `pocketbase` container is not published on any port of the server, so there are two ways in.
+
+**Option A: an SSH tunnel (nothing exposed).** On the server, find the container's address on its
+Docker network:
+
+```bash
+docker ps --format '{{.Names}}' | grep pocketbase
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <that name>
+```
+
+Then from your PC:
+
+```bash
+ssh -N -L 8090:<that address>:8090 you@your-server
+```
+
+and open `http://localhost:8090/_/` while it runs. The address can change when the container is
+recreated (every redeploy), so look it up again each time. Nothing about the deploy changes, and
+the dashboard is never on the internet; this is the safer choice.
+
+**Option B: its own domain.** Add a DNS record for, say, `db.klora.emeraldapps.com.au` like the one
+in step 1, and on the **pocketbase** service set **Domains** to
+`https://db.klora.emeraldapps.com.au:8090` (the `:8090` tells Coolify's proxy which port inside the
+container to send traffic to; visitors still use plain `https://`). Redeploy, and the dashboard is
+at `https://db.klora.emeraldapps.com.au/_/`. Its login page is then public, so:
+
+- `PB_ADMIN_PASSWORD` must be long and random, never reused;
+- turn on MFA for superusers: dashboard → **Collections → _superusers → ⚙ Options →
+  Multi-factor authentication** (it needs a second method, e.g. one-time codes by e-mail, which
+  needs **Settings → Mail** set up). The API signs in with a password alone, so MFA must not apply
+  to its account: create a separate superuser for yourself and give the MFA option the rule
+  `email != "<your PB_ADMIN_EMAIL>"`, then use your own account for the dashboard. Check the API
+  still starts after enabling it;
+- remove the domain again when you no longer need it.
+
+### Going back to files
+
+To return to the JSON files (`STORAGE=json`), run the export script that ships in the `api`
+image (`/app/scripts/storage-copy.mjs`; source in `api/scripts/storage-copy.mjs`). It copies
+everything in PocketBase back into files. From the app's folder on the server (or Coolify → the
+resource → **Terminal**, pick `api`, and run just the `node …` part):
+
+```bash
+docker compose exec api node scripts/storage-copy.mjs --out /data/export
+```
+
+That writes the files to `data/export/` and leaves the old snapshot in `data/` alone. Check them,
+stop `api`, move the old snapshot files aside and the exported ones up into `data/`, then add
+`STORAGE=json` to the environment variables and redeploy. Leave `PB_ADMIN_*` set (the compose file
+still starts `pocketbase`), and keep `pb_data/` until you are sure. Run the export last thing
+before the switch: anything saved after it stays only in PocketBase.
+
+## 8. Backups (summary)
+
+Back up `pb_data/` (its `backups/` folder is enough): see "Backups" above. It has everything,
+the keys, progress photos and exercise media included. `data/` only holds a working copy of the
+media and the old JSON snapshot from before the move.
 
 ## Updating
 

@@ -566,6 +566,12 @@ are not encrypted at rest — whoever can read that folder can see them.
 
 ## 6. Backups
 
+> **Klora:** this fork keeps its records in PocketBase (`STORAGE=pocketbase`, the default in its
+> `docker-compose.yml`), in `./pb_data`, and needs `PB_ADMIN_EMAIL` / `PB_ADMIN_PASSWORD` in `.env`
+> (optional: `POCKETBASE_URL`, `PB_BACKUP_CRON`, `POCKETBASE_WAIT_MS`; all in `.env.example`). Back
+> up `./pb_data/backups` **and** `./data` — `secret` and `vapid.json` stay in `./data`. Details in
+> [KLORA_COOLIFY.md](KLORA_COOLIFY.md#7-the-database). `STORAGE=json` keeps the upstream layout below.
+
 Everything is in `./data`:
 
 ```bash

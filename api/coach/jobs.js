@@ -49,11 +49,13 @@ const safe = uid => String(uid).replace(/[^a-zA-Z0-9_-]/g, '');
 const userFile = uid => path.join(COACH_DIR, safe(uid) + '.json');
 const EMPTY = { daily: null, current: null, pending: null, history: [] };
 
+const userKey = uid => 'coach/' + safe(uid) + '.json';
 export function readUser(uid) {
-  try { return { ...EMPTY, ...JSON.parse(fs.readFileSync(userFile(uid), 'utf8')) }; }
+  try { return { ...EMPTY, ...JSON.parse(storage ? storage.read(userKey(uid)) : fs.readFileSync(userFile(uid), 'utf8')) }; }
   catch { return { ...EMPTY }; }
 }
 function writeUser(uid, rec) {
+  if (storage) { storage.write(userKey(uid), JSON.stringify(rec)); return; }
   fs.mkdirSync(COACH_DIR, { recursive: true, mode: 0o700 });
   const file = userFile(uid), tmp = file + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(rec), { mode: 0o600 });
@@ -73,7 +75,8 @@ function patchUser(uid, patch) {
  *  and either way finishes without writing anything back (see finish). */
 export function clearUser(uid) {
   const { daily } = readUser(uid);
-  try { fs.unlinkSync(userFile(uid)); } catch { /* nothing to clear */ }
+  if (storage) storage.remove(userKey(uid));
+  else { try { fs.unlinkSync(userFile(uid)); } catch { /* nothing to clear */ } }
   if (daily?.date === todayISO()) writeUser(uid, { ...EMPTY, daily });
   const queued = queue.findIndex(j => j.uid === uid);
   if (queued >= 0) { queue.splice(queued, 1); inflight.delete(uid); }
@@ -82,10 +85,17 @@ export function clearUser(uid) {
   invalidateCohort();
 }
 
-/** Every profile with a state file — the population a cohort is drawn from. */
+// The server's storage (storage.js), once it hands it over: the workout documents may be in
+// PocketBase rather than files under DATA. Until then (and in the tests that use this module on
+// its own) they are read from DATA directly.
+let storage = null;
+export function useStorage(s) { storage = s; }
+
+/** Every profile with a state document — the population a cohort is drawn from. */
 export function listUserIds() {
   try {
-    return fs.readdirSync(DATA).filter(f => /^state-[a-zA-Z0-9_-]+\.json$/.test(f)).map(f => f.slice(6, -5));
+    const names = storage ? storage.keys('state-') : fs.readdirSync(DATA);
+    return names.filter(f => /^state-[a-zA-Z0-9_-]+\.json$/.test(f)).map(f => f.slice(6, -5));
   } catch { return []; }
 }
 
@@ -101,7 +111,8 @@ export function setShare(uid, share) {
 }
 
 export function readState(uid) {
-  try { return JSON.parse(fs.readFileSync(path.join(DATA, 'state-' + safe(uid) + '.json'), 'utf8')); }
+  const key = 'state-' + safe(uid) + '.json';
+  try { return JSON.parse(storage ? storage.read(key) : fs.readFileSync(path.join(DATA, key), 'utf8')); }
   catch { return null; }
 }
 
@@ -497,7 +508,7 @@ export async function testRun() {
 export function recoverOnBoot() {
   let n = 0;
   try {
-    for (const f of fs.readdirSync(COACH_DIR)) {
+    for (const f of storage ? storage.keys('coach/').map(k => k.slice(6)) : fs.readdirSync(COACH_DIR)) {
       if (!f.endsWith('.json')) continue;
       const uid = f.replace(/\.json$/, '');
       const rec = readUser(uid);

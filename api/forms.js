@@ -24,8 +24,6 @@
  *
  * Everything here but `createFormStore` is pure.
  */
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { ROLES, FLAGS, screen } from './screening.js';
 import { BUILTIN_FORMS } from './form-templates.js';
@@ -217,14 +215,15 @@ export function clientScreening(rec, now = Date.now()) {
 /** A library row for the trainer: the form and how many answers it has had. */
 export const formSummary = (f, responses = 0) => ({ ...f, responses });
 
-export function createFormStore(dataDir, write) {
-  const file = path.join(dataDir, 'forms.json');
+/** The form library in `storage` (storage.js). */
+export function createFormStore(storage) {
+  const key = 'forms.json';
   return {
     read() {
-      try { return normalizeForms(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+      try { return normalizeForms(JSON.parse(storage.read(key))); }
       catch { return normalizeForms(null); }
     },
-    save(lib) { write(file, JSON.stringify(lib)); },
+    save(lib) { storage.write(key, JSON.stringify(lib)); },
     /** The library, with the starting forms put in the first time. */
     load() {
       const lib = this.read();

@@ -28,9 +28,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HTTP_PROVIDERS, baseUrlFor } from './core/providers.js';
 import { MAX_OUTPUT_TOKENS } from './core/adapters/http.js';
+import { instanceSecret, useSecret as useHandleSecret } from './handle.js';
 
 const DATA = process.env.DATA_DIR || '/data';
 const FILE = path.join(DATA, 'coach.json');
+// The server's storage (storage.js), once it hands it over: coach.json and each profile's own
+// credential may be in PocketBase. Until then (and in the tests) they are files under DATA.
+let storage = null;
+export function useStorage(s) { storage = s; cache = null; }
+export function useSecret(s) { useHandleSecret(s); keyCache = null; }
 
 /* Where a provider runtime that manages its own credential cache is allowed to keep it.
  *
@@ -114,7 +120,7 @@ let keyCache = null;
 function key() {
   if (keyCache) return keyCache;
   // Read the secret lazily: server.js creates it at boot, and this module may be imported first.
-  const secret = fs.readFileSync(path.join(DATA, 'secret'), 'utf8').trim();
+  const secret = instanceSecret();
   keyCache = Buffer.from(crypto.hkdfSync('sha256', Buffer.from(secret, 'utf8'), Buffer.alloc(0), Buffer.from('opengym-coach-v1'), 32));
   return keyCache;
 }
@@ -144,7 +150,7 @@ function atomicWrite(file, content, mode) {
 export function load() {
   if (cache) return cache;
   let stored = {};
-  try { stored = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* absent = feature off */ }
+  try { stored = JSON.parse(storage ? storage.read('coach.json') : fs.readFileSync(FILE, 'utf8')) || {}; } catch { /* absent = feature off */ }
   cache = { ...DEFAULTS, ...stored, caps: { ...DEFAULTS.caps, ...(stored.caps || {}) } };
 
   // Until v1.2.11 this file held ONE credential, ONE model and ONE binding — for whichever
@@ -174,7 +180,8 @@ export function load() {
 export function save(patch) {
   const next = { ...load(), ...patch };
   cache = next;
-  atomicWrite(FILE, JSON.stringify(next, null, 2), 0o600);
+  if (storage) storage.write('coach.json', JSON.stringify(next, null, 2));
+  else atomicWrite(FILE, JSON.stringify(next, null, 2), 0o600);
   return next;
 }
 // Test seam: forget the in-memory copy so the next load() re-reads from disk.
@@ -215,14 +222,17 @@ export function profileAuthFile(uid) {
   if (!uidSafe(uid)) throw new Error('bad profile id');
   return path.join(DATA, `coach-auth-${uid}.json`);
 }
+const profileAuthKey = uid => path.basename(profileAuthFile(uid));
 export function loadProfileAuth(uid) {
-  try { return JSON.parse(fs.readFileSync(profileAuthFile(uid), 'utf8')); } catch { return null; }
+  try { return JSON.parse(storage ? storage.read(profileAuthKey(uid)) : fs.readFileSync(profileAuthFile(uid), 'utf8')); } catch { return null; }
 }
 export function saveProfileAuth(uid, auth) {
-  atomicWrite(profileAuthFile(uid), JSON.stringify(auth, null, 2), 0o600);
+  if (storage) storage.write(profileAuthKey(uid), JSON.stringify(auth, null, 2));
+  else atomicWrite(profileAuthFile(uid), JSON.stringify(auth, null, 2), 0o600);
   return auth;
 }
 export function clearProfileAuth(uid) {
+  if (storage) { const had = storage.read(profileAuthKey(uid)) != null; storage.remove(profileAuthKey(uid)); return had; }
   try { fs.unlinkSync(profileAuthFile(uid)); return true; } catch { return false; }
 }
 

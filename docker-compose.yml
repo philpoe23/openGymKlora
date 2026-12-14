@@ -15,6 +15,11 @@ services:
       target: ${API_TARGET:-default}
     restart: unless-stopped
     env_file: .env
+    # Klora keeps its records in PocketBase: the API waits until the database answers, then (on
+    # the very first start) copies everything in ./data into it.
+    depends_on:
+      pocketbase:
+        condition: service_healthy
     environment:
       # The port the API listens on. web proxies to this same value, so the two
       # cannot drift — change it in .env and both follow.
@@ -26,13 +31,45 @@ services:
       - TRUST_PROXY=${TRUST_PROXY:-1}
       # Klora: the web is the staff sign-in only (clients use the phone app). On unless set to 0.
       - STAFF_ONLY_WEB=${STAFF_ONLY_WEB:-1}
+      # Where the records live: pocketbase (Klora's default) or json (the files in ./data, as
+      # upstream openGym keeps them). The first start on pocketbase moves the files across and
+      # leaves them where they are, as a snapshot. docs/KLORA_COOLIFY.md, "The database".
+      - STORAGE=${STORAGE:-pocketbase}
+      - POCKETBASE_URL=${POCKETBASE_URL:-http://pocketbase:8090}
+      - PB_ADMIN_EMAIL=${PB_ADMIN_EMAIL:?set PB_ADMIN_EMAIL in .env - the PocketBase superuser, see .env.example}
+      - PB_ADMIN_PASSWORD=${PB_ADMIN_PASSWORD:?set PB_ADMIN_PASSWORD in .env - a long random password, see .env.example}
+      # Nightly PocketBase backups (kept 7) when none are configured yet; cron, in UTC.
+      - PB_BACKUP_CRON=${PB_BACKUP_CRON:-0 3 * * *}
+      # How long the API waits for PocketBase at boot before giving up, in ms.
+      - POCKETBASE_WAIT_MS=${POCKETBASE_WAIT_MS:-60000}
     volumes:
-      - ./data:/data         # users, passkeys, per-user state, session secret — BACK THIS UP
-                             # (and uploads/: the photos and videos of custom exercises)
+      - ./data:/data         # with pocketbase: a working copy of uploads/ and the pre-move snapshot
+                             # (with STORAGE=json: everything — BACK THIS UP)
       # Provider credential cache (Codex). A sibling of ./data on purpose: the documented backup
       # is `tar czf … data/`, and a live refresh token must not end up inside it. Nothing here
       # needs backing up — if you lose it, sign the provider in again.
       - ./coach-auth:/coach-auth
+
+  # Klora's database (PocketBase, pinned and checksum-verified in pocketbase/Dockerfile). Holds
+  # the users, workouts, programs, bookings, forms, the activity log and progress photos.
+  # Internal only: nothing publishes it on the host, the API reaches it as pocketbase:8090. To
+  # open its dashboard (/_/), give this service its own domain in Coolify or see
+  # docs/KLORA_COOLIFY.md, "Viewing the database".
+  pocketbase:
+    build:
+      context: ./pocketbase
+    restart: unless-stopped
+    environment:
+      # The superuser the API signs in as, and the dashboard login. Set on every start, so a
+      # password changed here takes effect on the next restart.
+      - PB_ADMIN_EMAIL=${PB_ADMIN_EMAIL:?set PB_ADMIN_EMAIL in .env - the PocketBase superuser, see .env.example}
+      - PB_ADMIN_PASSWORD=${PB_ADMIN_PASSWORD:?set PB_ADMIN_PASSWORD in .env - a long random password, see .env.example}
+    volumes:
+      - ./pb_data:/pb_data   # the database and its nightly backups (pb_data/backups) — BACK THIS UP
+    # Uncomment to reach the dashboard at http://localhost:8090/_/ while developing. Never on a
+    # server: it would put the database login page on the open internet without HTTPS.
+    # ports:
+    #   - "127.0.0.1:8090:8090"
 
   # Builds the React frontend (multi-stage) and serves it, proxying /api → api
   # and the exercise animations, which are part of the image. Single origin for passkeys.

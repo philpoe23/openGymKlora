@@ -1,0 +1,540 @@
+/* storage.js: the files under DATA_DIR, and PocketBase as a write-through store (against the
+   in-process fake in helpers/fake-pocketbase.js, whose answers were checked against a real
+   PocketBase v0.40.6), plus the one-time move of DATA_DIR into PocketBase. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createFileStorage, createPocketBaseStorage, migrateFiles, openStorage, COLLECTIONS } from '../storage.js';
+import { startFakePocketBase } from './helpers/fake-pocketbase.js';
+
+const silent = { log() {}, warn() {}, error() {} };
+const tmp = t => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
+const readAll = s => new Promise((res, rej) => { const parts = []; s.on('data', d => parts.push(d)).on('end', () => res(Buffer.concat(parts))).on('error', rej); });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function fake(t, opts) { const pb = await startFakePocketBase(opts); t.after(() => pb.close()); return pb; }
+const open = (pb, extra = {}) => createPocketBaseStorage({ url: pb.url, email: pb.email, password: pb.password, log: silent, waitMs: 2000, ...extra });
+const writesSeen = pb => pb.requests.filter(r => r.method !== 'GET' && r.path.includes('/records')).length;
+const row = (pb, coll, key) => pb.rows(coll).find(r => r.key === key);
+const parsedLines = t => t.trim().split('\n').map(l => JSON.parse(l));
+
+/* ------------------------------------------------------------------ files */
+
+test('files: read, write, append, remove, version', t => {
+  const s = createFileStorage(tmp(t));
+  assert.equal(s.kind, 'json');
+  assert.equal(s.read('db.json'), null);
+  assert.equal(s.version('db.json'), null);
+  s.write('db.json', '{"users":[]}');
+  assert.equal(s.read('db.json'), '{"users":[]}');
+  const v1 = s.version('db.json');
+  assert.ok(v1);
+  s.write('db.json', '{"users":[1]}');
+  assert.notEqual(s.version('db.json'), v1);
+  s.append('audit.log', '{"id":1}');
+  s.append('audit.log', '{"id":2}');
+  assert.equal(s.read('audit.log'), '{"id":1}\n{"id":2}\n');
+  s.remove('db.json');
+  s.remove('db.json');                 // already gone: no throw
+  assert.equal(s.read('db.json'), null);
+  assert.throws(() => s.read('../etc/passwd'), /bad storage key/);
+  assert.throws(() => s.write('a/../b', '{}'), /bad storage key/);
+  assert.equal(s.health().ok, true);
+});
+
+test('files: keys, folders, removePrefix, blobs', async t => {
+  const dir = tmp(t);
+  const s = createFileStorage(dir);
+  s.write('state-u1.json', '{}');
+  s.write('state-u2.json', '{}');
+  s.write('db.json', '{}');
+  s.write('photos/u1/index.json', '{}');
+  s.write('photos/u10/index.json', '{}');
+  fs.writeFileSync(path.join(dir, 'state-u3.json.tmp'), '');
+  assert.deepEqual(s.keys('state-').sort(), ['state-u1.json', 'state-u2.json']);
+  assert.deepEqual(s.keys('photos/u1/'), ['photos/u1/index.json']);
+  assert.deepEqual(s.folders('photos/').sort(), ['u1', 'u10']);
+  assert.deepEqual(s.keys('nothing/'), []);
+  const buf = Buffer.from([1, 2, 3, 4]);
+  s.putBlob('photos/u1/a.jpg', buf);
+  const b = await s.blob('photos/u1/a.jpg');
+  assert.equal(b.size, 4);
+  assert.deepEqual(await readAll(b.stream()), buf);
+  assert.equal(await s.blob('photos/u1/none.jpg'), null);
+  s.removeBlob('photos/u1/a.jpg');
+  assert.equal(await s.blob('photos/u1/a.jpg'), null);
+  s.removePrefix('photos/u1/');
+  assert.deepEqual(s.folders('photos/'), ['u10']);
+  await s.idle();
+});
+
+/* ------------------------------------------------------------------ PocketBase */
+
+test('pocketbase: start-up creates the collections, replaces the stock users one, sets backups', async t => {
+  const pb = await fake(t);
+  assert.equal(pb.collection('users').type, 'auth');
+  const s = await open(pb);
+  for (const name of COLLECTIONS) assert.equal(pb.collection(name)?.type, 'base', name);
+  assert.ok(pb.collection('files').fields.some(f => f.name === 'file' && f.protected));
+  assert.equal(pb.settings().backups.cron, '0 3 * * *');
+  assert.equal(pb.settings().meta.appName, 'Klora');
+  assert.equal(s.read('db.json'), null);
+  assert.deepEqual(s.keys(), []);
+  assert.deepEqual(s.health(), { ok: true, pending: 0, rejected: 0 });
+  await open(pb);                      // a second start finds everything in place
+});
+
+test('pocketbase: a foreign collection under one of our names stops the start', async t => {
+  const pb = await fake(t, { withStockUsers: false });
+  const r = await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) });
+  const { token } = await r.json();
+  await fetch(pb.url + '/api/collections', { method: 'POST', headers: { Authorization: token, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'training', fields: [{ name: 'title', type: 'text' }] }) });
+  await assert.rejects(open(pb), /training already exists and is not one of ours/);
+  assert.ok(pb.collection('training'));        // left alone
+});
+
+test('pocketbase: wrong superuser password is a clear error', async t => {
+  const pb = await fake(t);
+  await assert.rejects(open(pb, { password: 'nope' }), /superuser sign-in failed \(400\)/);
+});
+
+test('pocketbase: documents of every kind land in their collection and read back', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const docs = {
+    'state-u1.json': { _rev: 2, workouts: [{ id: 'w1', sets: [1, 2] }] },
+    'training-u1.json': { blocks: [{ z: 1, a: 2 }] },
+    'photos/u1/index.json': { photos: [{ id: 'p1' }] },
+    'bookings.json': { list: [] },
+    'forms.json': [{ id: 'f1' }],
+    'programs.json': { p: 1 }
+  };
+  for (const [k, v] of Object.entries(docs)) s.write(k, JSON.stringify(v));
+  for (const [k, v] of Object.entries(docs)) assert.equal(s.read(k), JSON.stringify(v), 'read before idle: ' + k);
+  await s.idle();
+  assert.deepEqual(row(pb, 'workout_state', 'u1').data, docs['state-u1.json']);
+  assert.deepEqual(row(pb, 'training', 'u1').data, docs['training-u1.json']);
+  assert.deepEqual(row(pb, 'photo_albums', 'u1').data, docs['photos/u1/index.json']);
+  assert.deepEqual(row(pb, 'documents', 'forms.json').data, docs['forms.json']);
+  assert.deepEqual(s.keys('state-'), ['state-u1.json']);
+  assert.deepEqual(s.folders('photos/'), ['u1']);
+  assert.throws(() => s.write('x.json', 'not json'));
+  const v = s.version('bookings.json');
+  s.write('bookings.json', '{"list":[1]}');
+  assert.notEqual(s.version('bookings.json'), v);
+  s.remove('bookings.json');
+  assert.equal(s.read('bookings.json'), null);
+  assert.equal(s.version('bookings.json'), null);
+  await s.idle();
+  assert.equal(row(pb, 'documents', 'bookings.json'), undefined);
+
+  const again = await open(pb);
+  for (const [k, v] of Object.entries(docs)) if (k !== 'bookings.json') assert.deepEqual(JSON.parse(again.read(k)), v, 'reloaded: ' + k);
+  assert.equal(again.read('bookings.json'), null);
+});
+
+test('pocketbase: db.json becomes one row per item, order kept, removals delete the row', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const db = {
+    users: [{ id: 'u2', name: 'Bea', email: 'bea@x.io' }, { id: 'u1', name: "O'Neil \\ A", email: 'a@x.io', admin: true }, { id: 'u3', name: 'Cy' }],
+    creds: [{ id: 'c1', userId: 'u1', name: 'Pixel' }],
+    subs: [{ endpoint: 'https://push.example/1', userId: 'u1' }],
+    invites: [{ code: 'INV1', note: 'gym' }],
+    deviceLinks: [{ h: 'abc', userId: 'u2', exp: 1 }],
+    nextId: 7
+  };
+  s.write('db.json', JSON.stringify(db));
+  await s.idle();
+  const users = pb.rows('users');
+  assert.equal(users.length, 3);
+  assert.deepEqual(users.map(u => [u.key, u.name, u.email, u.admin, u.pos]),
+    [['u2', 'Bea', 'bea@x.io', false, 0], ['u1', "O'Neil \\ A", 'a@x.io', true, 1], ['u3', 'Cy', '', false, 2]]);
+  assert.deepEqual(row(pb, 'credentials', 'c1').user, 'u1');
+  assert.deepEqual(row(pb, 'push_subscriptions', 'https://push.example/1').user, 'u1');
+  assert.deepEqual(row(pb, 'invites', 'INV1').note, 'gym');
+  assert.deepEqual(row(pb, 'device_links', 'abc').user, 'u2');
+  assert.deepEqual(row(pb, 'documents', 'db.extra').data, { nextId: 7 });
+
+  const back = await open(pb);
+  assert.deepEqual(JSON.parse(back.read('db.json')), db);
+  assert.deepEqual(JSON.parse(back.read('db.json')).users.map(u => u.id), ['u2', 'u1', 'u3']);
+  assert.ok(back.version('db.json'));
+
+  // u1 leaves (by the user's own key — the one with a quote and backslash), u3 is renamed.
+  const next = JSON.parse(back.read('db.json'));
+  next.users = next.users.filter(u => u.id !== 'u1');
+  next.users[1].name = 'Cyrus';
+  back.write('db.json', JSON.stringify(next));
+  await back.idle();
+  assert.deepEqual(pb.rows('users').map(u => u.key).sort(), ['u2', 'u3']);
+  assert.equal(row(pb, 'users', 'u3').name, 'Cyrus');
+  assert.deepEqual(JSON.parse((await open(pb)).read('db.json')).users.map(u => u.id), ['u2', 'u3']);
+});
+
+test('pocketbase: a record reads back as the exact text written, not with its keys sorted', async t => {
+  // The sync merge (sync-stamps.js) compares records as JSON text: a document that came back
+  // with its keys reordered would look edited everywhere.
+  const pb = await fake(t);
+  const s = await open(pb);
+  const state = '{"z":1,"workouts":[{"start":2,"d":"2026-12-01","id":"w1"}],"a":{"y":1,"b":2}}';
+  const db = '{"users":[{"name":"B","id":"u2","admin":true}],"creds":[],"subs":[],"invites":[],"deviceLinks":[]}';
+  const audit = '{"ts":5,"id":1,"ev":"login"}\n';
+  s.write('state-u2.json', state);
+  s.write('db.json', db);
+  s.write('audit.log', audit);
+  await s.idle();
+  const s2 = await open(pb);
+  assert.equal(s2.read('state-u2.json'), state);
+  assert.equal(JSON.stringify(JSON.parse(s2.read('db.json')).users), '[{"name":"B","id":"u2","admin":true}]');
+  assert.equal(s2.read('audit.log'), audit);
+  assert.deepEqual(Object.keys(row(pb, 'workout_state', 'u2').data), ['a', 'workouts', 'z'], 'the browsable copy is PocketBase-sorted');
+});
+
+test('pocketbase: rewriting unchanged records after a restart sends nothing (keys come back sorted)', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const db = { users: [{ id: 'u1', name: 'A', email: 'a@x.io' }], creds: [], subs: [], invites: [], deviceLinks: [] };
+  const audit = '{"id":1,"ts":5,"ev":"login","uid":"u1","ok":true}\n{"id":2,"ts":6,"ev":"x"}\n';
+  s.write('db.json', JSON.stringify(db));
+  s.write('audit.log', audit);
+  s.write('state-u1.json', '{"workouts":[],"_rev":1}');
+  await s.idle();
+  assert.deepEqual(Object.keys(row(pb, 'users', 'u1').data), ['email', 'id', 'name']);   // as PocketBase hands it back
+  const s2 = await open(pb);
+  const before = writesSeen(pb);
+  s2.write('db.json', JSON.stringify(db));
+  s2.write('audit.log', audit);
+  s2.write('state-u1.json', '{"workouts":[],"_rev":1}');
+  await s2.idle();
+  assert.equal(writesSeen(pb), before);
+});
+
+test('pocketbase: audit log appends one row per line, a rewrite sends only the difference', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  assert.equal(s.read('audit.log'), null);
+  for (let i = 1; i <= 3; i++) s.append('audit.log', JSON.stringify({ id: i, ts: 1000 + i, ev: 'login', uid: 'u1' }));
+  s.append('audit.log', 'torn{');
+  s.append('audit.log', '{"no":"id"}');
+  await s.idle();
+  assert.deepEqual(pb.rows('audit_log').map(r => [r.key, r.ts, r.event, r.user, r.ok, r.pos]),
+    [['1', 1001, 'login', 'u1', true, 1], ['2', 1002, 'login', 'u1', true, 2], ['3', 1003, 'login', 'u1', true, 3]]);
+  assert.equal(parsedLines(s.read('audit.log')).length, 3);
+
+  const before = writesSeen(pb);
+  s.write('audit.log', [
+    { id: 2, ts: 1002, ev: 'login', uid: 'u1' },
+    { id: 3, ts: 1003, ev: 'fail', uid: 'u1', ok: false },
+    { id: 4, ts: 1004, ev: 'login' }
+  ].map(r => JSON.stringify(r)).join('\n') + '\n');
+  await s.idle();
+  assert.equal(writesSeen(pb) - before, 3);          // delete 1, update 3, create 4
+  assert.deepEqual(pb.rows('audit_log').map(r => r.key).sort(), ['2', '3', '4']);
+  assert.equal(row(pb, 'audit_log', '3').ok, false);
+
+  const back = await open(pb);
+  assert.deepEqual(parsedLines(back.read('audit.log')).map(r => r.id), [2, 3, 4]);
+  assert.ok(back.version('audit.log'));
+  back.remove('audit.log');
+  await back.idle();
+  assert.equal(pb.rows('audit_log').length, 0);
+  assert.equal(back.read('audit.log'), null);
+});
+
+test('pocketbase: blobs are served from memory until uploaded, then downloaded with a file token', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(50000, 9)]);
+  s.putBlob('photos/u1/p1.jpg', jpg, 'image/jpeg');
+  s.write('photos/u1/index.json', '{"photos":["p1"]}');
+  const pending = await s.blob('photos/u1/p1.jpg');
+  assert.equal(pending.size, jpg.length);
+  assert.equal(pending.mime, 'image/jpeg');
+  assert.deepEqual(await readAll(pending.stream()), jpg);
+  await s.idle();
+  const r = row(pb, 'files', 'photos/u1/p1.jpg');
+  assert.match(r.file, /^p1\w*_\w+\.jpg$/);
+  assert.equal(r.size, jpg.length);
+  assert.equal(r.mime, 'image/jpeg');
+  assert.deepEqual(pb.fileBytes('files', r.id), jpg);
+  assert.equal(await s.blob('photos/u1/none.jpg'), null);
+
+  const back = await open(pb);
+  assert.deepEqual(back.blobKeys('photos/'), ['photos/u1/p1.jpg']);
+  const b = await back.blob('photos/u1/p1.jpg');
+  assert.equal(b.size, jpg.length);
+  assert.deepEqual(await readAll(b.stream()), jpg);
+  assert.ok(pb.requests.some(q => q.method === 'POST' && q.path === '/api/files/token'));
+
+  // A replaced photo updates the same row; a removed folder takes the photo and the album.
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+  back.putBlob('photos/u1/p1.jpg', png, 'image/png');
+  await back.idle();
+  assert.equal(pb.rows('files').length, 1);
+  assert.deepEqual(await readAll((await back.blob('photos/u1/p1.jpg')).stream()), png);
+  back.write('photos/u10/index.json', '{}');
+  back.removePrefix('photos/u1');                  // no trailing slash: still only that folder
+  await back.idle();
+  assert.equal(pb.rows('files').length, 0);
+  assert.deepEqual(pb.rows('photo_albums').map(r => r.key), ['u10']);
+  assert.equal(await back.blob('photos/u1/p1.jpg'), null);
+});
+
+test('pocketbase: a blob put and removed while still queued never reaches PocketBase', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.write('bookings.json', '{"a":1}');             // in flight: the photo waits behind it
+  s.putBlob('photos/u1/x.jpg', Buffer.from([1]), 'image/jpeg');
+  s.removeBlob('photos/u1/x.jpg');
+  await s.idle();
+  assert.equal(pb.rows('files').length, 0);
+  assert.ok(!pb.requests.some(r => r.path.startsWith('/api/collections/files/records') && r.method !== 'GET'));
+});
+
+test('pocketbase: removed while its create is in flight, a row is deleted after it lands (no resurrection)', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.putBlob('photos/u1/x.jpg', Buffer.from([1]), 'image/jpeg');   // sent straight away
+  s.removeBlob('photos/u1/x.jpg');
+  s.write('bookings.json', '{"a":1}');
+  s.remove('bookings.json');                       // queued behind the photo: just dropped
+  s.write('forms.json', '{"a":1}');
+  await s.idle();
+  assert.equal(pb.rows('files').length, 0);
+  assert.deepEqual(pb.rows('documents').map(r => r.key), ['forms.json']);
+  const back = await open(pb);
+  assert.equal(await back.blob('photos/u1/x.jpg'), null);
+  assert.equal(back.read('bookings.json'), null);
+  assert.deepEqual(JSON.parse(back.read('forms.json')), { a: 1 });
+  // the same for a document whose create is the one in flight
+  back.write('training-u5.json', '{"t":1}');
+  back.remove('training-u5.json');
+  await back.idle();
+  assert.equal(row(pb, 'training', 'u5'), undefined);
+});
+
+test('pocketbase: transient 500s are retried, idle() waits until the write lands', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  pb.fault({ count: 2, status: 500 });
+  s.write('state-u1.json', '{"_rev":1}');
+  await sleep(100);
+  assert.equal(s.health().ok, false);
+  assert.match(s.health().error, /500/);
+  assert.equal(s.health().pending, 1);
+  await s.idle();
+  assert.deepEqual(row(pb, 'workout_state', 'u1').data, { _rev: 1 });
+  assert.deepEqual(s.health(), { ok: true, pending: 0, rejected: 0 });
+});
+
+test('pocketbase: while PocketBase is unreachable writes wait, then land in order', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  pb.down(true);
+  s.write('state-u1.json', '{"_rev":1}');
+  s.write('state-u2.json', '{"_rev":1}');
+  s.write('state-u1.json', '{"_rev":2}');
+  await sleep(400);
+  assert.equal(s.health().ok, false);
+  assert.match(s.health().error, /unreachable/);
+  assert.equal(s.read('state-u1.json'), '{"_rev":2}');   // reads stay answered from memory
+  pb.down(false);
+  await s.idle();
+  assert.deepEqual(row(pb, 'workout_state', 'u1').data, { _rev: 2 });
+  assert.deepEqual(row(pb, 'workout_state', 'u2').data, { _rev: 1 });
+  assert.equal(s.health().ok, true);
+});
+
+test('pocketbase: a 401 mid-run signs in again and the write goes through', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const signIns = () => pb.requests.filter(r => r.path.endsWith('/auth-with-password')).length;
+  const n = signIns();
+  pb.fault({ count: 1, status: 401 });
+  s.write('bookings.json', '{"a":1}');
+  await s.idle();
+  assert.equal(signIns(), n + 1);
+  assert.deepEqual(row(pb, 'documents', 'bookings.json').data, { a: 1 });
+  assert.equal(s.health().rejected, 0);
+});
+
+test('pocketbase: an expired token (records routes answer 403) signs in again instead of dropping writes', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  pb.expireTokens();
+  s.write('bookings.json', '{"a":2}');
+  await s.idle();
+  assert.deepEqual(row(pb, 'documents', 'bookings.json').data, { a: 2 });
+  assert.equal(s.health().rejected, 0);
+  pb.expireTokens();
+  s.putBlob('photos/u1/a.jpg', Buffer.from([1, 2]), 'image/jpeg');
+  await s.idle();
+  pb.expireTokens();
+  assert.deepEqual(await readAll((await s.blob('photos/u1/a.jpg')).stream()), Buffer.from([1, 2]));
+});
+
+test('pocketbase: a write PocketBase refuses outright (400) is dropped and counted, the rest go on', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  pb.fault({ count: 1, status: 400, when: r => r.method === 'POST' && r.path === '/api/collections/documents/records' });
+  s.write('bookings.json', '{"bad":1}');
+  s.write('forms.json', '{"ok":1}');
+  await s.idle();
+  assert.equal(row(pb, 'documents', 'bookings.json'), undefined);
+  assert.deepEqual(row(pb, 'documents', 'forms.json').data, { ok: 1 });
+  assert.deepEqual(s.health(), { ok: true, pending: 0, rejected: 1 });
+  s.write('bookings.json', '{"bad":2}');           // a later write of the same document still lands
+  await s.idle();
+  assert.deepEqual(row(pb, 'documents', 'bookings.json').data, { bad: 2 });
+});
+
+test('pocketbase: a row left by an earlier run under another id is found and updated', async t => {
+  const pb = await fake(t);
+  await open(pb);
+  const s = await open(pb);                        // loaded before the row exists
+  const other = await open(pb);
+  other.write('bookings.json', '{"v":"old"}');
+  await other.idle();
+  s.write('bookings.json', '{"v":"new"}');
+  await s.idle();
+  assert.equal(pb.rows('documents').filter(r => r.key === 'bookings.json').length, 1);
+  assert.deepEqual(row(pb, 'documents', 'bookings.json').data, { v: 'new' });
+  assert.equal(s.health().rejected, 0);
+});
+
+test('pocketbase: rapid writes to one document coalesce, the last one wins', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  const before = writesSeen(pb);
+  for (let i = 1; i <= 50; i++) s.write('state-u1.json', JSON.stringify({ _rev: i }));
+  await s.idle();
+  assert.ok(writesSeen(pb) - before <= 2, `sent ${writesSeen(pb) - before} writes for 50 saves`);
+  assert.deepEqual(row(pb, 'workout_state', 'u1').data, { _rev: 50 });
+  s.write('state-u1.json', JSON.stringify({ _rev: 50 }));   // unchanged: nothing to send
+  await s.idle();
+  assert.ok(writesSeen(pb) - before <= 2);
+});
+
+/* ------------------------------------------------------------------ the move */
+
+function realisticDataDir(dir) {
+  const w = (k, v) => { fs.mkdirSync(path.dirname(path.join(dir, k)), { recursive: true }); fs.writeFileSync(path.join(dir, k), typeof v === 'string' || Buffer.isBuffer(v) ? v : JSON.stringify(v, null, 2)); };
+  // An older db.json: no deviceLinks list yet.
+  w('db.json', {
+    users: [{ id: 'u1', name: 'Ana', email: 'ana@x.io', admin: true, created: 1 }, { id: 'u2', name: 'Ben', email: 'ben@x.io' }],
+    creds: [{ id: 'cred-1', userId: 'u1', name: 'Phone', publicKey: 'AAEC', counter: 3 }],
+    subs: [{ endpoint: 'https://fcm.example/send/1', userId: 'u1', keys: { p256dh: 'x', auth: 'y' } }],
+    invites: [{ code: 'ABCD1234', note: 'Ben', usedBy: 'u2' }]
+  });
+  w('state-u1.json', { _rev: 12, workouts: [{ id: 'w1', exercises: [{ name: 'Squat', sets: [{ kg: 100, reps: 5 }] }] }] });
+  w('state-u2.json', { _rev: 1, workouts: [] });
+  w('training-u1.json', { blocks: [{ id: 'b1', weeks: 4 }] });
+  w('bookings.json', { slots: [{ at: '2026-12-15T10:00', uid: 'u2' }] });
+  w('forms.json', { templates: [{ id: 'intake' }] });
+  w('programs.json', [{ id: 'p1', name: '5x5' }]);
+  w('audit.log', '{"id":1,"ts":1,"ev":"login","uid":"u1","ok":true}\n{"id":2,"ts":2,"ev":"register","uid":"u2"}\n{"torn\n{"id":2,"ts":2,"ev":"register","uid":"u2","name":"Ben"}\n');
+  w('photos/u1/index.json', { photos: [{ id: 'front', file: 'front.jpg' }] });
+  w('photos/u1/front.jpg', Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(3000, 5)]));
+  w('secret', 'abc123sessionsecret\n');
+  w('vapid.json', { publicKey: 'k' });
+  w('coach.json', { provider: 'fixture' });
+  w('coach/u1.json', { history: [] });
+  w('uploads/u1/' + 'a'.repeat(64) + '.mp4', Buffer.concat([Buffer.from('....ftypisom'), Buffer.alloc(6 * 1024 * 1024, 3)]));
+  w('uploads/u1/.gc.json', { ['a'.repeat(64)]: 5 });
+  return fs.readFileSync(path.join(dir, 'photos/u1/front.jpg'));
+}
+
+test('migrateFiles: copies a DATA_DIR into an empty PocketBase, verifies it, then never again', async t => {
+  const dir = tmp(t);
+  const jpg = realisticDataDir(dir);
+  const pb = await fake(t);
+  const s = await open(pb);
+  const files = createFileStorage(dir);
+  const summary = await migrateFiles(files, s, { reopen: () => open(pb, { backupCron: '' }), log: silent });
+  // 9 records + the session secret, the push keys, coach.json, coach/u1.json and the media marks.
+  assert.equal(summary.documents, 14);
+  assert.equal(summary.photos, 1);
+  assert.equal(summary.media, 1);
+
+  assert.deepEqual(pb.rows('users').map(u => [u.key, u.name, u.admin]), [['u1', 'Ana', true], ['u2', 'Ben', false]]);
+  assert.equal(pb.rows('credentials')[0].key, 'cred-1');
+  assert.equal(pb.rows('push_subscriptions')[0].key, 'https://fcm.example/send/1');
+  assert.equal(pb.rows('invites')[0].key, 'ABCD1234');
+  assert.deepEqual(pb.rows('workout_state').map(r => r.key).sort(), ['u1', 'u2']);
+  assert.deepEqual(pb.rows('training').map(r => r.key), ['u1']);
+  assert.deepEqual(pb.rows('photo_albums').map(r => r.key), ['u1']);
+  assert.deepEqual(pb.rows('documents').map(r => r.key).sort(), ['_keys/secret.json', '_keys/vapid.json', '_klora/migrated.json', 'bookings.json', 'coach.json', 'coach/u1.json', 'forms.json', 'programs.json', 'uploads/u1/gc.json']);
+  assert.deepEqual(pb.rows('audit_log').map(r => r.key), ['1', '2']);
+  assert.equal(row(pb, 'audit_log', '2').data.name, 'Ben');      // the later line for an id wins
+  assert.deepEqual(pb.fileBytes('files', row(pb, 'files', 'photos/u1/front.jpg').id), jpg);
+
+  const back = await open(pb);
+  assert.deepEqual(JSON.parse(back.read('state-u1.json')), JSON.parse(files.read('state-u1.json')));
+  // The keys are documents of their own, the secret trimmed of its newline.
+  assert.deepEqual(JSON.parse(back.read('_keys/secret.json')), { value: 'abc123sessionsecret' });
+  assert.deepEqual(JSON.parse(back.read('_keys/vapid.json')), { value: { publicKey: 'k' } });
+  assert.deepEqual(JSON.parse(back.read('coach/u1.json')), { history: [] });
+  assert.deepEqual(JSON.parse(back.read('uploads/u1/gc.json')), { ['a'.repeat(64)]: 5 });
+  const video = await back.blob('uploads/u1/' + 'a'.repeat(64) + '.mp4');
+  assert.equal(video.size, 6 * 1024 * 1024 + 12);
+  assert.equal(video.mime, 'video/mp4');
+  video.stream().resume();
+  assert.deepEqual(JSON.parse(back.read('_klora/migrated.json')), summary);
+  assert.equal(fs.readFileSync(path.join(dir, 'db.json'), 'utf8').includes('Ana'), true);   // files left as they were
+
+  const before = writesSeen(pb);
+  assert.equal(await migrateFiles(files, back, { reopen: () => open(pb), log: silent }), null);
+  assert.equal(writesSeen(pb), before);
+});
+
+test('migrateFiles: an unreadable db.json stops the move and leaves no marker', async t => {
+  const dir = tmp(t);
+  realisticDataDir(dir);
+  fs.writeFileSync(path.join(dir, 'db.json'), '{"users":[{"id":"u1"');
+  const pb = await fake(t);
+  const s = await open(pb);
+  await assert.rejects(migrateFiles(createFileStorage(dir), s, { reopen: () => open(pb), log: silent }), /db\.json cannot be read/);
+  await s.idle();
+  assert.equal(s.read('_klora/migrated.json'), null);
+  assert.equal(row(pb, 'documents', '_klora/migrated.json'), undefined);
+  assert.equal((await open(pb)).read('_klora/migrated.json'), null);
+});
+
+test('migrateFiles: a damaged other document is left out with a warning, the rest moves', async t => {
+  const dir = tmp(t);
+  realisticDataDir(dir);
+  fs.writeFileSync(path.join(dir, 'state-u2.json'), '{oops');
+  const warnings = [];
+  const pb = await fake(t);
+  const s = await open(pb);
+  const summary = await migrateFiles(createFileStorage(dir), s, { reopen: () => open(pb), log: { ...silent, warn: m => warnings.push(m) } });
+  assert.equal(summary.documents, 13);
+  assert.match(warnings.join('\n'), /state-u2\.json cannot be read/);
+  assert.deepEqual(pb.rows('workout_state').map(r => r.key), ['u1']);
+});
+
+test('openStorage: STORAGE=json is the files; STORAGE=pocketbase moves DATA_DIR in once', async t => {
+  const dir = tmp(t);
+  realisticDataDir(dir);
+  const j = await openStorage({ dataDir: dir, env: {}, log: silent });
+  assert.equal(j.kind, 'json');
+  assert.equal((await openStorage({ dataDir: dir, env: { STORAGE: 'JSON' }, log: silent })).kind, 'json');
+  await assert.rejects(openStorage({ dataDir: dir, env: { STORAGE: 'mongo' }, log: silent }), /STORAGE=mongo/);
+  await assert.rejects(openStorage({ dataDir: dir, env: { STORAGE: 'pocketbase' }, log: silent }), /needs POCKETBASE_URL/);
+
+  const pb = await fake(t);
+  const env = { STORAGE: 'pocketbase', POCKETBASE_URL: pb.url + '/', PB_ADMIN_EMAIL: pb.email, PB_ADMIN_PASSWORD: pb.password, POCKETBASE_WAIT_MS: '2000', PB_BACKUP_CRON: '0 4 * * *' };
+  const s = await openStorage({ dataDir: dir, env, log: silent });
+  assert.equal(s.kind, 'pocketbase');
+  assert.equal(pb.settings().backups.cron, '0 4 * * *');
+  const marker = JSON.parse(s.read('_klora/migrated.json'));
+  assert.equal(marker.documents, 14);
+  assert.deepEqual(JSON.parse(s.read('db.json')).users.map(u => u.id), ['u1', 'u2']);
+
+  fs.writeFileSync(path.join(dir, 'state-u9.json'), '{"late":true}');    // written to the files after the move
+  const s2 = await openStorage({ dataDir: dir, env, log: silent });
+  assert.deepEqual(JSON.parse(s2.read('_klora/migrated.json')), marker);
+  assert.equal(s2.read('state-u9.json'), null);
+});

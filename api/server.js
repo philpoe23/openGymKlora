@@ -34,6 +34,7 @@ import { createMediaStore, mediaLimits, mediaConfig, MediaError, HASH_RE } from 
 import { effectiveRoutineId } from './queue.js';
 import { stampPut } from './sync-stamps.js';
 import { atomicWrite as durableWrite } from './durable.js';
+import { openStorage, SECRET_KEY, VAPID_KEY, mimeOfName } from './storage.js';
 import * as training from './training.js';
 import * as intake from './intake.js';
 import * as bookings from './bookings.js';
@@ -132,10 +133,41 @@ fs.mkdirSync(DATA, { recursive: true });
 const lock = f => { try { fs.chmodSync(path.join(DATA, f), 0o600); } catch { /* not present yet, or host says no */ } };
 ['secret', 'db.json', 'coach.json'].forEach(lock);
 
+// Where everything lives: files under DATA_DIR (STORAGE=json, the default) or PocketBase
+// (STORAGE=pocketbase), behind one interface (storage.js). With PocketBase that includes the
+// session secret and the push keys below, the coach's files and custom exercise media.
+let STORE;
+try { STORE = await openStorage({ dataDir: DATA }); }
+catch (e) { console.error('storage: ' + e.message + '. Refusing to start.'); process.exit(1); }
+if (STORE.kind !== 'json') console.log('storage: ' + STORE.kind);
+
+// A key the instance makes once and keeps: a file under DATA_DIR, or a document in PocketBase
+// (`{ value }`), made and confirmed stored before anything is signed with it.
+async function instanceKey(file, docKey, make, parse, format) {
+  if (STORE.kind === 'json') {
+    const f = path.join(DATA, file);
+    try { return parse(fs.readFileSync(f, 'utf8')); }
+    catch (e) {
+      if (e.code !== 'ENOENT' && file !== 'vapid.json') throw e;
+      const v = make();
+      fs.writeFileSync(f, format(v), { mode: 0o600 });
+      return v;
+    }
+  }
+  let v = null;
+  try { v = JSON.parse(STORE.read(docKey) || 'null')?.value ?? null; } catch { v = null; }
+  if (v) return v;
+  v = make();
+  STORE.write(docKey, JSON.stringify({ value: v }));
+  await STORE.idle();
+  return v;
+}
+
 /* ---------- secret + db ---------- */
-const secretFile = path.join(DATA, 'secret');
-if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
-const SECRET = fs.readFileSync(secretFile, 'utf8').trim();
+const SECRET = await instanceKey('secret', SECRET_KEY, () => crypto.randomBytes(32).toString('hex'), t => t.trim(), v => v);
+coachConfig.useSecret(SECRET);
+coachConfig.useStorage(STORE);
+coachJobs.useStorage(STORE);
 
 const dbFile = path.join(DATA, 'db.json');
 // Every account, passkey and invite. Only a missing file starts empty: an unreadable one (a write
@@ -145,9 +177,8 @@ const dbFile = path.join(DATA, 'db.json');
 // saveDb keeps of each version it writes (db.json.bak) is used; with neither readable the server
 // refuses to start, saying why, rather than start as a new instance.
 function loadDb() {
-  let raw;
-  try { raw = fs.readFileSync(dbFile, 'utf8'); }
-  catch (e) { if (e.code === 'ENOENT') return { users: [], creds: [], subs: [], invites: [] }; throw e; }
+  let raw = STORE.read('db.json');
+  if (raw == null) return { users: [], creds: [], subs: [], invites: [] };
   const parse = text => { const v = JSON.parse(text); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object'); return v; };
   try { return parse(raw); } catch (err) {
     const aside = `${dbFile}.unreadable-${Date.now()}`;
@@ -178,7 +209,9 @@ const isAdmin = user => !!user && (user.admin === true || ADMIN_UIDS.includes(us
 // A write cut short leaves the previous db.json.bak whole (temporary file and rename).
 function saveDb() {
   const text = JSON.stringify(db, null, 2);
-  atomicWrite(dbFile, text, 0o600);
+  STORE.write('db.json', text);
+  // PocketBase keeps its own backups; the second copy is the JSON storage's.
+  if (STORE.kind !== 'json') return;
   try { atomicWrite(dbFile + '.bak', text, 0o600); }
   catch (e) { console.error('db.json.bak could not be written', e.message); }
 }
@@ -186,18 +219,18 @@ function saveDb() {
 // the client was told had been replaced.
 function atomicWrite(file, content, mode) { durableWrite(file, content, mode); }
 // Trainer notes, assigned routines and check-ins, one file per client (training.js).
-const TRAINING = training.createTrainingStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+const TRAINING = training.createTrainingStore(STORE);
 // The trainer's program library, one file for the instance (training.js).
-const PROGRAMS = training.createProgramStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+const PROGRAMS = training.createProgramStore(STORE);
 // The trainer's own exercise video links, one file for the instance (training.js).
-const VIDEOS = training.createVideoStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+const VIDEOS = training.createVideoStore(STORE);
 // The trainer's booking slots and who took them, one file for the instance (bookings.js).
-const BOOKINGS = bookings.createBookingStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+const BOOKINGS = bookings.createBookingStore(STORE);
 // Each client's progress photos, a folder per profile (photos.js).
-const PHOTOS = createPhotoStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+const PHOTOS = createPhotoStore(STORE);
 // The trainer's own forms, one file for the instance (forms.js); answers live in each client's
 // training record.
-const FORMS = forms.createFormStore(DATA, (f, c) => atomicWrite(f, c, 0o600));
+const FORMS = forms.createFormStore(STORE);
 // A roster row's onboarding: when, and whether the trainer has anything to look at first. From the
 // screening questions in their form answers, else from the old fixed forms (intake.js).
 function onboardingSummary(rec) {
@@ -214,7 +247,7 @@ const publishCheckin = (clientId, message) =>
 // How many earlier write ids a document keeps (`_wids`, see PUT /api/data): a device that last
 // synced more writes ago than this merges on its next pull instead of taking the server's copy.
 const WID_KEEP = 50;
-const stateFile = uid => path.join(DATA, 'state-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json');
+const stateKey = uid => 'state-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json';
 // When a profile last fetched its document (GET /api/data). The document's own `_ts` moves only
 // on a push, so a device that only ever read — a second phone, a profile that trains elsewhere
 // and just looks — showed "last sync never" in the admin dashboard (QA 1.3.9). Kept on the user
@@ -228,7 +261,7 @@ function notePull(user, now = Date.now()) {
 // The later of the last push and the last pull.
 const lastSyncOf = (u, S) => Math.max(S?._ts || 0, u?.lastPull || 0) || null;
 function readState(uid) {
-  try { return JSON.parse(fs.readFileSync(stateFile(uid), 'utf8')); } catch { return null; }
+  try { return JSON.parse(STORE.read(stateKey(uid))); } catch { return null; }
 }
 // GET and PUT /api/data tell a profile with no state yet from one whose file cannot be read: the
 // second answers 503 instead of an empty profile, which a device would adopt, or a write would
@@ -236,8 +269,9 @@ function readState(uid) {
 const UNREADABLE = Symbol('unreadable');
 function readStateStrict(uid) {
   let raw;
-  try { raw = fs.readFileSync(stateFile(uid), 'utf8'); }
-  catch (e) { return e.code === 'ENOENT' ? null : UNREADABLE; }
+  try { raw = STORE.read(stateKey(uid)); }
+  catch { return UNREADABLE; }
+  if (raw == null) return null;
   try { return JSON.parse(raw); } catch { return UNREADABLE; }
 }
 // A stored document as a client gets it: without the server's own notes `_unstamped` and `_prior`.
@@ -258,10 +292,7 @@ const record = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const records = v => (Array.isArray(v) ? v.filter(record) : []);
 
 /* ---------- push notifications (Web Push / VAPID) ---------- */
-const vapidFile = path.join(DATA, 'vapid.json');
-let vapid;
-try { vapid = JSON.parse(fs.readFileSync(vapidFile, 'utf8')); }
-catch { vapid = webpush.generateVAPIDKeys(); fs.writeFileSync(vapidFile, JSON.stringify(vapid), { mode: 0o600 }); }
+const vapid = await instanceKey('vapid.json', VAPID_KEY, () => webpush.generateVAPIDKeys(), t => JSON.parse(t), v => JSON.stringify(v));
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || (SECURE ? ORIGIN : 'mailto:admin@localhost');
 webpush.setVapidDetails(VAPID_SUBJECT, vapid.publicKey, vapid.privateKey);
 
@@ -511,21 +542,21 @@ const STATE_CACHE_MAX = 64;
 // (10 s), so nobody who is actually using the instance is ever evicted by age; the tests shorten
 // it, as they do REMINDER_TICK_MS.
 const STATE_CACHE_TTL_MS = Math.max(50, +(process.env.STATE_CACHE_TTL_MS || 600000) || 600000);
-const stateCache = new Map(); // uid -> { mtimeMs, size, hitAt, S }
+const stateCache = new Map(); // uid -> { ver, hitAt, S }
 function readStateCached(uid) {
-  let st;
-  try { st = fs.statSync(stateFile(uid)); } catch { stateCache.delete(uid); return null; }
+  const ver = STORE.version(stateKey(uid));
+  if (ver == null) { stateCache.delete(uid); return null; }
   const now = Date.now();
   for (const [k, v] of stateCache) if (now - v.hitAt > STATE_CACHE_TTL_MS) stateCache.delete(k);
   const hit = stateCache.get(uid);
   stateCache.delete(uid);                       // re-inserted below, so the map stays in hit order
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+  if (hit && hit.ver === ver) {
     hit.hitAt = now;
     stateCache.set(uid, hit);
     return hit.S;
   }
   const S = readState(uid);
-  stateCache.set(uid, { mtimeMs: st.mtimeMs, size: st.size, hitAt: now, S });
+  stateCache.set(uid, { ver, hitAt: now, S });
   while (stateCache.size > STATE_CACHE_MAX) stateCache.delete(stateCache.keys().next().value);
   return S;
 }
@@ -884,7 +915,6 @@ const AUDIT_MAX = Math.max(0, +(process.env.AUDIT_MAX || 5000) || 0);     // 0 =
 const AUDIT_DAYS = Math.max(0, +(process.env.AUDIT_DAYS || 90) || 0);     // 0 = no age cap
 const AUDIT_IP = /^full$/i.test(process.env.AUDIT_IP || '') ? 'full'
   : /^(1|true|yes|on|net)$/i.test(process.env.AUDIT_IP || '') ? 'net' : 'off';
-const auditFile = path.join(DATA, 'audit.log');
 let auditSeq = 0;      // never reset, not even by a clear — a wiped log leaves a visible id gap
 let auditCount = 0;
 
@@ -913,7 +943,8 @@ function clientIp(req) {
 
 function auditLines() {
   let text;
-  try { text = fs.readFileSync(auditFile, 'utf8'); } catch { return []; }
+  try { text = STORE.read('audit.log'); } catch { return []; }
+  if (text == null) return [];
   const rows = [];
   for (const line of text.split('\n')) {
     if (!line) continue;
@@ -934,7 +965,7 @@ function compactAudit() {
   const keep = auditKeep(rows);
   auditCount = keep.length;
   if (keep.length === rows.length) return;
-  try { atomicWrite(auditFile, keep.map(r => JSON.stringify(r)).join('\n') + (keep.length ? '\n' : '')); }
+  try { STORE.write('audit.log', keep.map(r => JSON.stringify(r)).join('\n') + (keep.length ? '\n' : '')); }
   catch (e) { console.error('audit compact failed', e.message); }
 }
 
@@ -953,7 +984,7 @@ function audit(req, ev, f = {}) {
   if (f.act) rec.act = String(f.act).slice(0, 40);
   const ip = clientIp(req);
   if (ip) rec.ip = ip;
-  try { fs.appendFileSync(auditFile, JSON.stringify(rec) + '\n'); }
+  try { STORE.append('audit.log', JSON.stringify(rec)); }
   catch (e) { return console.error('audit write failed', e.message); }
   // Amortized: a 5000-event cap rewrites the file once per ~1250 events.
   if (AUDIT_MAX && ++auditCount > AUDIT_MAX * 1.25) compactAudit();
@@ -1890,7 +1921,45 @@ const passkeyRoutes = {
 // either way: an admin deleting a profile must still remove files uploaded while it was on.
 const MEDIA_LIMITS = mediaLimits(process.env);
 const MEDIA_ON = MEDIA_LIMITS.enabled;
-const MEDIA = createMediaStore({ dir: path.join(DATA, 'uploads'), limits: MEDIA_LIMITS, readState });
+// With PocketBase as the storage, custom exercise media is kept there (uploads/<id>/<file>), and
+// DATA/uploads is a working copy: the upload checks and the streaming need a file on disk. Every
+// change goes through to PocketBase before its answer does, and whatever the working copy is
+// missing at start-up (a new server, a lost volume) is fetched back from PocketBase.
+const MEDIA_DIR = path.join(DATA, 'uploads');
+const mediaMirror = STORE.kind === 'json' ? null : {
+  put(rel, file) { STORE.putBlob('uploads/' + rel, fs.readFileSync(file), mimeOfName(rel)); },
+  remove(rel) { STORE.removeBlob('uploads/' + rel); },
+  marks(id, marks) { STORE.write(`uploads/${id}/gc.json`, JSON.stringify(marks)); },
+  removeUser(id) { STORE.removePrefix(`uploads/${id}/`); }
+};
+async function restoreMedia() {
+  let fetched = 0;
+  for (const key of STORE.blobKeys('uploads/')) {
+    const [, id, name] = key.split('/');
+    if (!id || !name) continue;
+    const file = path.join(MEDIA_DIR, id, name);
+    let size = -1;
+    try { size = fs.statSync(file).size; } catch { /* not here yet */ }
+    if (size === STORE.blobSize(key)) continue;
+    const b = await STORE.blob(key);
+    if (!b) continue;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = file + '.restore';
+    try { await pipeline(b.stream(), fs.createWriteStream(tmp, { mode: 0o600 })); fs.renameSync(tmp, file); fetched++; }
+    catch (e) { try { fs.unlinkSync(tmp); } catch { /* none */ } console.error('media: could not fetch', key, 'from storage:', e.message); }
+  }
+  for (const key of STORE.keys('uploads/')) {
+    const m = /^uploads\/([A-Za-z0-9_-]+)\/gc\.json$/.exec(key);
+    if (!m) continue;
+    const file = path.join(MEDIA_DIR, m[1], '.gc.json');
+    if (fs.existsSync(file)) continue;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, STORE.read(key), { mode: 0o600 });
+  }
+  if (fetched) console.log(`media: fetched ${fetched} file(s) from ${STORE.kind} into the working copy`);
+}
+if (mediaMirror) await restoreMedia();
+const MEDIA = createMediaStore({ dir: MEDIA_DIR, limits: MEDIA_LIMITS, readState, mirror: mediaMirror });
 // Leftovers of uploads the previous process was receiving when it stopped.
 try { MEDIA.cleanTmp(); } catch (e) { console.error('media: boot cleanup failed', e.message); }
 // Per profile, not per address: every upload is signed in, and behind a proxy one address can be
@@ -1969,7 +2038,7 @@ async function sendPhoto(res, f) {
     'Cross-Origin-Resource-Policy': 'same-origin',
     'X-Robots-Tag': 'noindex'
   });
-  try { await pipeline(fs.createReadStream(f.path), res); }
+  try { await pipeline(f.stream(), res); }
   catch { res.destroy(); }
 }
 
@@ -2057,6 +2126,12 @@ const routes = {
   // what "unhealthy" is for. The 200 keeps the shape it had, plus the flag it is now asserting.
   'GET /api/health': async (req, res) => {
     if (!dataWritable()) return json(res, 503, { ok: false, writable: false });
+    // PocketBase taking writes, when it is the storage: down, the API keeps answering from memory
+    // but cannot confirm a save, so the instance is unhealthy until it is back.
+    if (STORE.kind !== 'json') {
+      const h = STORE.health();
+      if (!h.ok) return json(res, 503, { ok: false, writable: false, storage: STORE.kind, error: h.error });
+    }
     json(res, 200, { ok: true, users: db.users.length, writable: true });
   },
 
@@ -2476,7 +2551,7 @@ const routes = {
     let text;
     try { text = JSON.stringify(body.state); }
     catch (e) { if (e instanceof RangeError) return json(res, 400, { error: 'invalid state' }); throw e; }
-    atomicWrite(stateFile(user.id), text);
+    STORE.write(stateKey(user.id), text);
     // The stat cache cannot see this write on its own: mtime granularity is 4 ms here (ext4 on
     // this kernel — 3901 of 3999 back-to-back same-size writes shared one timestamp), and a
     // `_rev` going from 7 to 8 does not change the file's size, so two writes inside one 4 ms
@@ -2669,6 +2744,26 @@ const routes = {
     json(res, 200, { ok: true, id: u.id, disabled: u.disabled });
   },
 
+  // Klora: staff are the admin profiles (STAFF_ONLY_WEB). This makes an existing profile staff,
+  // or a member of staff a client again, so someone who joined through the app can be given the
+  // web sign-in without a new account. Refused: changing your own, the last staff member, and a
+  // profile made staff by ADMIN_UIDS (that list is the server's, not the dashboard's).
+  'POST /api/admin/user/staff': async (req, res) => {
+    const admin = requireAdmin(req, res); if (!admin) return;
+    const body = await readBody(req);
+    const u = db.users.find(x => x.id === body.id);
+    if (!u) return json(res, 404, { error: 'no such user' });
+    const staff = !!body.staff;
+    if (u.id === admin.id) return json(res, 400, { error: 'you cannot change your own staff access' });
+    if (!staff && ADMIN_UIDS.includes(u.id)) return json(res, 400, { error: 'this profile is staff through ADMIN_UIDS on the server' });
+    if (!staff && isAdmin(u) && db.users.filter(isAdmin).length <= 1) return json(res, 400, { error: 'cannot remove the last staff member' });
+    if (staff) u.admin = true; else delete u.admin;
+    if (staff && u.disabled) delete u.disabled;   // staff cannot be disabled (see above)
+    saveDb();
+    audit(req, staff ? 'admin.user.staff' : 'admin.user.unstaff', { user: admin, target: u });
+    json(res, 200, { ok: true, id: u.id, staff });
+  },
+
   // Disable locks an account out; this removes it. The one destructive action in the app, so the
   // client asks twice and this end refuses the two cases that cannot be undone from the UI
   // afterwards: an admin deleting themselves, and the last admin standing (issue #107).
@@ -2689,7 +2784,7 @@ const routes = {
     dropDeviceLinks(db, u.id);
     presence.delete(u.id);
     // The training history and any Coach credential of theirs, both outside db.json.
-    try { fs.unlinkSync(stateFile(u.id)); } catch { /* already gone */ }
+    STORE.remove(stateKey(u.id));
     TRAINING.remove(u.id);
     { const lib = BOOKINGS.read(); if (bookings.dropClient(lib, u.id)) { BOOKINGS.save(lib); REALTIME.publish(() => true, 'bookings', {}); } }
     try { coachConfig.clearProfileAuth(u.id); } catch { /* nothing stored */ }
@@ -3046,7 +3141,7 @@ const routes = {
   'GET /api/client/photo': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
-    await sendPhoto(res, PHOTOS.file(user.id, new URL(req.url, 'http://x').searchParams.get('id')));
+    await sendPhoto(res, await PHOTOS.file(user.id, new URL(req.url, 'http://x').searchParams.get('id')));
   },
 
   'POST /api/client/photos/delete': async (req, res) => {
@@ -3071,7 +3166,7 @@ const routes = {
     const q = new URL(req.url, 'http://x').searchParams;
     const uid = q.get('client');
     if (!db.users.some(x => x.id === uid)) return json(res, 404, { error: 'no such user' });
-    await sendPhoto(res, PHOTOS.file(uid, q.get('id')));
+    await sendPhoto(res, await PHOTOS.file(uid, q.get('id')));
   },
 
   'GET /api/client/bookings': async (req, res) => {
@@ -3272,10 +3367,10 @@ const routes = {
 
   // Deleting the log is itself logged, and auditSeq is not reset — so a clear always leaves a
   // visible gap in the ids and can't be used to quietly erase a trace. There is no export route:
-  // ./data/audit.log already is the export, in a format jq reads directly.
+  // ./data/audit.log (or PocketBase's audit_log collection) already is the export.
   'POST /api/admin/audit/clear': async (req, res) => {
     const admin = requireAdmin(req, res); if (!admin) return;
-    try { fs.unlinkSync(auditFile); } catch { /* nothing logged yet */ }
+    STORE.remove('audit.log');
     auditCount = 0;
     audit(req, 'admin.audit.clear', { user: admin });
     json(res, 200, { ok: true });
@@ -3335,8 +3430,25 @@ function bodyDeadline(req) {
 // The Capacitor WebView origins of the Android and iOS app.
 const APP_ORIGINS = new Set(['https://localhost', 'capacitor://localhost', 'http://localhost']);
 
+// With PocketBase as the storage a write is in memory at once and in the database a moment later
+// (storage.js). Every response waits for that moment, so "saved" is only ever said of what the
+// database has; one that cannot be confirmed within STORE_CONFIRM_MS is cut off instead, and the
+// client, seeing no answer, tries again.
+const STORE_CONFIRM_MS = Math.max(1000, +(process.env.STORE_CONFIRM_MS || 30000) || 30000);
+function holdUntilStored(res) {
+  if (STORE.kind === 'json') return;
+  const end = res.end;
+  res.end = function (...args) {
+    let done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; console.error('storage: a write was not confirmed in time; answer withheld'); res.destroy(); } }, STORE_CONFIRM_MS);
+    STORE.idle().then(() => { if (done) return; done = true; clearTimeout(timer); end.apply(res, args); });
+    return res;
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   bodyDeadline(req);
+  holdUntilStored(res);
   // Same-origin (the deployed nginx-proxied web app) never triggers CORS, so this only matters
   // for the paired mobile app calling in from its own WebView origin. It carries no cookie
   // (auth is the Authorization header instead), so Allow-Credentials is deliberately never set —

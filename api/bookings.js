@@ -7,8 +7,6 @@
  * permissions and the events.
  */
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 
 export const BOOKING_LIMITS = {
   slots: 3000,            // kept in the file, past ones included until they age out
@@ -148,13 +146,14 @@ export function dropClient(lib, uid) {
   return n;
 }
 
-export function createBookingStore(dataDir, write) {
-  const file = path.join(dataDir, 'bookings.json');
+/** The booking library in `storage` (storage.js). */
+export function createBookingStore(storage) {
+  const key = 'bookings.json';
   return {
     read() {
-      try { return normalizeBookings(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+      try { return normalizeBookings(JSON.parse(storage.read(key))); }
       catch { return normalizeBookings(null); }
     },
-    save(lib) { write(file, JSON.stringify(lib)); }
+    save(lib) { storage.write(key, JSON.stringify(lib)); }
   };
 }

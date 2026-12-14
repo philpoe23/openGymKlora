@@ -2231,6 +2231,51 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "no such user" }
 
+  /api/admin/user/staff:
+    post:
+      tags: [admin]
+      operationId: adminUserStaff
+      summary: 'Admin: make a user staff, or a client again'
+      description: |
+        Klora: staff are the admin profiles. Sets or clears the `admin` flag of an
+        existing profile. Refused for your own profile, for the last staff member, and
+        for a profile that is staff through `ADMIN_UIDS`. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, staff]
+              properties:
+                id: { type: string, description: The user id. }
+                staff: { type: boolean }
+      responses:
+        '200':
+          description: Flag updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, const: true }
+                  id: { type: string }
+                  staff: { type: boolean }
+        '400':
+          description: Your own profile, the last staff member, or staff through ADMIN_UIDS.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "cannot remove the last staff member" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No user with that id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "no such user" }
+
   /api/admin/user/delete:
     post:
       tags: [admin]

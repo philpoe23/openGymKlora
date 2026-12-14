@@ -45,6 +45,7 @@ function ResetCodeSheet({ name, email, code, expires, close }) {
 }
 
 function UserDetail({ id, onChanged, close }) {
+  const me = useStore(s => s.user)
   const [d, setD] = useState(null)
   const toast = useUI(s => s.toast)
   const openSheet = useUI(s => s.openSheet)
@@ -76,6 +77,16 @@ function UserDetail({ id, onChanged, close }) {
       .then(() => { toast(disabled ? 'User disabled' : 'User enabled'); onChanged(); close() })
       .catch(e => toast(e.message))
   }
+  // Klora: staff are the admin profiles. A client who should get the web sign-in becomes staff
+  // here; a member of staff can be made a client again (never yourself, never the last one).
+  const setStaff = staff => {
+    api('/api/admin/user/staff', { method: 'POST', body: JSON.stringify({ id: u.id, staff }) })
+      .then(() => { toast(staff ? u.name + ' is now staff' : u.name + ' is no longer staff'); onChanged(); close() })
+      .catch(e => toast(e.message))
+  }
+  const askStaff = staff => confirmSheet(staff
+    ? { title: 'Make ' + u.name + ' staff?', message: 'They can sign in on the website and see every client, their training, forms and bookings, and manage accounts like you can.', confirmText: 'Make staff', onConfirm: () => setStaff(true) }
+    : { title: 'Remove ' + u.name + ' from staff?', message: 'They become a client: the website stops letting them in, and they keep their account and training history in the app.', confirmText: 'Remove from staff', danger: true, onConfirm: () => setStaff(false) })
   // Password sign-in (#118): the server only sends `password` when the instance offers it. The
   // code comes back once, is shown once, and is never stored anywhere but as a hash.
   const pwInstance = typeof u.password === 'boolean'
@@ -107,6 +118,11 @@ function UserDetail({ id, onChanged, close }) {
       <div className="tile"><div className="l">Routines</div><div className="v" style={{ fontSize: '1.1rem' }}>{d.routines.length}</div></div>
       <div className="tile"><div className="l">Last sync</div><div className="v" style={{ fontSize: '.95rem' }}>{rel(d.lastSync)}</div></div>
     </div>
+    {u.id !== me?.id && <>
+      <button className={'btn ' + (u.admin ? '' : 'primary')} style={{ margin: '12px 0 4px' }} onClick={() => askStaff(!u.admin)}>
+        {u.admin ? 'Remove from staff' : 'Make staff'}</button>
+      <div className="adm-hint">{u.admin ? 'They keep their account, as a client.' : 'Gives them the staff sign-in on the website.'}</div>
+    </>}
     {!u.admin && <>
       <button className={'btn ' + (u.disabled ? 'primary' : 'danger')} style={{ margin: '12px 0 4px' }}
         onClick={() => u.disabled ? setDisabled(false)

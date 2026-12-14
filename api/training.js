@@ -9,8 +9,6 @@
  *
  * Everything here but `createTrainingStore` is pure, so the rules have tests of their own.
  */
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const LIMITS = {
@@ -372,36 +370,37 @@ export function setVideo(lib, exerciseId, urlIn, now = Date.now()) {
 /** What every signed-in device reads: `{ [exerciseId]: url }`. */
 export const videoMap = lib => Object.fromEntries(Object.entries(lib.videos).map(([k, e]) => [k, e.url]));
 
-export function createVideoStore(dataDir, write) {
-  const file = path.join(dataDir, 'videos.json');
+// Each store keeps its documents in `storage` (storage.js): files under DATA_DIR, or PocketBase.
+export function createVideoStore(storage) {
+  const key = 'videos.json';
   return {
     read() {
-      try { return normalizeVideos(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+      try { return normalizeVideos(JSON.parse(storage.read(key))); }
       catch { return normalizeVideos(null); }
     },
-    save(lib) { write(file, JSON.stringify(lib)); }
+    save(lib) { storage.write(key, JSON.stringify(lib)); }
   };
 }
 
-export function createProgramStore(dataDir, write) {
-  const file = path.join(dataDir, 'programs.json');
+export function createProgramStore(storage) {
+  const key = 'programs.json';
   return {
     read() {
-      try { return normalizePrograms(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+      try { return normalizePrograms(JSON.parse(storage.read(key))); }
       catch { return normalizePrograms(null); }
     },
-    save(lib) { write(file, JSON.stringify(lib)); }
+    save(lib) { storage.write(key, JSON.stringify(lib)); }
   };
 }
 
-export function createTrainingStore(dataDir, write) {
-  const file = uid => path.join(dataDir, 'training-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json');
+export function createTrainingStore(storage) {
+  const key = uid => 'training-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json';
   return {
     read(uid) {
-      try { return normalize(JSON.parse(fs.readFileSync(file(uid), 'utf8'))); }
+      try { return normalize(JSON.parse(storage.read(key(uid)))); }
       catch { return normalize(null); }
     },
-    save(uid, rec) { write(file(uid), JSON.stringify(rec)); },
-    remove(uid) { try { fs.unlinkSync(file(uid)); } catch { /* none kept */ } }
+    save(uid, rec) { storage.write(key(uid), JSON.stringify(rec)); },
+    remove(uid) { storage.remove(key(uid)); }
   };
 }

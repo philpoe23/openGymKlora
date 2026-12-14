@@ -83,7 +83,6 @@ function Intro({ staff }) {
     <KloraMark />
     {staff ? <>
       <h1 className="kl-hero"><em>Klora</em> {t('staff sign-in')}</h1>
-      <p className="kl-lede">{t('For Klora trainers and staff. Clients, please sign in on the Klora app.')}</p>
     </> : <>
       <h1 className="kl-hero">{t('Train with')} <em>Klora.</em></h1>
       <p className="kl-lede">{t('Your sessions, your progress and your coach, in one place.')}</p>

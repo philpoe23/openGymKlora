@@ -404,8 +404,13 @@ function streamToFile(req, file, { max, maxMB, idleMs }) {
  * The per-instance media store. `dir` is DATA_DIR/uploads. `readState(uid)` returns the
  * profile's stored state, or null when there is none or it does not parse — the store sweeps
  * nobody it gets null for. `now` is injectable so the tests can walk the clock.
+ *
+ * `mirror`, when given, is told about every change so the files can be kept somewhere else too
+ * (PocketBase, see storage.js): `put(rel, file)` once a file is whole and in place, `remove(rel)`,
+ * `marks(id, marks)` for .gc.json and `removeUser(id)`, with `rel` = '<id>/<hash>.<ext>'. The
+ * files here are then a working copy, rebuilt from there at start-up (server.js restoreMedia).
  */
-export function createMediaStore({ dir, limits, now = Date.now, readState = () => null, idleMs = 60000, log = console } = {}) {
+export function createMediaStore({ dir, limits, now = Date.now, readState = () => null, idleMs = 60000, log = console, mirror = null } = {}) {
   const L = { ...mediaLimits({}), ...(limits || {}) };
   const quotaBytes = L.quotaMB > 0 ? Math.round(L.quotaMB * MB) : 0;
   const capMB = kind => (kind === 'video' ? L.videoMB : kind === 'gif' ? L.gifMB : L.imageMB);
@@ -492,6 +497,7 @@ export function createMediaStore({ dir, limits, now = Date.now, readState = () =
       try { fs.writeFileSync(fd, JSON.stringify(marks)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       fs.renameSync(tmp, f);
       syncDir(path.dirname(f));
+      mirror?.marks(e.id, marks);
     } catch (err) {
       try { fs.unlinkSync(tmp); } catch { /* never written */ }
       throw err;
@@ -543,6 +549,7 @@ export function createMediaStore({ dir, limits, now = Date.now, readState = () =
       if (graceMs > 0 && !(t - marks[h] >= graceMs)) continue;
       try { fs.unlinkSync(path.join(e.dir, `${h}.${f.ext}`)); }
       catch (err) { if (err.code !== 'ENOENT') { log.error('media: could not delete', e.id, h, err.message); continue; } }
+      mirror?.remove(`${e.id}/${h}.${f.ext}`);
       forget(e, h);
       delete marks[h];
       changed = true;
@@ -679,12 +686,17 @@ export function createMediaStore({ dir, limits, now = Date.now, readState = () =
       syncFile(tmp);
       const damaged = e.hashes.get(hash);
       if (damaged) {
-        if (damaged.ext !== sn.ext) { try { fs.unlinkSync(path.join(e.dir, `${hash}.${damaged.ext}`)); } catch { /* gone */ } }
+        if (damaged.ext !== sn.ext) {
+          try { fs.unlinkSync(path.join(e.dir, `${hash}.${damaged.ext}`)); } catch { /* gone */ }
+          mirror?.remove(`${e.id}/${hash}.${damaged.ext}`);
+        }
         forget(e, hash);
       }
       fs.renameSync(tmp, path.join(e.dir, `${hash}.${sn.ext}`));
       tmp = null;
       syncDir(e.dir);
+      // Kept there before the answer goes out (the server holds every answer until it is).
+      mirror?.put(`${e.id}/${hash}.${sn.ext}`, path.join(e.dir, `${hash}.${sn.ext}`));
       e.hashes.set(hash, { ext: sn.ext, size: got.size });
       e.bytes += got.size;
       e.count++;
@@ -767,6 +779,7 @@ export function createMediaStore({ dir, limits, now = Date.now, readState = () =
       const id = safe(uid);
       users.delete(id);
       fs.rmSync(path.join(dir, id), { recursive: true, force: true });
+      mirror?.removeUser(id);
     },
     /** Boot: nothing is in flight yet, so every temp file is a leftover. */
     cleanTmp() {

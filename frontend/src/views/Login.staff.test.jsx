@@ -62,7 +62,7 @@ describe('Login on a staff-only web sign-in', () => {
     mocks.config = { staff_only: true, invite_only: true, allow_guest: true }
     const page = mount(<Login />)
     expect(page.textContent).toContain('staff sign-in')
-    expect(page.textContent).toContain('Klora app')
+    expect(page.textContent).not.toContain('Klora app')
     expect(buttons(page)).not.toContain('Continue without account')
   })
   it('shows just the username and password, with no passkey, device code or sign-up', () => {
