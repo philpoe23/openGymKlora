@@ -282,6 +282,20 @@ test('conversion: a backup that cannot be made is a warning, and the conversion 
   assert.equal(s.read(`state-${U1}.json`), old[U1]);
 });
 
+test('conversion: an old workout_state next to an existing workout_state_pre_workouts stops with what to do, changing nothing (review B, M-2)', async t => {
+  const pb = await fake(t);
+  await seedOldStates(pb, { [U1]: JSON.stringify({ unit: 'kg' }) });
+  const tok = await suToken(pb);
+  const c = (m, p, b) => fetch(pb.url + p, { method: m, headers: { 'content-type': 'application/json', Authorization: tok }, body: b && JSON.stringify(b) });
+  assert.equal((await c('POST', '/api/collections', { name: 'workout_state_pre_workouts', type: 'base', fields: [{ name: 'key', type: 'text', required: true, max: 4000 }, { name: 'pos', type: 'number' }, { name: 'raw', type: 'text', max: 16777216 }, { name: 'data', type: 'json', maxSize: 16777216 }] })).status, 200);
+  const before = pb.requests.length;
+  await assert.rejects(open(pb), /^Error: pocketbase: workout_state \(the old kind\) and workout_state_pre_workouts both exist: a conversion stopped part-way and workout_state was made again since\. Nothing was changed\. Keep the one with the profiles you want, rename or remove the other in the dashboard, then restart \(or restore the pre_workouts_\*\.zip backup\)$/);
+  assert.ok(pb.collection('workout_state').fields.some(f => f.name === 'data'), 'the old collection is left as it was');
+  assert.equal(pb.rows('workout_state').length, 1);
+  assert.equal(pb.requests.slice(before).filter(r => r.method !== 'GET' && r.path.startsWith('/api/collections/workout_state')).length, 0);
+  assert.equal(pb.backups().length, 0, 'no backup either: nothing is about to change');
+});
+
 // Task 8, on the real binary: `sort=pos,key` made PocketBase sort a whole 42,000-row workouts table
 // for every page of 500 (60 s of a 71 s start-up); by `id` (its primary key) the same listing took
 // 4 s. Rows are listed by id and put in pos, key order here.

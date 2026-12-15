@@ -624,7 +624,12 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const STATE_COLLS = Object.keys(STATE_COLLECTIONS);
   async function convertWorkouts() {
     const have = await call('GET', '/api/collections/workout_state', { nullOn404: true });
-    if (!blobShaped(have) && !await call('GET', `/api/collections/${PRE_WORKOUTS}`, { nullOn404: true })) return;
+    const pre = await call('GET', `/api/collections/${PRE_WORKOUTS}`, { nullOn404: true });
+    if (!blobShaped(have) && !pre) return;
+    // Both: a conversion stopped after the rename, and something (#2's release, after the typed
+    // workout_state was removed by hand) made the old kind again. Which one holds the profiles to
+    // keep is a person's call; renaming over it would fail anyway (review B, M-2).
+    if (blobShaped(have) && pre) throw new Error(`pocketbase: workout_state (the old kind) and ${PRE_WORKOUTS} both exist: a conversion stopped part-way and workout_state was made again since. Nothing was changed. Keep the one with the profiles you want, rename or remove the other in the dashboard, then restart (or restore the pre_workouts_*.zip backup)`);
     await backupOnce('pre_workouts_', 'the workouts');
     if (blobShaped(have)) {
       await call('PATCH', '/api/collections/workout_state', { body: { name: PRE_WORKOUTS } });
