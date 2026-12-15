@@ -26,7 +26,26 @@ function sortKeys(v) {
   if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])]));
   return v;
 }
-const same = (a, b) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
+const isObj = v => typeof v === 'object' && v !== null;
+// An object or array never prints like a primitive does, so that case needs no printing either.
+const same = (a, b) => equalDeep(a, b) || (isObj(a) === isObj(b) && JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b)));
+// The same values with the same keys at every depth, in any order: then `same` holds without
+// building two sorted copies (which was 7 s of a 17 s start-up on 50,000 workout rows). Anything
+// else is left to the exact test above.
+function equalDeep(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!equalDeep(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) if (!Object.prototype.hasOwnProperty.call(b, k) || !equalDeep(a[k], b[k])) return false;
+  return true;
+}
 const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // An own property, also for a key like `__proto__` (JSON.parse makes those own data properties).
