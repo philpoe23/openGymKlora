@@ -40,6 +40,7 @@ test('on: the table\'s rules everywhere, users raw/data hidden, store.direct; a 
   for (const name of COLLECTIONS) assert.deepEqual(rulesOf(pb, name), rulesFor(name, DIRECT), name);
   assert.equal(hiddenOf(pb, 'users', 'raw'), true);
   assert.equal(hiddenOf(pb, 'users', 'data'), true);
+  assert.equal(hiddenOf(pb, 'users', 'googleId'), true);
   assert.equal(hiddenOf(pb, 'users', 'legacyPw'), true);
   assert.equal(hiddenOf(pb, 'users', 'secrets'), true);
   assert.equal(pb.collection('users').authRule ?? null, null, 'authRule is never touched');
@@ -89,6 +90,7 @@ test('off after on: rules cleared, raw/data shown again, legacyPw stays hidden',
   for (const name of COLLECTIONS) assert.deepEqual(rulesOf(pb, name), { ...NO_RULES }, name);
   assert.equal(hiddenOf(pb, 'users', 'raw'), false);
   assert.equal(hiddenOf(pb, 'users', 'data'), false);
+  assert.equal(hiddenOf(pb, 'users', 'googleId'), false);
   assert.equal(hiddenOf(pb, 'users', 'legacyPw'), true);
   assert.equal(hiddenOf(pb, 'users', 'secrets'), true);
   assert.ok(lines.includes('pocketbase: direct access is off: API rules cleared on 19 collections'), lines.join('\n'));
@@ -245,4 +247,18 @@ test('directToken: busy at once, not waiting, while the user\'s queued row canno
   await s.idle();
   assert.match((await s.directToken(U1)).token, /^imp_/);
   s.close?.();
+});
+
+test('PB_DIRECT_URL over plain http to a host other than localhost logs a warning; https and localhost do not', async t => {
+  const warned = async url => {
+    const pb = await fake(t);
+    const { lines, log } = logs();
+    const s = await openStorage({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'og-')), env: { STORAGE: 'pocketbase', POCKETBASE_URL: pb.url, PB_ADMIN_EMAIL: pb.email, PB_ADMIN_PASSWORD: pb.password, POCKETBASE_WAIT_MS: '2000', PB_DIRECT_URL: url }, log });
+    s.close?.();
+    return lines.some(l => /PB_DIRECT_URL is plain http/.test(l));
+  };
+  assert.equal(await warned('http://db.example.test'), true);
+  assert.equal(await warned('https://db.example.test'), false);
+  assert.equal(await warned('http://localhost:8090'), false);
+  assert.equal(await warned('http://127.0.0.1:8090'), false);
 });

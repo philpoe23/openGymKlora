@@ -86,7 +86,7 @@ test('staff-only, signed-in, published, slots, self', () => {
   assert.equal(rulesFor('forms').listRule, ME + ' && (published = true || (@request.auth.admin = true))');
   assert.equal(rulesFor('bookings').listRule, ME + ' && ((client = "" && by = "" && bookedAt = "" && extra = null) || client = @request.auth.id || (@request.auth.admin = true))');
   assert.equal(rulesFor('users').listRule, ME + ' && (id = @request.auth.id || (@request.auth.admin = true))');
-  assert.deepEqual(HIDDEN_WHEN_DIRECT, { users: ['raw', 'data'] });
+  assert.deepEqual(HIDDEN_WHEN_DIRECT, { users: ['raw', 'data', 'googleId'] });
 });
 
 test('staffIdsOf: split, trimmed, valid ids only, sorted, unique; bad ones are logged', () => {

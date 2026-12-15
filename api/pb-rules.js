@@ -11,8 +11,9 @@ export const NO_RULES = Object.freeze({ listRule: null, viewRule: null, createRu
 /** The server's own notes in a workout state, never sent to a client (server.js forClient). */
 export const SERVER_NOTES = ['_prior', '_unstamped'];
 /** Fields hidden from everyone but superusers while direct access is on: `raw`/`data` of a user
- *  carry its session version, password date, reminder and invite bookkeeping. */
-export const HIDDEN_WHEN_DIRECT = { users: ['raw', 'data'] };
+ *  carry its session version, password date, reminder and invite bookkeeping, and
+ *  `googleId` is the Google account the user signed in with. */
+export const HIDDEN_WHEN_DIRECT = { users: ['raw', 'data', 'googleId'] };
 
 const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 /** ADMIN_UIDS (a list or the env's comma-separated text) -> the ids a rule may name. */
