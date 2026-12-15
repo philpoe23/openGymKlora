@@ -44,6 +44,9 @@ services:
       - PB_BACKUP_CRON=${PB_BACKUP_CRON:-0 3 * * *}
       # How long the API waits for PocketBase at boot before giving up, in ms.
       - POCKETBASE_WAIT_MS=${POCKETBASE_WAIT_MS:-60000}
+      # Optional: the public address of PocketBase; turns on read-only direct access for the apps.
+      # Empty (the default) = off. docs/KLORA_COOLIFY.md, "Direct access from the apps (optional)".
+      - PB_DIRECT_URL=${PB_DIRECT_URL:-}
     volumes:
       - ./data:/data         # with pocketbase: a working copy of uploads/ and the pre-move snapshot
                              # (with STORAGE=json: everything — BACK THIS UP)

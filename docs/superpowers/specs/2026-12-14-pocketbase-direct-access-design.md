@@ -126,6 +126,13 @@ same number `GET /api/data/rev` answers, and its `keys`/`lists` give the documen
   `BOOKING_LIMITS.aheadDays` included (an open slot carries no one's data); booking stays an API
   call, which keeps its limits.
 - A client sees *every* form response row of their own, not only the last per form.
+- Staff read workout and coaching rows exactly as stored: a workout's `media` references (the
+  admin view strips them) and an assignment's `bundle` (the trainer client view drops it). The
+  references open nothing (`files` and `photo_albums` stay closed) (security review A, M-1).
+- The `workout_state` row's `keys` still names `_prior`/`_unstamped` (names only, no values) and
+  any raw-only setting; an app skips a key with no readable row.
+- An `ADMIN_UIDS` entry that `staffIdsOf` refuses is staff in the API but not in the rules (fails
+  closed, logged) (security review A, M-2).
 - A row being written is visible as soon as it lands: a document write is several row writes
   (#3 section 4, meta row last), so a reader can see some new rows under the previous `rev`. Read
   `workout_state.rev` first, then the rows: the rows are then at least as new as that `rev`.

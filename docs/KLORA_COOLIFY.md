@@ -232,6 +232,9 @@ line says what to do:
   look at that row in the dashboard (with `api` stopped) and keep the `pre_workouts_*` backup.
 - `pocketbase: workout_state_pre_workouts/<profile> is not valid JSON …`: that old row was edited
   by hand. Fix it or restore the backup, then restart.
+- `pocketbase: <table>/<key> could not be copied from workout_state_pre_workouts (…); nothing was
+  deleted`: PocketBase refused that new row (the reason is in the brackets). Fix that record in
+  `workout_state_pre_workouts` (with `api` stopped) or restore the backup, then restart.
 - `pocketbase: workout_state (the old kind) and workout_state_pre_workouts both exist`: a
   conversion stopped part-way and an old-style `workout_state` was made again since (for
   example the previous release was started after the new `workout_state` was removed by hand).
@@ -250,6 +253,12 @@ not start on the converted database (it stops with `a collection named workout_s
 exists and is not one of ours`) rather than write into it, and anything saved since the
 conversion is lost with the restore. Don't delete or rename the new tables to make the previous
 release start: it would then start with every profile empty.
+
+After such a rollback, the restored database still has the old `pre_workouts_*.zip` in its
+backups, so when you deploy this release again later the API makes **no new** `pre_workouts_*`
+backup (it makes one only once): the one it finds is from before the rollback and misses
+everything saved since. Take a manual backup (**Settings → Backups**) before deploying again, and
+delete the old `pre_workouts_*.zip` once you no longer need it.
 
 ### Accounts and passwords
 
@@ -329,7 +338,11 @@ kind of record is a collection (users, workout_state, bookings, …), one row pe
   (with `api` stopped). Each row also has `raw`, the API's exact copy of the record (the apps'
   sync compares text, key order included): leave it alone. When the columns and `raw` disagree,
   the columns win, and on its next start the API logs
-  `pocketbase: <table>/<key> was changed outside the API; its columns are used`. Some
+  `pocketbase: <table>/<key> was changed outside the API; its columns are used`. Editing a json
+  column (`entries`, `value`, …) by hand brings that record back with its keys in PocketBase's
+  sorted order rather than the app's; harmless, but the apps see that entry as changed once. A row
+  whose text holds a character PocketBase cannot store in a column (a lone surrogate, rare) keeps
+  everything in `raw` and shows its columns blank: that is expected, not data loss. Some
   `workout_settings` rows are the sync's own notes (`_prior`, `_unstamped`, `deleted`, `edited`):
   leave those alone too.
 - **Whole-record rows:** `users`, `photo_albums` and `documents` still keep the
@@ -377,6 +390,84 @@ at `https://db.klora.emeraldapps.com.au/_/`. Its login page is then public, so:
   `email != "<your PB_ADMIN_EMAIL>"`, then use your own account for the dashboard. Check the API
   still starts after enabling it;
 - remove the domain again when you no longer need it.
+
+### Direct access from the apps (optional)
+
+Off unless you set `PB_DIRECT_URL`; while it is unset nothing here applies and every API rule in
+PocketBase stays empty (only a superuser can read anything), exactly as before.
+
+**What it is.** With it on, a signed-in app can **read** its own rows (and staff their clients'
+rows) straight from PocketBase, and subscribe to them in realtime, instead of going through the
+API for every read. It is read-only: every create, update and delete stays closed in PocketBase,
+and all writes still go through the API. The apps get a PocketBase token from the API (below);
+nobody signs in to PocketBase with a password.
+
+**To turn it on:**
+
+1. Give the `pocketbase` service its own domain, as in option B of "Viewing the database" above
+   (and follow its three security points).
+2. On the `api` service set `PB_DIRECT_URL=https://<that domain>` (no path), and redeploy.
+3. The `api` log says `pocketbase: direct access is on: API rules set on 19 collections`. Later
+   starts say nothing (the rules are already right).
+
+**To turn it off:** remove `PB_DIRECT_URL` (or leave it empty) and redeploy. The log says
+`pocketbase: direct access is off: API rules cleared on 19 collections`, and tokens already handed
+out open nothing from then on. Remove the `pocketbase` domain too if you no longer need it.
+
+**Who sees what** (staff = an `admin` profile or one listed in `ADMIN_UIDS`; everybody else is a
+client of every staff member, as in the API):
+
+| Collection | A client reads | Staff read |
+|---|---|---|
+| `users` | own account (`raw`/`data` hidden while on; `email` only on one's own) | every account |
+| `workout_state`, `workouts`, `routines`, `custom_exercises`, `bodyweight`, `measurements` | own | every client's |
+| `workout_settings` | own, except the sync's notes `_prior`/`_unstamped` | every client's, same exception |
+| `training`, `training_assignments`, `training_messages`, `training_goals`, `form_responses` | own | every client's |
+| `training_notes` | nothing | all |
+| `bookings` | open slots and own bookings, never another client's | all |
+| `forms` | published ones | all |
+| `programs` | nothing | all |
+| `exercise_videos`, `exercise_howtos` | all | all |
+| `push_subscriptions`, `invites`, `photo_albums`, `documents`, `audit_log`, `files` | nothing | nothing (through the API only) |
+
+A disabled account reads nothing. Staff read workout rows exactly as stored, a workout's `media`
+references included (the API's admin view leaves those out; they open nothing, since `files` and
+`photo_albums` stay closed). An `ADMIN_UIDS` entry that is not shaped like an account ID is left
+out of the rules (the `api` log names it): that person is staff in the API but reads only their
+own rows directly.
+
+**Security:**
+
+- The PocketBase dashboard login is public too: long random `PB_ADMIN_PASSWORD`, MFA for your own
+  superuser, remove the domain when you no longer need it (option B above).
+- **Leave Settings → Mail in the PocketBase dashboard empty.** Klora sends its own e-mail through
+  the `api`'s `SMTP_*`. With PocketBase's mail set up, a user could change their PocketBase
+  e-mail, or be sent PocketBase's own reset mails, outside the API.
+- **Don't edit API rules in the dashboard.** The API sets them at every start (on or off), so a
+  rule changed by hand is put back at the next restart.
+- A token lasts one hour. "Sign out everywhere", a new password and an admin password reset end
+  every token of that account at once, and so does disabling it; making a staff member a client
+  again takes effect at once (removing someone from `ADMIN_UIDS`, at the next start).
+
+**For app developers:**
+
+- `POST /api/pocketbase/token` with the API session (the Bearer token or cookie) answers
+  `{ url, token, expires }`: a PocketBase token for the caller's own account, valid one hour
+  (`expires` is epoch ms). `404` means direct access is off; `401` not signed in; `429` more
+  than 60 in an hour; `503` PocketBase is busy or down, try again shortly. Send the token as the
+  `Authorization` header to `url` (`GET <url>/api/collections/workouts/records?perPage=500` …).
+- Renew a minute before `expires`; a token cannot be refreshed at PocketBase. An expired or
+  revoked token reads as a guest: lists come back **empty** (200) and single records `404`, so an
+  app cannot tell "no rows" from "token no longer valid". Track `expires`, and on an unexpected
+  empty answer renew once and retry. Realtime subscriptions are made again with each new token.
+- Reading a workout state from rows: read `workout_state.rev` first (the same number as
+  `GET /api/data/rev`), then the rows; the rows are then at least that new. Each row of the seven
+  workout tables has `raw`, the item's exact JSON: parse it, unless it disagrees with the row's
+  columns (edited in the dashboard), in which case the columns and `extra` are the item. `pos`
+  is the order within each list; the `workout_state` row's `keys` give the document's key order.
+  `keys` can name settings that have no readable row (the sync's notes `_prior`/`_unstamped`, and
+  the rare setting stored only in `raw`): skip them. Such a setting is still served by
+  `GET /api/data`.
 
 ### Going back to files
 

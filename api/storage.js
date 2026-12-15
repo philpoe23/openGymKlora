@@ -49,6 +49,15 @@
 // blob collection renamed to workout_state_pre_workouts, copy, read back, compare as text, and
 // only then the source is deleted. Edit rows only with the API stopped: it reads PocketBase once, at start-up,
 // and its next write of a record replaces that row.
+//
+// Optional read-only direct access from the apps (sub-project 4, `direct`, from PB_DIRECT_URL): at
+// every start, after the collections are in place and before anything is loaded, the rules step
+// sets each collection's five API rules to pb-rules.js's table (on) or to null (off), and hides
+// users' `raw`/`data` while on; it PATCHes only a collection that differs, reusing the bodies the
+// collections loop fetched, so an untouched database that stays off gets no extra request.
+// `store.directToken(uid)` (on only) impersonates the user for an hour-long read-only token, and a
+// users row written with a new `sv` ("sign out everywhere", a new password, an admin reset) carries
+// a fresh random `tokenKey`, which ends every PocketBase token of that account.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -223,7 +232,8 @@ function usersSchema({ emailOptional = true } = {}) {
     { name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
     { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true }
   ];
-  // Only a superuser (the API, and you in the dashboard) reads or writes; nobody signs in to PocketBase directly yet (sub-project 4).
+  // Made without API rules: only a superuser (the API, and you in the dashboard) reads or writes. The
+  // rules step at start-up opens reads when direct access is on (pb-rules.js); nobody signs in by password.
   // Index names are global in SQLite: the base `users` from before (idx_users_key) may still exist
   // under another name while it is converted, so the auth collection's indexes have names of their own.
   return { name: 'users', type: 'auth', fields, indexes: USERS_INDEXES.slice(),
@@ -248,7 +258,7 @@ function schemaFor(name, opts) {
   }
   fields.push({ name: 'created', type: 'autodate', onCreate: true, onUpdate: false },
     { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true });
-  // No API rules: only a superuser (the API, and you in the dashboard) can read or write.
+  // Made without API rules (only a superuser reads or writes); the rules step sets them (pb-rules.js).
   return { name, type: 'base', fields, indexes: [`CREATE UNIQUE INDEX idx_${name}_key ON ${name} (\`key\`)`] };
 }
 
