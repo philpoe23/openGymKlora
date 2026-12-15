@@ -35,7 +35,7 @@ String signInError(Object e, SignInMode mode) {
       return 'Google couldn’t confirm your account. Try again.';
     case 'invite':
       return mode == SignInMode.register
-          ? 'Enter the invite code from your trainer, then try again.'
+          ? 'This server isn’t taking new accounts from the app yet. Ask your trainer.'
           : 'New here? Enter the invite code from your trainer, then continue with Google again.';
     case 'busy':
       return 'The server couldn’t reach Google just now. Try again in a moment.';
@@ -121,9 +121,6 @@ class _LoginScreenState extends State<LoginScreen> {
   /// for the retry with it.
   bool _needInvite = false;
   String? _googleToken;
-
-  /// An invite-only server asked for a code to create the account.
-  bool _registerInvite = false;
 
   /// Whether the address field is showing: no built-in server, or this phone last signed in
   /// somewhere else.
@@ -232,17 +229,12 @@ class _LoginScreenState extends State<LoginScreen> {
     final store = context.read<AppStore>();
     try {
       if (_registering) {
-        await store.register(server, _name.text.trim(), _email.text.trim(), _pw.text, code: _registerInvite ? _invite.text : null);
+        await store.register(server, _name.text.trim(), _email.text.trim(), _pw.text);
       } else {
         await store.signInPassword(server, _name.text.trim(), _pw.text);
       }
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          if (_registering && e is ApiError && e.code == 'invite') _registerInvite = true;
-          _error = signInError(e, _mode);
-        });
-      }
+      if (mounted) setState(() => _error = signInError(e, _mode));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -361,20 +353,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
             ),
-            if (reg && _registerInvite) ...[
-              const SizedBox(height: 14),
-              _Label('Invite code'),
-              TextField(
-                key: const ValueKey('login-register-invite'),
-                controller: _invite,
-                autocorrect: false,
-                enableSuggestions: false,
-                textCapitalization: TextCapitalization.characters,
-                textInputAction: TextInputAction.go,
-                onSubmitted: (_) => _submit(),
-                decoration: const InputDecoration(hintText: 'From your trainer', prefixIcon: Icon(Icons.card_giftcard_rounded)),
-              ),
-            ],
             if (reg) ...[
               const SizedBox(height: 12),
               Text(

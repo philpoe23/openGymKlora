@@ -133,7 +133,7 @@ class UiServer {
         });
       case 'POST /api/register/password':
         final b = asMap(jsonDecode(req.body));
-        if (registerRefusal != null) return _json(registerRefusal == 'invite' && b['code'] == null ? 403 : 409, {'error': registerRefusal, 'code': registerRefusal});
+        if (registerRefusal != null) return _json(registerRefusal == 'invite' ? 403 : 409, {'error': registerRefusal, 'code': registerRefusal});
         return _json(200, {'user': {'id': 'u2', 'name': b['name']}, 'token': 'tok-new'});
       case 'POST /api/account/email':
         final b = asMap(jsonDecode(req.body));

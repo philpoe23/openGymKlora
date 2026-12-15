@@ -111,20 +111,16 @@ void main() {
       expect(store.signedIn, isFalse);
     });
 
-    testWidgets('an invite-only server asks for the code to create an account, and the retry sends it', (tester) async {
+    testWidgets('creating an account never asks for an invite code', (tester) async {
       phone(tester);
-      final server = UiServer()..registerRefusal = 'invite';
-      final store = await makeStore(server);
+      final store = await makeStore(UiServer()..registerRefusal = 'invite');
       addTearDown(store.dispose);
       await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: 'https://gym.test')));
 
       await register(tester);
-      expect(find.byKey(const ValueKey('login-register-invite')), findsOneWidget);
-      server.registerRefusal = null;
-      await tester.enterText(find.byKey(const ValueKey('login-register-invite')), 'inv1');
-      await tapKey(tester, 'login-submit');
-      expect(server.requests.where((r) => r.url.path == '/api/register/password').last.body, contains('"code":"inv1"'));
-      expect(store.signedIn, isTrue);
+      expect(find.text('Invite code'), findsNothing);
+      expect(find.textContaining('isn’t taking new accounts'), findsOneWidget);
+      expect(store.signedIn, isFalse);
     });
   });
 
