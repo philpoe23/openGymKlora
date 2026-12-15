@@ -54,6 +54,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { atomicWrite } from './durable.js';
+import { rulesFor, NO_RULES, RULE_KEYS, HIDDEN_WHEN_DIRECT, staffIdsOf } from './pb-rules.js';
 import { RECORD_COLLECTIONS, STATE_COLLECTIONS, REFS_USERS, encodeItem, decodeItem, decodeExact, hasRaw, schemaOf, SHAPES, shapeOf, splitDoc, joinDoc, metaCollOf, metaKeyOf, positions } from './records.js';
 
 const KEY_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
@@ -263,7 +264,7 @@ const quote = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") +
  * A PocketBase storage, loaded and ready. `url` is where PocketBase listens (http://pocketbase:8090),
  * `email`/`password` a superuser's. Waits up to `waitMs` for PocketBase to come up.
  */
-export async function createPocketBaseStorage({ url, email, password, waitMs = 60000, log = console, fetchImpl = fetch, backupCron = '0 3 * * *', emailOptional = true, authAsGuest = false } = {}) {
+export async function createPocketBaseStorage({ url, email, password, waitMs = 60000, log = console, fetchImpl = fetch, backupCron = '0 3 * * *', emailOptional = true, authAsGuest = false, direct = null } = {}) {
   if (!url || !email || !password) throw new Error('STORAGE=pocketbase needs POCKETBASE_URL, PB_ADMIN_EMAIL and PB_ADMIN_PASSWORD');
   const base = url.replace(/\/+$/, '');
   let token = null;
@@ -707,6 +708,9 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     log.log?.(`pocketbase: workout_state is now typed (${source.length} profiles, ${rowsN} rows)`);
   }
 
+  // Each collection's body as PocketBase last answered it (the GET below, or the POST or PATCH that
+  // changed it): what the API rules step compares, so it sends no request of its own when nothing differs.
+  const seen = new Map();
   for (const name of COLLECTIONS) {
     let have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
     // Ours from before sign-in moved to PocketBase: a base collection, which cannot change type,
@@ -725,8 +729,9 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
         have = null;
       } else throw new Error(`pocketbase: a collection named ${name} already exists and is not one of ours (type ${have.type}): rename or remove it in the dashboard`);
     }
-    if (!have) { await call('POST', '/api/collections', { body: schemaFor(name, schemaOpts) }); log.log?.(`pocketbase: created collection ${name}`); }
+    if (!have) { seen.set(name, await call('POST', '/api/collections', { body: schemaFor(name, schemaOpts) })); log.log?.(`pocketbase: created collection ${name}`); }
     else {
+      seen.set(name, have);
       // A field added since the collection was made (`raw`): added to it, nothing else changed.
       const want = schemaFor(name, schemaOpts).fields.filter(f => !have.fields.some(h => h.name === f.name));
       // And the file size cap, raised when exercise videos moved in.
@@ -742,8 +747,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       const alertOn = name === 'users' && have.authAlert?.enabled !== false;
       if (want.length || grow || wantIdx.length || alertOn) {
         const fields = have.fields.map(f => (f === fileField && grow ? { ...f, maxSize: FILE_MAX } : f));
-        await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want], ...(wantIdx.length ? { indexes: [...haveIdx, ...wantIdx] } : {}),
-          ...(alertOn ? { authAlert: { ...(have.authAlert || {}), enabled: false } } : {}) } });
+        seen.set(name, await call('PATCH', `/api/collections/${name}`, { body: { fields: [...fields, ...want], ...(wantIdx.length ? { indexes: [...haveIdx, ...wantIdx] } : {}),
+          ...(alertOn ? { authAlert: { ...(have.authAlert || {}), enabled: false } } : {}) } }));
         log.log?.(`pocketbase: updated the ${name} collection (${[...want.map(f => 'added ' + f.name), ...(grow ? ['larger files'] : []), ...wantIdx.map(i => (uniqueOn(i) ? 'unique ' + uniqueOn(i) : 'index ' + plainIndexName(i))), ...(alertOn ? ['sign-in alert e-mail off'] : [])].join(', ')})`);
       }
     }
@@ -766,6 +771,31 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     const have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
     if (have && have.fields?.some(f => f.name === 'key')) { await call('DELETE', `/api/collections/${name}`); log.log?.(`pocketbase: removed the ${name} collection (passkeys are gone)`); }
   }
+  // Sub-project 4: the API rules (pb-rules.js), every start. On: the table's read rules, and the
+  // users fields apps must not see hidden. Off: every rule null and those fields shown, which is
+  // what every database had before; a database already so sends nothing here (it compares the
+  // bodies the loop above fetched). A rule set by hand in the dashboard is put back either way.
+  let ruled = 0;
+  for (const name of COLLECTIONS) {
+    let have = seen.get(name);
+    if (!Array.isArray(have?.fields)) have = await call('GET', `/api/collections/${name}`);
+    const want = direct ? rulesFor(name, direct) : NO_RULES;
+    const toggled = HIDDEN_WHEN_DIRECT[name] || [];
+    const hideNow = n => !!direct && toggled.includes(n);
+    const fieldsOff = toggled.some(n => { const f = have.fields.find(x => x.name === n); return f && !!f.hidden !== hideNow(n); });
+    const rulesOff = RULE_KEYS.some(k => (have[k] ?? null) !== want[k]);
+    if (!rulesOff && !fieldsOff) continue;
+    // Exactly the five rules (users: authRule and manageRule are never sent), and for `users` the
+    // full field list with only those flags changed.
+    const body = { ...want, ...(fieldsOff ? { fields: have.fields.map(f => (toggled.includes(f.name) ? { ...f, hidden: hideNow(f.name) } : f)) } : {}) };
+    try { await call('PATCH', `/api/collections/${name}`, { body }); }
+    catch (e) {
+      if (e.transient) throw e;
+      throw new Error(`pocketbase: PocketBase refused the API rules of ${name} (${e.message})`);
+    }
+    ruled++;
+  }
+  if (ruled) log.log?.(direct ? `pocketbase: direct access is on: API rules set on ${ruled} collections` : `pocketbase: direct access is off: API rules cleared on ${ruled} collections`);
   // Nightly backups of the whole database, kept for a week, unless set otherwise in the dashboard.
   try {
     const s = await call('GET', '/api/settings');
@@ -1133,6 +1163,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const uncheckable = new Set();   // users whose empty e-mail column was already logged (userPasswordCheck)
   const store = {
     kind: 'pocketbase',
+    // Direct access on (PB_DIRECT_URL): where the apps reach PocketBase. Absent when off.
+    ...(direct ? { direct: { url: direct.url } } : {}),
     read(key) {
       checkKey(key);
       if (key === 'db.json') return readDb();
@@ -1410,14 +1442,23 @@ function sortKeys(v) {
 export async function openStorage({ dataDir, env = process.env, log = console, fetchImpl } = {}) {
   const files = createFileStorage(dataDir);
   const kind = String(env.STORAGE || 'json').toLowerCase();
-  if (kind === 'json') return files;
+  // Optional read-only direct access from the apps (sub-project 4): the address they use to reach
+  // PocketBase. Unset or empty: off, as before.
+  const directUrl = String(env.PB_DIRECT_URL ?? '').trim();
+  if (kind === 'json') {
+    if (directUrl) log.warn?.('storage: PB_DIRECT_URL is ignored: direct access needs STORAGE=pocketbase');
+    return files;
+  }
   if (kind !== 'pocketbase') throw new Error(`STORAGE=${kind}: use json or pocketbase`);
+  if (directUrl && !/^https?:\/\/[^/\s]/i.test(directUrl)) throw new Error('PB_DIRECT_URL must start with http:// or https:// (it is the address the apps use to reach PocketBase)');
+  const direct = directUrl ? { url: directUrl.replace(/\/+$/, ''), staffIds: staffIdsOf(env.ADMIN_UIDS, log) } : null;
   const opts = {
     url: env.POCKETBASE_URL || 'http://pocketbase:8090',
     email: env.PB_ADMIN_EMAIL,
     password: env.PB_ADMIN_PASSWORD,
     waitMs: +(env.POCKETBASE_WAIT_MS || 60000) || 60000,
     backupCron: env.PB_BACKUP_CRON ?? '0 3 * * *',
+    direct,
     log,
     ...(fetchImpl ? { fetchImpl } : {})
   };
