@@ -1,7 +1,6 @@
 # Workouts as typed tables behind the existing sync (sub-project #3 of 4)
 
-Date: 2026-12-14. Status: designed, not implemented. Branch: klora/pocketbase-records (or a branch
-made from it once #2 is merged).
+Date: 2026-12-14. Status: implemented on branch klora/pocketbase-workouts (2026-12-15), including the end-to-end run against the real PocketBase binary (section 8).
 
 The four sub-projects that make Klora's database PocketBase-native:
 
@@ -377,6 +376,17 @@ a text field without `max` is capped at 5000 (every text column sets its own); t
 off by default (why rows are written one at a time); backups by name; renaming a collection with
 relation fields works; an optional cascading relation deletes the row with its user.
 
-To check on the binary in the end-to-end task (not yet checked): a `text` field with
-`max: 16777216` takes a 5 MB value (the current `workout_state.raw` already relies on this);
-listing 50,000 rows at 500 a page with `sort=pos,key` stays within a few seconds (start-up time).
+Checked on v0.40.6 in the end-to-end task (2026-12-15, Windows, Node 24):
+- a `text` field with `max: 16777216` takes a 5 MB value: a 5,242,907-character `raw` was
+  created and read back identical. The largest value in the run was the long profile's old
+  blob (2,291,031 bytes, stored by #2's release and read whole by the conversion); split, each
+  of its rows is a small fraction of that.
+- listing 50,000 rows at 500 a page with `sort=pos,key` does **not** stay within a few seconds:
+  on 49,665 rows (21 profiles of 2,000 workouts, 118 MB of rows) the workouts table alone took
+  60 s, because PocketBase sorts the whole table again for every page. Listing by `id` (the
+  primary key) took 4 s, so `rowsOf` now lists by id and orders the rows itself (`pos`, then
+  `key` as UTF-8 bytes). Start-up on those 49,665 rows: 74 s before, 17.6 s after, 10.5 s after
+  `same` stopped building sorted copies of values that are plainly equal; peak RSS about 850 MB.
+  The 2,371-row instance of the main run: conversion 36.8 s (peak RSS 285 MB), a restart 1.6 s
+  (202 MB). Copying rows one at a time runs at about 16 ms a row (the 49,665-row first start from
+  files took 816 s).
