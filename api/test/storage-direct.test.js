@@ -229,3 +229,18 @@ test('directToken: an hour, for the user asked; busy while PocketBase is down or
   pb.down(false);
   s.close?.();
 });
+
+test('directToken: busy at once, not waiting, while the user\'s queued row cannot be written', async t => {
+  const pb = await fake(t);
+  const s = await open(pb, { direct: DIRECT });
+  s.write('db.json', dbWith([ann(0)])); await s.idle();
+  pb.down(true);
+  s.write('db.json', dbWith([ann(0, { name: 'Annie' })]));  // queued, and PocketBase is down
+  const t0 = Date.now();
+  await assert.rejects(s.directToken(U1), e => e.transient === true);
+  assert.ok(Date.now() - t0 < 5000, 'answered within seconds: ' + (Date.now() - t0) + ' ms');
+  pb.down(false);
+  await s.idle();
+  assert.match((await s.directToken(U1)).token, /^imp_/);
+  s.close?.();
+});

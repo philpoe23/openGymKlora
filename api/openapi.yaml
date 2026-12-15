@@ -1043,6 +1043,67 @@ paths:
                   wid: { type: string, description: 'The write id (`_wid`) of the stored document; absent before its first write.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/pocketbase/token:
+    post:
+      tags: [data]
+      operationId: pocketbaseToken
+      summary: A PocketBase token for direct read-only access
+      description: |
+        Only present when the server sets `PB_DIRECT_URL` (with `STORAGE=pocketbase`); otherwise
+        the route does not exist and answers `404`, which is how an app finds out direct access is
+        off. The body is not read: the token is always for the caller's own account.
+
+        The token is a PocketBase auth token for the caller's `users` record, valid one hour and
+        not refreshable. With it, an app reads its own rows (and staff their clients' rows)
+        straight from PocketBase at `url`, read-only: PocketBase's API rules decide what it sees,
+        and every create, update and delete is refused (`403`). Writes still go through this API.
+
+        `expires` is epoch ms: renew a minute before it by calling this route again. An expired or
+        revoked token reads as a guest: lists come back empty (`200`, no items) and views `404`,
+        so an app cannot tell "no rows" from "token no longer valid" by the answer. Track
+        `expires`, and on an unexpected empty answer renew once and retry. "Sign out everywhere",
+        a new password, an admin password reset and disabling the account end the token at once.
+
+        Limited to 60 per account per hour. Not audited.
+      responses:
+        '200':
+          description: A token for the caller's own record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, token, expires]
+                properties:
+                  url: { type: string, description: 'Where the apps reach PocketBase (`PB_DIRECT_URL`, no trailing `/`).' }
+                  token: { type: string, description: 'Send as the `Authorization` header to PocketBase.' }
+                  expires: { type: integer, description: 'Epoch ms; one hour from now.' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Direct access is off (`PB_DIRECT_URL` unset).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "not found" }
+        '429':
+          description: More than 60 tokens for this account in the last hour; try again after `Retry-After` seconds.
+          headers:
+            Retry-After:
+              description: Seconds until the window frees up.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "too many attempts, try again later", code: "locked", retryAfter: 60 }
+        '503':
+          description: PocketBase is unreachable, failing or rate-limiting, or the account's record is not in it yet. Try again shortly.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "the server is busy, try again in a moment", code: "busy" }
+
   /api/media/{hash}:
     parameters:
       - name: hash

@@ -1198,7 +1198,13 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
        * PocketBase is unreachable, failing or rate-limiting, and when it has no record for `uid`.
        */
       async directToken(uid) {
-        if (queue.has(rk('users', uid)) || inflight === rk('users', uid)) await store.idle();
+        // Waits for this account's row only, and not while PocketBase is refusing writes: an app
+        // asking during an outage gets busy at once instead of a request held open until it ends.
+        const k = rk('users', uid), giveUp = Date.now() + 10000;
+        while (queue.has(k) || inflight === k) {
+          if (failing || Date.now() > giveUp) throw new PbError(503, 'pocketbase: the users record of ' + uid + ' is not written yet', true);
+          await sleep(50);
+        }
         const j = await call('POST', '/api/collections/users/impersonate/' + encodeURIComponent(uid), { body: { duration: DIRECT_TTL_S }, nullOn404: true });
         if (!j?.token) throw new PbError(404, 'pocketbase: no users record for ' + uid + ' yet', true);
         return { token: j.token, expires: Date.now() + DIRECT_TTL_S * 1000 };

@@ -1068,7 +1068,10 @@ const FORGOT_ADDR = createWindow({ max: 5, windowMs: 3600000 });
 const forgotLast = new Map();
 setInterval(() => { FORGOT_ADDR.sweep(); const cut = Date.now() - 120000; for (const [k, t] of forgotLast) if (t < cut) forgotLast.delete(k); }, 60000).unref();
 const FAIL_AUDIT_ALL = createWindow({ max: 120, windowMs: 60000 });
-setInterval(() => { FAIL_AUDIT.sweep(); FAIL_AUDIT_ALL.sweep(); }, 60000).unref();
+// PocketBase tokens for direct access (POST /api/pocketbase/token): an app asks once an hour per
+// device, so 60 an hour per account is plenty and keeps one session from minting tokens in a loop.
+const DIRECT_TOKENS = createWindow({ max: 60, windowMs: 3600000 });
+setInterval(() => { FAIL_AUDIT.sweep(); FAIL_AUDIT_ALL.sweep(); DIRECT_TOKENS.sweep(); }, 60000).unref();
 function auditFail(req, ev, f) {
   if (FAIL_AUDIT.take(ev + '|' + limitAddress(req)) || FAIL_AUDIT_ALL.take(ev)) return;
   audit(req, ev, f);
@@ -2904,6 +2907,25 @@ const routes = {
   // them: they are closures over db and SECRET, and passing them in keeps that module free of
   // a cycle. Every one of them is inert while the feature is unconfigured.
   ...coachRoutes({ json, readBody, readSession, requireAdmin }),
+
+  /* ---------- direct access to PocketBase (sub-project 4) ---------- */
+  // Absent unless PB_DIRECT_URL is set (STORE.direct): then a signed-in app trades its session for
+  // an hour-long PocketBase token for its own record, read-only by the collections' API rules
+  // (pb-rules.js). Asked again each hour, so the session is checked again each hour. The account is
+  // always the session's: nothing in the request names it. Not audited: a read, asked hourly by
+  // every open app, which would push the events that matter out of the log.
+  ...(STORE.direct ? {
+    'POST /api/pocketbase/token': async (req, res) => {
+      const user = readSession(req);
+      if (!user) return json(res, 401, { error: 'not signed in' });
+      const wait = DIRECT_TOKENS.take(user.id);
+      if (wait) return tooMany(res, wait);
+      let t;
+      try { t = await STORE.directToken(user.id); }
+      catch (e) { if (e.transient) throw new BusyError('PocketBase could not issue a token'); throw e; }
+      json(res, 200, { url: STORE.direct.url, token: t.token, expires: t.expires });
+    }
+  } : {}),
 
   /* ---------- photos & videos ---------- */
   // Absent, not refusing, when MEDIA_UPLOADS=0: a 404 is what a server from before the feature
