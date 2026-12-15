@@ -301,6 +301,26 @@ test('conversion: an old workout_state next to an existing workout_state_pre_wor
   assert.equal(pb.backups().length, 0, 'no backup either: nothing is about to change');
 });
 
+test('workouts: a row saved before its account was known gets its user link on a later push (review B, M-4)', async t => {
+  const pb = await fake(t);
+  const s = await open(pb);
+  s.write('db.json', JSON.stringify({ users: [], subs: [], invites: [] }));
+  const doc = storedState(3);
+  s.write(KEY, JSON.stringify(doc));
+  await s.idle();
+  assert.equal(row(pb, 'workouts', U1 + '/w0').user, '', 'no account yet: no link');
+  s.write('db.json', DB);
+  await s.idle();
+  doc.workouts.push({ id: 'w-new', d: '2026-12-01', start: T, entries: [] });
+  const text = JSON.stringify(doc);
+  s.write(KEY, text);
+  await s.idle();
+  for (const [coll, key] of [['workouts', U1 + '/w0'], ['workouts', U1 + '/w-new'], ['routines', U1 + '/r1'], ['workout_settings', U1 + '/unit'], ['workout_state', U1]]) {
+    assert.equal(row(pb, coll, key).user, U1, `${coll}/${key} linked`);
+  }
+  assert.equal((await open(pb)).read(KEY), text);
+});
+
 // Task 8, on the real binary: `sort=pos,key` made PocketBase sort a whole 42,000-row workouts table
 // for every page of 500 (60 s of a 71 s start-up); by `id` (its primary key) the same listing took
 // 4 s. Rows are listed by id and put in pos, key order here.

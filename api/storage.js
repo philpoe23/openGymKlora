@@ -846,7 +846,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       if (exact.outside) {
         sigs.delete(k);
         if (++outside <= 20) log.warn?.(`pocketbase: ${coll}/${r.key} was changed outside the API; its columns are used`);
-      } else if (hasRaw(coll)) rawAt.set(k, JSON.stringify(item));
+      } else if (hasRaw(coll) && !(owner && RELATION_COLS[coll].some(c => !r[c]))) rawAt.set(k, JSON.stringify(item));
       const g = groupOf(at.docKey);
       if (at.meta) { g.meta = item; continue; }
       g.rows.push({ coll, key: r.key, item });
@@ -939,7 +939,14 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     let payload = op.payload, sig = op.sig;
     const unknown = new Set(op.ctx?.unknown || []);
     for (;;) {
-      try { await write(op, payload); return sig; }
+      try {
+        await write(op, payload);
+        // Sent without its user link: the item's text alone must not let a later push skip the
+        // row, or the link stays blank until a restart (review B, M-4). The next push encodes it
+        // again, and sends it once the account is known.
+        if (hasRaw(op.coll) && op.ctx?.owner && RELATION_COLS[op.coll].some(c => !payload[c])) rawAt.delete(rk(op.coll, op.rowKey));
+        return sig;
+      }
       catch (e) {
         const col = e instanceof PbError && e.status === 400 && e.data
           ? Object.keys(e.data).find(c => e.data[c]?.code === 'validation_missing_rel_records' && typeof payload[c] === 'string' && payload[c] && !unknown.has(payload[c]))
