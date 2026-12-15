@@ -239,11 +239,16 @@ test('conversion: a restart after a cut-off copy, or before the source was delet
   await assert.rejects(open(pb));
   assert.ok(pb.collection('workout_state_pre_workouts'), 'source kept');
   const posts = pb.requests.filter(r => r.method === 'POST' && r.path === '/api/collections/workouts/records').length;
+  const at = pb.requests.length;
   pb.fault({ count: 1, status: 500, when: r => r.method === 'DELETE' && r.path === '/api/collections/workout_state_pre_workouts' });
   await assert.rejects(open(pb));
   const resent = pb.requests.filter(r => r.method === 'POST' && r.path === '/api/collections/workouts/records').length - posts;
   assert.ok(resent < 30, 'only what was missing is sent again: ' + resent);
+  // and what was already copied is not sent again either (review B, M-3)
+  assert.equal(pb.requests.slice(at).filter(r => r.method === 'PATCH' && r.path.startsWith('/api/collections/workouts/records/')).length, 0, 'no copied row patched again');
+  const at2 = pb.requests.length;
   const s = await open(pb);
+  assert.equal(recordWrites(pb, at2).filter(r => !r.path.startsWith('/api/collections/users/')).length, 0, 'the last run only reads back and deletes');
   assert.equal(s.read(`state-${U1}.json`), old[U1]);
   assert.equal(pb.collection('workout_state_pre_workouts'), null);
 });
