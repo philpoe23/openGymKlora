@@ -39,6 +39,11 @@ node src/index.js
 OPENGYM_UID=<your-uid> OPENGYM_DATA=/path/to/openGym/data node src/index.js
 ```
 
+This reads the files of a `STORAGE=json` instance. An instance on PocketBase (`STORAGE=pocketbase`)
+keeps no up-to-date files: export them first with `node scripts/storage-copy.mjs --out <folder>`
+(inside the api container) and point `OPENGYM_DATA` at that folder. The export is a snapshot;
+run it again to see newer workouts.
+
 ### 3. Register with your LLM client
 
 Add the server to your LLM client's MCP config. For Claude Desktop, edit

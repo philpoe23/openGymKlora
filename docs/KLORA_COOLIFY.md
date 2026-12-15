@@ -185,6 +185,65 @@ The lines you may see:
 not start on the converted database (it stops with `push_subscriptions … is not one of ours`)
 rather than write into it, and anything saved since the conversion is lost with the restore.
 
+### Release notes: workouts as typed tables
+
+On its first start this release turns each profile's workout data, until now one big row per
+profile in `workout_state`, into proper tables: one row per workout, routine, custom exercise,
+weigh-in and measurement, one row per other setting, and one `workout_state` row per profile that
+keeps its sync bookkeeping. Nothing changes in the apps, everyone stays signed in, and devices do
+not re-sync: what they read back is exactly what they read before, byte for byte.
+
+What happens, all by itself:
+
+0. Before you deploy, take a manual PocketBase backup from the dashboard (**Settings → Backups**).
+   The API makes its own `pre_workouts_*` backup too, but it can fail to (see step 1), and a
+   backup you took yourself is the one you know exists.
+1. The API first makes a PocketBase backup named `pre_workouts_<date>_<time>.zip` (UTC), and logs
+   `pocketbase: made backup pre_workouts_… before converting the workouts`. It is made once, never
+   again on later starts. The nightly rotation does not remove it: once you are happy with the
+   release, delete it in the dashboard (**Settings → Backups**). If the backup cannot be made, the
+   log says `pocketbase: could not make a backup before converting the workouts (…)` and the
+   conversion goes on (nothing is deleted before it is checked); take one by hand from the
+   dashboard if you want one.
+2. `workout_state` is renamed to `workout_state_pre_workouts`
+   (`pocketbase: workout_state renamed to workout_state_pre_workouts for the move to typed rows`),
+   and every profile is copied into `workouts`, `routines`, `custom_exercises`, `bodyweight`,
+   `measurements`, `workout_settings` and a new `workout_state`. On a large instance this logs
+   progress every 1,000 rows (`pocketbase: workout_state: N of M rows copied`).
+3. Every profile is read back and compared, as text, with its old row; only when all of them match
+   is `workout_state_pre_workouts` deleted. The log says
+   `pocketbase: workout_state is now typed (N profiles, M rows)`.
+
+The first start can take a few minutes on a large instance (the API does not answer until it is
+done). If it is stopped part-way (a redeploy, a crash), just start it again: the conversion
+resumes and does not send again what is already there. Later starts find nothing to convert and
+say nothing about it.
+
+**Run only one `api` instance during this first start**; two converting at once can collide.
+
+If the start stops, nothing that has not been copied and checked has been deleted, and the log
+line says what to do:
+
+- `pocketbase: converting the workouts to typed tables stopped (…)`: the conversion was
+  interrupted (PocketBase was unreachable or answered with an error). Restart `api`; it resumes.
+- `pocketbase: workout_state did not copy over (<profile>, first difference at <table>/<key>)`:
+  that row did not read back the same. Restart `api` to try again; if it says the same again,
+  look at that row in the dashboard (with `api` stopped) and keep the `pre_workouts_*` backup.
+- `pocketbase: workout_state_pre_workouts/<profile> is not valid JSON …`: that old row was edited
+  by hand. Fix it or restore the backup, then restart.
+- `a collection named workout_state_pre_workouts exists and is not the old workout_state
+  collection`, or `a collection named <name> already exists and is not one of ours`: a collection
+  with that name was made by hand. Rename or remove it in the dashboard, then restart.
+
+If you want to export to files (see "Going back to files"), wait until the log shows
+`workout_state is now typed` and the API answers before running `storage-copy.mjs`.
+
+**Going back to the previous release** needs the `pre_workouts_*.zip` backup: restore it
+(**Settings → Backups → Restore**), then deploy the previous release. The previous release does
+not start on the converted database (it stops with `a collection named workout_state already
+exists and is not one of ours`) rather than write into it, and anything saved since the
+conversion is lost with the restore.
+
 ### Accounts and passwords
 
 - `users` is PocketBase's **auth** collection: one record per account, and the record's id is the
@@ -228,8 +287,8 @@ plain words).
 PocketBase makes its own backup every night at 03:00 UTC and keeps the last 7, as zip files in
 `pb_data/backups/` (the API turns this on when no schedule is set; change the time with
 `PB_BACKUP_CRON`, or in the dashboard under **Settings → Backups**, which can also send them to
-S3). A backup the API made itself before converting the database (`pre_records_*.zip`, see the
-release notes above) is not part of the rotation: it stays until you delete it. They sit on the
+S3). A backup the API made itself before converting the database (`pre_records_*.zip` and
+`pre_workouts_*.zip`, see the release notes above) is not part of the rotation: it stays until you delete it. They sit on the
 same disk as the database, so copy them off the server too. They hold
 everything, keys included, so keep the copies somewhere private. For example a Coolify scheduled task or a nightly cron on the server, run
 from the app's folder (the **Storages** tab shows it), some time after 03:00 UTC:
@@ -255,7 +314,18 @@ kind of record is a collection (users, workout_state, bookings, …), one row pe
   over the column; it is usually empty. `pos` keeps the order of a list. The
   `meta:bookings.json`-style rows in `documents` hold what is left of each library file (for
   example whether the starting forms were added).
-- **Whole-record rows:** `users`, `workout_state`, `photo_albums` and `documents` still keep the
+- **Workout tables:** `workouts`, `routines`, `custom_exercises`, `bodyweight`, `measurements`,
+  `workout_settings` and `workout_state`, each row linked to its profile through `user`. One row
+  per workout, routine, custom exercise, weigh-in and measurement (`pos` keeps the list's order),
+  one `workout_settings` row per other setting (`name`, `value`), and one `workout_state` row per
+  profile with its sync bookkeeping (revision, write ids). The columns are what you read and edit
+  (with `api` stopped). Each row also has `raw`, the API's exact copy of the record (the apps'
+  sync compares text, key order included): leave it alone. When the columns and `raw` disagree,
+  the columns win, and on its next start the API logs
+  `pocketbase: <table>/<key> was changed outside the API; its columns are used`. Some
+  `workout_settings` rows are the sync's own notes (`_prior`, `_unstamped`, `deleted`, `edited`):
+  leave those alone too.
+- **Whole-record rows:** `users`, `photo_albums` and `documents` still keep the
   whole record in the row's `raw` field (and, for browsing, `data`), which is what the API reads;
   their other columns are copies to make the table readable. For `users`, see "Accounts and
   passwords" above.
@@ -306,8 +376,8 @@ at `https://db.klora.emeraldapps.com.au/_/`. Its login page is then public, so:
 To return to the JSON files (`STORAGE=json`), run the export script that ships in the `api`
 image (`/app/scripts/storage-copy.mjs`; source in `api/scripts/storage-copy.mjs`). It copies
 everything in PocketBase back into files. If you have just deployed the records release, wait
-until the first start has finished converting (the log shows `is now typed` / `moved into` lines
-and the API answers) before running it: an export taken mid-conversion can miss records. From the app's folder on the server (or Coolify → the
+until the first start has finished converting (the log shows `is now typed` / `moved into` lines;
+for the workouts release, `workout_state is now typed`) and the API answers before running it: an export taken mid-conversion can miss records. From the app's folder on the server (or Coolify → the
 resource → **Terminal**, pick `api`, and run just the `node …` part):
 
 ```bash

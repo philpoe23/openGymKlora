@@ -31,12 +31,13 @@
 // item, workout_settings one row per other top-level property, and its workout_state row (key =
 // uid) the meta (_rev, _wid, _wids, _ts and the top-level key order). Each of those rows also
 // keeps its item's exact JSON in `raw`, read back when it agrees with the columns, so the
-// document reads back as the very text written (the sync compares JSON text). A sync push writes
-// only the rows it changed, the meta row last.
+// document reads back as the very text written (the sync compares JSON text). When they disagree
+// (a row edited in the dashboard), the columns win and the row is logged as changed outside the
+// API. A sync push writes only the rows it changed, the meta row last.
 //
 // The other collections keep the whole record as text in `raw` (and as json in `data`, for
-// browsing): users (the API reads `raw`; the other columns are copies), photo_albums, and documents for everything else (keys, coach files, the migration marker, the
-// meta rows).
+// browsing): only users (the API reads `raw`; the other columns are copies), photo_albums, and
+// documents for everything else (keys, coach files, the migration marker, the meta rows).
 // `users` is a PocketBase auth collection (record id = user id): a user's secrets (the old
 // password hash, reset and e-mail codes) go to hidden fields, never to `data`.
 //
