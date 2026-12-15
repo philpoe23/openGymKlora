@@ -1507,6 +1507,7 @@ export async function openStorage({ dataDir, env = process.env, log = console, f
   }
   if (kind !== 'pocketbase') throw new Error(`STORAGE=${kind}: use json or pocketbase`);
   if (directUrl && !/^https?:\/\/[^/\s]/i.test(directUrl)) throw new Error('PB_DIRECT_URL must start with http:// or https:// (it is the address the apps use to reach PocketBase)');
+  if (/^http:\/\//i.test(directUrl) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(directUrl)) log.warn?.('storage: PB_DIRECT_URL is plain http: tokens and data cross the network unencrypted; use https:// unless this stays on a private network');
   const direct = directUrl ? { url: directUrl.replace(/\/+$/, ''), staffIds: staffIdsOf(env.ADMIN_UIDS, log) } : null;
   const opts = {
     url: env.POCKETBASE_URL || 'http://pocketbase:8090',
