@@ -195,3 +195,89 @@ test('workouts: a column changed behind the API\'s back wins, is logged, and the
   assert.deepEqual(recordWrites(pb, from).map(r => collOfPath(r.path)), ['bodyweight']);
   assert.equal(row(pb, 'bodyweight', U1 + '/2026-07-20').raw, JSON.stringify(got.bodyweight[0]));
 });
+
+const suToken = async pb => (await (await fetch(pb.url + '/api/collections/_superusers/auth-with-password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: pb.email, password: pb.password }) })).json()).token;
+// A PocketBase as #2's release left it: users and the typed records in place, workout_state a blob collection.
+async function seedOldStates(pb, states) {
+  (await withUser(pb)).close();
+  const tok = await suToken(pb);
+  const c = (m, p, b) => fetch(pb.url + p, { method: m, headers: { 'content-type': 'application/json', Authorization: tok }, body: b && JSON.stringify(b) });
+  assert.equal((await c('DELETE', '/api/collections/workout_state')).status, 204);
+  await c('POST', '/api/collections', { name: 'workout_state', type: 'base', fields: [{ name: 'key', type: 'text', required: true, max: 4000 }, { name: 'pos', type: 'number' }, { name: 'raw', type: 'text', max: 16777216 }, { name: 'data', type: 'json', maxSize: 16777216 }, { name: 'created', type: 'autodate', onCreate: true, onUpdate: false }, { name: 'updated', type: 'autodate', onCreate: true, onUpdate: true }], indexes: ['CREATE UNIQUE INDEX idx_workout_state_key ON workout_state (`key`)'] });
+  for (const [uid, raw] of Object.entries(states)) {
+    let data = null; try { data = JSON.parse(raw); } catch { /* kept as text only */ }
+    assert.equal((await c('POST', '/api/collections/workout_state/records', { key: uid, pos: 0, raw, data })).status, 200);
+  }
+}
+const OLD = () => ({ [U1]: JSON.stringify(storedState(30)), 'gone-user-000001': JSON.stringify({ unit: 'kg', workouts: [{ id: 'x', d: '2026-01-01' }] }), 'spaced-user-0001': JSON.stringify({ b: 1, a: [1] }, null, 2) });
+
+test('conversion: old workout_state blobs become typed rows, the same text, a backup first, the source gone', async t => {
+  const pb = await fake(t);
+  const old = OLD();
+  await seedOldStates(pb, old);
+  const logs = [];
+  const s = await open(pb, { log: { ...silent, log: m => logs.push(m) } });
+  for (const [uid, raw] of Object.entries(old)) assert.equal(s.read(`state-${uid}.json`), JSON.stringify(JSON.parse(raw)), uid);
+  assert.equal(pb.collection('workout_state_pre_workouts'), null);
+  assert.ok(pb.collection('workout_state').fields.some(f => f.name === 'extra'));
+  assert.equal(row(pb, 'workouts', U1 + '/w0').user, U1);
+  assert.equal(row(pb, 'workouts', 'gone-user-000001/x').user, '', 'an account that is gone: no relation');
+  assert.equal(pb.backups().filter(b => /^pre_workouts_\d{8}_\d{6}\.zip$/.test(b)).length, 1);
+  assert.ok(logs.some(m => /^pocketbase: workout_state is now typed \(3 profiles, \d+ rows\)$/.test(m)), logs.join('\n'));
+  const before = pb.requests.length;
+  await open(pb);                                      // nothing left to convert, no second backup
+  assert.equal(pb.backups().length, 1);
+  assert.equal(recordWrites(pb, before).length, 0);
+});
+
+test('conversion: a restart after a cut-off copy, or before the source was deleted, finishes it', async t => {
+  const pb = await fake(t);
+  const old = OLD();
+  await seedOldStates(pb, old);
+  let n = 0;
+  pb.fault({ count: 1, status: 500, when: r => r.method === 'POST' && r.path === '/api/collections/workouts/records' && ++n === 10 });
+  await assert.rejects(open(pb));
+  assert.ok(pb.collection('workout_state_pre_workouts'), 'source kept');
+  const posts = pb.requests.filter(r => r.method === 'POST' && r.path === '/api/collections/workouts/records').length;
+  pb.fault({ count: 1, status: 500, when: r => r.method === 'DELETE' && r.path === '/api/collections/workout_state_pre_workouts' });
+  await assert.rejects(open(pb));
+  const resent = pb.requests.filter(r => r.method === 'POST' && r.path === '/api/collections/workouts/records').length - posts;
+  assert.ok(resent < 30, 'only what was missing is sent again: ' + resent);
+  const s = await open(pb);
+  assert.equal(s.read(`state-${U1}.json`), old[U1]);
+  assert.equal(pb.collection('workout_state_pre_workouts'), null);
+});
+
+test('conversion: a copy that does not read back the same leaves the source and names it', async t => {
+  const pb = await fake(t);
+  const old = OLD();                                   // once: sampleState stamps the time of the call
+  await seedOldStates(pb, old);
+  pb.tamper('bodyweight', r => { r.w = 99; });
+  await assert.rejects(open(pb), /^Error: pocketbase: workout_state did not copy over \(user-one-0000001, first difference at bodyweight\/user-one-0000001\/2026-07-20\); nothing deleted, restart to try again$/);
+  assert.equal(pb.rows('workout_state_pre_workouts').length, 3);
+  pb.tamper('bodyweight', null);
+  assert.equal((await open(pb)).read(`state-${U1}.json`), old[U1]);
+});
+
+test('conversion: a source that is not JSON stops the start, naming it; a foreign _pre_workouts too', async t => {
+  const pb = await fake(t);
+  await seedOldStates(pb, { [U1]: '{"unit":' });
+  await assert.rejects(open(pb), /pocketbase: workout_state_pre_workouts\/user-one-0000001 is not valid JSON and cannot be moved into typed rows; nothing was deleted/);
+  assert.equal(pb.rows('workout_state_pre_workouts').length, 1);
+  const pb2 = await fake(t);
+  (await withUser(pb2)).close();
+  const tok = await suToken(pb2);
+  await fetch(pb2.url + '/api/collections', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: tok }, body: JSON.stringify({ name: 'workout_state_pre_workouts', type: 'base', fields: [{ name: 'title', type: 'text' }] }) });
+  await assert.rejects(open(pb2), /^Error: pocketbase: a collection named workout_state_pre_workouts exists and is not the old workout_state collection: rename or remove it in the dashboard$/);
+});
+
+test('conversion: a backup that cannot be made is a warning, and the conversion goes on', async t => {
+  const pb = await fake(t);
+  const old = OLD();
+  await seedOldStates(pb, old);
+  pb.fault({ count: 1, status: 500, when: r => r.method === 'POST' && r.path === '/api/backups' });
+  const warns = [];
+  const s = await open(pb, { log: { ...silent, warn: m => warns.push(m) } });
+  assert.ok(warns.some(m => /could not make a backup before converting the workouts/.test(m)));
+  assert.equal(s.read(`state-${U1}.json`), old[U1]);
+});

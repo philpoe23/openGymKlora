@@ -43,7 +43,10 @@
 // A database from before the typed collections (blob rows in push_subscriptions, invites,
 // training, and documents rows for the four library files) is converted once at start-up
 // (convertRecords): a `pre_records_*.zip` backup, copy, read back, compare, and only then the
-// source is deleted. Edit rows only with the API stopped: it reads PocketBase once, at start-up,
+// source is deleted. A database from before the workout state was typed (workout_state blob rows)
+// is converted the same way right after (convertWorkouts): a `pre_workouts_*.zip` backup, the
+// blob collection renamed to workout_state_pre_workouts, copy, read back, compare as text, and
+// only then the source is deleted. Edit rows only with the API stopped: it reads PocketBase once, at start-up,
 // and its next write of a record replaces that row.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -517,23 +520,24 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     await call('DELETE', `/api/collections/${pre}`);
     log.log?.(`pocketbase: ${name} is now typed (${source.length} records)`);
   }
-  // Step 0: a whole-database backup before the first change, once (any pre_records_*.zip counts).
+  // Step 0: a whole-database backup before the first change, once (any <prefix>*.zip counts:
+  // pre_records_ for #2's conversion, pre_workouts_ for the workouts').
   // Not having one does not stop the conversion: nothing is deleted before its copy is checked.
-  async function backupOnce() {
+  async function backupOnce(prefix = 'pre_records_', what = 'the records') {
     try {
       const list = await call('GET', '/api/backups');
-      if ((Array.isArray(list) ? list : []).some(b => String(b?.key || '').startsWith('pre_records_'))) return;
-      const name = 'pre_records_' + new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15) + '.zip';
+      if ((Array.isArray(list) ? list : []).some(b => String(b?.key || '').startsWith(prefix))) return;
+      const name = prefix + new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15) + '.zip';
       await call('POST', '/api/backups', { body: { name } });
-      log.log?.(`pocketbase: made backup ${name} before converting the records`);
+      log.log?.(`pocketbase: made backup ${name} before converting ${what}`);
     } catch (e) {
-      log.warn?.(`pocketbase: could not make a backup before converting the records (${e.message}); going on: nothing is deleted before it is checked`);
+      log.warn?.(`pocketbase: could not make a backup before converting ${what} (${e.message}); going on: nothing is deleted before it is checked`);
     }
   }
   const same = (a, b) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
   const typedBody = (coll, key, item, pos, conv, ctx = {}) => {
     const e = encodeItem(coll, item, { userKnown: conv.userKnown, key, ...ctx });
-    return { key, pos, ...e.columns, extra: e.extra };
+    return { key, pos, ...e.columns, ...(hasRaw(coll) ? { raw: JSON.stringify(item) } : {}), extra: e.extra };
   };
   // Upsert by key; `have` (key -> record id) is kept up to date. A row PocketBase refuses stops it, named.
   async function putRow(coll, have, key, body, from) {
@@ -601,6 +605,94 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     log.log?.(`pocketbase: ${key} moved into ${colls.join(', ')} (${rows.length} records)`);
   }
 
+  // Sub-project 3, spec section 6: the previous release kept each user's workout state whole, one
+  // blob row of workout_state (key = uid). The blob collection is renamed to
+  // workout_state_pre_workouts, every document is split into the seven typed collections, read back
+  // and compared with its source **as text**, and only when every user matches is the source
+  // deleted. Each step can be re-run: the source is never changed, a rename already done is
+  // skipped, rows already as they should be are not sent again, a match deletes the source.
+  const PRE_WORKOUTS = 'workout_state_pre_workouts';
+  const STATE_COLLS = Object.keys(STATE_COLLECTIONS);
+  async function convertWorkouts() {
+    const have = await call('GET', '/api/collections/workout_state', { nullOn404: true });
+    if (!blobShaped(have) && !await call('GET', `/api/collections/${PRE_WORKOUTS}`, { nullOn404: true })) return;
+    await backupOnce('pre_workouts_', 'the workouts');
+    if (blobShaped(have)) {
+      await call('PATCH', '/api/collections/workout_state', { body: { name: PRE_WORKOUTS } });
+      log.log?.(`pocketbase: workout_state renamed to ${PRE_WORKOUTS} for the move to typed rows`);
+    }
+    const old = await call('GET', `/api/collections/${PRE_WORKOUTS}`, { nullOn404: true });
+    if (!old) return;
+    if (!blobShaped(old)) throw new Error(`pocketbase: a collection named ${PRE_WORKOUTS} exists and is not the old workout_state collection: rename or remove it in the dashboard`);
+    for (const c of STATE_COLLS) await ensureTyped(c);
+    // Each source row is one user's document, made canonical (whitespace from a hand edit does not count).
+    const source = (await rowsOf(PRE_WORKOUTS)).map(r => {
+      try { return { uid: r.key, text: JSON.stringify(JSON.parse(rawOf(r))) }; }
+      catch { throw new Error(`pocketbase: ${PRE_WORKOUTS}/${r.key} is not valid JSON and cannot be moved into typed rows; nothing was deleted. Look at that row in the dashboard.`); }
+    });
+    const known = new Set((await rowsOf('users')).map(r => r.key));
+    const conv = { userKnown: id => known.has(id) };
+    const existing = {}, idMaps = {};
+    for (const c of STATE_COLLS) {
+      existing[c] = new Map((await rowsOf(c)).map(r => [r.key, r]));
+      idMaps[c] = new Map([...existing[c]].map(([k, r]) => [k, r.id]));
+    }
+    const splits = new Map();
+    let total = 0, done = 0;
+    for (const s of source) { const sp = splitDoc('state', JSON.parse(s.text), s.uid); splits.set(s.uid, sp); total += sp.rows.length + 1; }
+    // A row whose stored columns, `raw` and `pos` already are what would be sent is skipped: a
+    // restart after a copy cut off part-way sends only what is missing.
+    const asStored = (body, r) => sigOf(Object.fromEntries(Object.keys(body).map(f => [f, r[f] ?? null])));
+    const put = async (c, key, item, pos, uid) => {
+      const body = typedBody(c, key, item, pos, conv, { owner: uid });
+      const r = existing[c].get(key);
+      if (!r || asStored(body, r) !== asStored(body, body)) await putRow(c, idMaps[c], key, body, PRE_WORKOUTS);
+      if (++done % 1000 === 0) log.log?.(`pocketbase: workout_state: ${done} of ${total} rows copied`);
+    };
+    for (const s of source) {
+      const { meta, rows } = splits.get(s.uid);
+      const at = new Map();
+      for (const r of rows) {
+        const pos = STATE_LISTS.has(r.coll) ? (at.get(r.coll) ?? 0) : 0;
+        if (STATE_LISTS.has(r.coll)) at.set(r.coll, pos + 1);
+        await put(r.coll, r.key, r.item, pos, s.uid);
+      }
+      // Rows of this user that are not in its document (a copy that stopped part-way, then changed).
+      const keep = new Set(rows.map(r => r.coll + '\0' + r.key));
+      for (const c of STATE_COLLS) {
+        if (c === 'workout_state') continue;
+        for (const [k, id] of idMaps[c]) if (k.startsWith(s.uid + '/') && !keep.has(c + '\0' + k)) { await delRow(c, id); idMaps[c].delete(k); }
+      }
+      // The meta row last, as the API writes it.
+      await put('workout_state', s.uid, meta, 0, s.uid);
+    }
+    // Read back every row, joined per user as the API loads it, and compare as strings.
+    const back = new Map();
+    for (const c of STATE_COLLS) for (const r of await rowsOf(c)) {
+      const at = userDocOf(c, r.key);
+      if (!at) continue;
+      if (!back.has(at.owner)) back.set(at.owner, { meta: undefined, rows: [] });
+      const g = back.get(at.owner);
+      const { item } = decodeExact(c, r);
+      if (at.meta) g.meta = item; else g.rows.push({ coll: c, key: r.key, item });
+    }
+    let rowsN = 0;
+    for (const s of source) {
+      const g = back.get(s.uid) || { meta: undefined, rows: [] };
+      const sp = splits.get(s.uid);
+      if (JSON.stringify(joinDoc('state', g.meta === undefined ? {} : g.meta, g.rows, s.uid)) !== s.text) {
+        const byKey = new Map(g.rows.map(r => [r.coll + '\0' + r.key, r]));
+        const want = new Set(sp.rows.map(r => r.coll + '\0' + r.key));
+        const bad = sp.rows.find(r => { const b = byKey.get(r.coll + '\0' + r.key); return !b || JSON.stringify(b.item) !== JSON.stringify(r.item); })
+          || g.rows.find(r => !want.has(r.coll + '\0' + r.key));
+        throw new Error(`pocketbase: workout_state did not copy over (${s.uid}, first difference at ${bad ? bad.coll + '/' + bad.key : 'workout_state/' + s.uid}); nothing deleted, restart to try again`);
+      }
+      rowsN += sp.rows.length + 1;
+    }
+    await call('DELETE', `/api/collections/${PRE_WORKOUTS}`);
+    log.log?.(`pocketbase: workout_state is now typed (${source.length} profiles, ${rowsN} rows)`);
+  }
+
   for (const name of COLLECTIONS) {
     let have = await call('GET', `/api/collections/${name}`, { nullOn404: true });
     // Ours from before sign-in moved to PocketBase: a base collection, which cannot change type,
@@ -647,6 +739,11 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       catch (e) {
         if (String(e.message).startsWith('pocketbase:')) throw e;
         throw new Error(`pocketbase: converting the records to typed tables stopped (${e.message}); nothing that was not copied and checked has been deleted, and a restart resumes the conversion`);
+      }
+      try { await convertWorkouts(); }
+      catch (e) {
+        if (String(e.message).startsWith('pocketbase:')) throw e;
+        throw new Error(`pocketbase: converting the workouts to typed tables stopped (${e.message}); nothing that was not copied and checked has been deleted, and a restart resumes the conversion`);
       }
     }
   }
