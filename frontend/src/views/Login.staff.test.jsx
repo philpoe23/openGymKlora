@@ -78,11 +78,10 @@ describe('Login on a staff-only web sign-in', () => {
     expect(page.textContent).not.toContain('Each profile keeps')
     expect(page.textContent).not.toContain('Are you a client?')
   })
-  it('the very first profile needs no code', () => {
+  it('has no sign-up on an empty instance either', () => {
     mocks.config = { staff_only: true, invite_only: false, password_login: true }
     const page = mount(<Login />)
-    act(() => button(page, 'New staff profile').click())
-    expect(page.querySelector('input[aria-label="Staff invite code"]')).toBeNull()
-    expect(page.textContent).toContain('first profile')
+    expect(buttons(page)).not.toContain('New staff profile')
+    expect(buttons(page)).not.toContain('Create new profile')
   })
 })

@@ -64,7 +64,7 @@ export default function Login() {
   const staff = !!config?.staff_only
   const canGuest = guestAllowed(config) && !staff
   const pwOn = passwordOn(config)
-  const canJoin = pwOn
+  const canJoin = pwOn && !staff
   const [mode, setMode] = useState('in')
 
   // Demo build: no backend to sign in against — the only way in is the local guest profile.
@@ -83,7 +83,7 @@ export default function Login() {
   )
 
   // Klora staff: the web is a staff sign-in and nothing else, so just the username and password
-  // fields on the page itself. No new profile once one exists. Everyone else gets the same form,
+  // fields on the page itself, and no new profile. Everyone else gets the same form,
   // worded for a client.
   const signInPanel = resetLink && pwOn ? <ResetPasswordForm email={resetLink.email} code={resetLink.code} done={leaveReset} />
     : pwOn ? <PasswordSignInSheet staff={staff} close={() => {}} />
@@ -98,10 +98,9 @@ export default function Login() {
       <Intro staff={staff} />
       <div>
         <div className="kl-panel">
-          {/* Staff profiles are made from an invite (Admin → Invites), not from here; only the very
-              first profile on an empty instance, the owner's, is created on this page. */}
-          {canJoin && (!staff || !config?.invite_only) && <Segmented options={[{ value: 'in', label: t('Sign in') }, { value: 'join', label: staff ? t('New staff profile') : t('Create new profile') }]} value={mode} onChange={setMode} />}
-          {mode === 'join' && canJoin && (!staff || !config?.invite_only) ? <RegisterSheet close={() => setMode('in')} /> : signInPanel}
+          {/* Staff profiles are made from an invite (Admin → Invites), never from this page. */}
+          {canJoin && <Segmented options={[{ value: 'in', label: t('Sign in') }, { value: 'join', label: t('Create new profile') }]} value={mode} onChange={setMode} />}
+          {mode === 'join' && canJoin ? <RegisterSheet close={() => setMode('in')} /> : signInPanel}
           {canGuest && <><div className="kl-or">{t('or')}</div>
             <Button variant="ghost" onClick={() => setGuest(true)}>{t('Continue without account')}</Button></>}
         </div>
