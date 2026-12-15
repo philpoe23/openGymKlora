@@ -17,6 +17,16 @@
  *   pb.backups()                 -> the names of the backups made through POST /api/backups
  *   pb.tamper(coll, fn)          -> fn(row) changes each row of `coll` after a create or update is
  *                                   stored, as if PocketBase altered it (tamper(coll, null) stops it)
+ *   pb.impersonations()          -> [{ coll, id, duration }] of every impersonate call answered 200,
+ *                                   in order (duration undefined when the body had none)
+ *   pb.tokenKeyOf(coll, id)      -> the stored `tokenKey` of an auth record (null when none)
+ *
+ * POST /api/collections/<c>/impersonate/<id> {duration?} on an auth collection, superuser only
+ * (anyone else 403 "The authorized record is not allowed to perform this action."), a missing
+ * record or a non-auth collection 404, answers 200 { token: 'imp_<id>_…', record } with the record
+ * as a non-superuser sees it. An auth record made through the API gets a random 50-character
+ * `tokenKey`; a superuser PATCH with `tokenKey` replaces it; no answer ever carries it. Checked
+ * against v0.40.6 (docs/superpowers/specs/2026-12-14-pocketbase-direct-access-design.md, appendix).
  *
  * Auth collections (type 'auth') get the system fields, take a client `id` that fits the id
  * field's pattern/min/max, need password + passwordConfirm, hash the password (never returned),
@@ -95,6 +105,7 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
   const faults = [];
   const requests = [];
   const backups = [];               // { key, size, modified }
+  const impersonations = [];        // { coll, id, duration }
   const tampers = new Map();        // collection name -> fn(row), applied after a create or update
   let isDown = false;
   let settings = {
@@ -280,6 +291,17 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
       return send(res, 200, { token: 'utok_' + rid(), record: { ...strip(c, rec, false), collectionName: c.schema.name } });
     }
 
+    if ((m = /^\/api\/collections\/([^/]+)\/impersonate\/([^/]+)$/.exec(p)) && method === 'POST') {
+      if (!authed) return err(res, 403, 'The authorized record is not allowed to perform this action.');
+      const c = colls.get(m[1]);
+      if (!c || c.schema.type !== 'auth') return err(res, 404, "The requested resource wasn't found.");
+      const id = decodeURIComponent(m[2]);
+      const rec = c.rows.get(id);
+      if (!rec) return err(res, 404, "The requested resource wasn't found.");
+      impersonations.push({ coll: c.schema.name, id, duration: body.duration });
+      return send(res, 200, { token: 'imp_' + id + '_' + rid(), record: strip(c, rec, false) });
+    }
+
     if ((m = /^\/api\/collections\/([^/]+)\/records(?:\/([^/]+))?$/.exec(p))) {
       if (!authed) return err(res, 403, 'Only superusers can perform this action.');
       const c = colls.get(m[1]);
@@ -322,6 +344,8 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         if (c.rows.has(rec.id)) return err(res, 400, 'Failed to create record.', { id: { code: 'validation_pk_invalid', message: 'The record primary key is invalid or already exists.' } });
         const bad = assign(c, rec, body, true) || (c.schema.type === 'auth' ? authChecks(c, rec, body, true) : null);
         if (bad) { c.files.delete(rec.id); return err(res, 400, 'Failed to create record.', bad); }
+        // As the binary does: every auth record has a random tokenKey (its tokens are signed with it).
+        if (c.schema.type === 'auth' && !rec.tokenKey) rec.tokenKey = (rid() + rid() + rid() + rid()).slice(0, 50);
         c.rows.set(rec.id, rec);
         tampers.get(c.schema.name)?.(rec);
         if (c.schema.type === 'auth') passwords.set(c.schema.name + '\0' + rec.id, { hash: sha(body.password), plain: body.password });
@@ -421,6 +445,8 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
     url, email, password, requests, settings: () => settings,
     passwordOf: (coll, id) => passwords.get(coll + '\0' + id)?.plain ?? null,
     backups: () => backups.map(b => b.key),
+    impersonations: () => impersonations.map(x => ({ ...x })),
+    tokenKeyOf: (coll, id) => colls.get(coll)?.rows.get(id)?.tokenKey || null,
     collection: name => colls.get(name)?.schema || null,
     rows: name => [...(colls.get(name)?.rows.values() || [])].map(r => structuredClone(r)),
     fileBytes: (name, id) => colls.get(name)?.files.get(id)?.buf || null,
