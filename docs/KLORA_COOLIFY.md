@@ -215,7 +215,8 @@ What happens, all by itself:
    `pocketbase: workout_state is now typed (N profiles, M rows)`.
 
 The first start can take a few minutes on a large instance (the API does not answer until it is
-done). If it is stopped part-way (a redeploy, a crash), just start it again: the conversion
+done): rows are copied one at a time, roughly 4,000 a minute, and a profile with 2,000 workouts
+is about 2,400 rows. Later starts load the tables in seconds. If it is stopped part-way (a redeploy, a crash), just start it again: the conversion
 resumes and does not send again what is already there. Later starts find nothing to convert and
 say nothing about it.
 
@@ -231,6 +232,11 @@ line says what to do:
   look at that row in the dashboard (with `api` stopped) and keep the `pre_workouts_*` backup.
 - `pocketbase: workout_state_pre_workouts/<profile> is not valid JSON …`: that old row was edited
   by hand. Fix it or restore the backup, then restart.
+- `pocketbase: workout_state (the old kind) and workout_state_pre_workouts both exist`: a
+  conversion stopped part-way and an old-style `workout_state` was made again since (for
+  example the previous release was started after the new `workout_state` was removed by hand).
+  Nothing was changed. Look at both in the dashboard, keep the one with the profiles you want,
+  rename or remove the other, then restart; or restore the `pre_workouts_*.zip` backup.
 - `a collection named workout_state_pre_workouts exists and is not the old workout_state
   collection`, or `a collection named <name> already exists and is not one of ours`: a collection
   with that name was made by hand. Rename or remove it in the dashboard, then restart.
@@ -242,7 +248,8 @@ If you want to export to files (see "Going back to files"), wait until the log s
 (**Settings → Backups → Restore**), then deploy the previous release. The previous release does
 not start on the converted database (it stops with `a collection named workout_state already
 exists and is not one of ours`) rather than write into it, and anything saved since the
-conversion is lost with the restore.
+conversion is lost with the restore. Don't delete or rename the new tables to make the previous
+release start: it would then start with every profile empty.
 
 ### Accounts and passwords
 
