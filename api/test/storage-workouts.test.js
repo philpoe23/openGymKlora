@@ -281,3 +281,26 @@ test('conversion: a backup that cannot be made is a warning, and the conversion 
   assert.ok(warns.some(m => /could not make a backup before converting the workouts/.test(m)));
   assert.equal(s.read(`state-${U1}.json`), old[U1]);
 });
+
+// Task 8, on the real binary: `sort=pos,key` made PocketBase sort a whole 42,000-row workouts table
+// for every page of 500 (60 s of a 71 s start-up); by `id` (its primary key) the same listing took
+// 4 s. Rows are listed by id and put in pos, key order here.
+test('start-up lists rows by id, not by pos,key, and still puts each list in its order', async t => {
+  const pb = await fake(t);
+  const s = await withUser(pb);
+  const doc = storedState(6);
+  s.write(KEY, JSON.stringify(doc));
+  await s.idle();
+  // Moved rows get new positions, so id order and pos order differ.
+  doc.workouts.reverse(); doc.workouts.splice(2, 0, { id: 'w-mid', d: '2026-12-01', start: T, entries: [] });
+  doc.routines.push({ id: 'r2', name: 'B', ex: [] }, { id: 'r0', name: 'Z', ex: [] });
+  const text = JSON.stringify(doc);
+  s.write(KEY, text);
+  await s.idle();
+  const from = pb.requests.length;
+  const again = await open(pb);
+  assert.equal(again.read(KEY), text);
+  const lists = pb.requests.slice(from).filter(r => r.method === 'GET' && /\/records\?/.test(r.path));
+  assert.ok(lists.length > 0);
+  assert.deepEqual(lists.filter(r => /[?&]sort=(?!id(&|$))/.test(r.path)).map(r => r.path), [], 'every listing sorted by id');
+});

@@ -362,13 +362,21 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const PRE_AUTH = 'users_pre_auth';
 
   // Every row of a collection, a page at a time, in the order the API keeps them.
+  // Every row of `coll`, in `sort` order ('pos,key' or 'key'). PocketBase is asked for them by
+  // `id`, its primary key, and the order is made here: asked for `pos,key`, it sorts the whole
+  // table again for every page of 500, which on 42,000 workout rows (2.3 MB documents) took 60 s
+  // of a 71 s start-up; by id, 4 s (Task 8 of the workouts plan, v0.40.6). `key` is compared as
+  // UTF-8 bytes, as SQLite's BINARY collation does.
   async function rowsOf(coll, sort = 'pos,key') {
     const out = [];
     for (let page = 1; ; page++) {
-      const j = await call('GET', `/api/collections/${coll}/records?perPage=500&page=${page}&skipTotal=1&sort=${sort}`);
+      const j = await call('GET', `/api/collections/${coll}/records?perPage=500&page=${page}&skipTotal=1&sort=id`);
       out.push(...(j.items || []));
-      if ((j.items || []).length < 500) return out;
+      if ((j.items || []).length < 500) break;
     }
+    const byPos = sort === 'pos,key';
+    const keyOf = new Map(out.map(r => [r, Buffer.from(String(r.key ?? ''), 'utf8')]));
+    return out.sort((a, b) => (byPos ? (Number(a.pos) || 0) - (Number(b.pos) || 0) : 0) || Buffer.compare(keyOf.get(a), keyOf.get(b)));
   }
   /** The row of `coll` whose key is `rowKey`, or null. */
   async function rowByKey(coll, rowKey) {
