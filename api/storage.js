@@ -256,6 +256,8 @@ class PbError extends Error {
   constructor(status, message, transient, data = null) { super(message); this.status = status; this.transient = transient; this.data = data; }
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// How long a PocketBase token handed to an app lasts (directToken): an app asks again each hour.
+const DIRECT_TTL_S = 3600;
 // An address for a log line: enough to recognise it, not enough to read it (e-mails are private).
 const maskEmail = e => { const [u, d = ''] = String(e || '').split('@'); return (u ? u[0] + '***' : '') + (d ? '@' + d.replace(/^[^.]*/, m => (m ? m[0] + '***' : '')) : ''); };
 const quote = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
@@ -823,6 +825,9 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   // coll \0 rowKey -> the item's JSON text as last written or loaded: workout state rows (hasRaw)
   // only, and not a row changed outside the API. What writeShaped's fast path compares.
   const rawAt = new Map();
+  // user id -> the session version (`sv`) last loaded or queued for that account: an `sv` change
+  // rotates the account's PocketBase tokenKey while direct access is on (upsertRow).
+  const svAt = new Map();
 
   const listAll = coll => rowsOf(coll, coll === 'files' ? 'key' : 'pos,key');
   // A typed row's sig at load. Its payload is encoded again with the users known now, so a relation
@@ -840,6 +845,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       ids.set(rk(coll, r.key), r.id);
       if (coll === 'users') {
         const u = userOf(r);
+        svAt.set(r.key, Number(u.sv) || 0);
         sigs.set(rk(coll, r.key), sigOf(payloadOf(coll, r.key, u, r.pos)));
         dbRows[field].set(r.key, JSON.stringify(u));
         continue;
@@ -922,16 +928,30 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     const k = rk(coll, rowKey);
     // A row pointing at a user goes to the back each time it is queued, while a user row keeps the
     // place of its first write: the row then always reaches PocketBase after its account.
+    // A tokenKey rotation still waiting is kept by the write that replaces it (same row, newer data).
+    const rotate = !!(op.rotate || queue.get(k)?.rotate);
     if (REFS_USERS.has(coll)) queue.delete(k);
-    queue.set(k, { coll, rowKey, ...op });
+    queue.set(k, { coll, rowKey, ...op, ...(rotate && !op.del ? { rotate } : {}) });
     if (!running) pump();
   }
   function upsertRow(coll, rowKey, data, pos = 0, raw, ctx) {
     const payload = payloadOf(coll, rowKey, data, pos, raw, ctx);
     const sig = sigOf(payload);
     if (sigs.get(rk(coll, rowKey)) === sig && !queue.has(rk(coll, rowKey))) return;
+    // Spec section 4: `sv` is the API's "sign out everywhere" (bumped also by a new password and an
+    // admin reset). While direct access is on, an `sv` change of a known account rotates its
+    // PocketBase tokenKey in this same queued write, which ends every PocketBase token handed out
+    // for it, in order with the change and surviving an outage. The key is random and never read
+    // back (PocketBase hides it), so it is not part of the payload or its sig: an unchanged row
+    // still sends nothing. Off, no tokenKey is ever sent.
+    let rotate = false;
+    if (coll === 'users') {
+      const sv = Number(data?.sv) || 0;
+      rotate = !!direct && svAt.has(rowKey) && svAt.get(rowKey) !== sv;
+      svAt.set(rowKey, sv);
+    }
     // The record and its context: a relation PocketBase refuses is encoded again without it (apply).
-    enqueue(coll, rowKey, { payload, sig, item: data, pos, ctx });
+    enqueue(coll, rowKey, { payload, sig, item: data, pos, ctx, ...(rotate ? { rotate } : {}) });
   }
   function deleteRow(coll, rowKey) {
     // Never in PocketBase and not on its way: dropping the queued write is enough. A create that
@@ -955,7 +975,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       ids.delete(k); sigs.delete(k);
       return;
     }
-    if (coll === 'users') await sendUser(rowKey, op.payload, p => write(op, p));
+    if (coll === 'users') await sendUser(rowKey, op.payload, p => write(op, op.rotate ? { ...p, tokenKey: crypto.randomBytes(48).toString('base64url') } : p));
     else if (typed(coll)) { sigs.set(k, await writeTyped(op)); return; }
     else await write(op, op.payload);
     if (!op.blob) sigs.set(k, op.sig);
@@ -1011,7 +1031,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     if (!rec) {
       // A user record is created under the user's id, with a random password nobody knows
       // (PocketBase requires one; the real one is set later through userPasswordSet).
-      const body = coll === 'users' ? (() => { const pw = crypto.randomBytes(48).toString('base64url'); return { ...payload, id: rowKey, password: pw, passwordConfirm: pw }; })() : null;
+      // (A new record has a fresh tokenKey of its own: a rotation is not sent with it.)
+      const body = coll === 'users' ? (() => { const { tokenKey, ...p } = payload; const pw = crypto.randomBytes(48).toString('base64url'); return { ...p, id: rowKey, password: pw, passwordConfirm: pw }; })() : null;
       try { rec = body ? await call('POST', `/api/collections/${coll}/records`, { body }) : await send('POST', `/api/collections/${coll}/records`); }
       catch (e) {
         // Already there under another id (written by an earlier run that stopped mid-way).
@@ -1164,7 +1185,21 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
   const store = {
     kind: 'pocketbase',
     // Direct access on (PB_DIRECT_URL): where the apps reach PocketBase. Absent when off.
-    ...(direct ? { direct: { url: direct.url } } : {}),
+    ...(direct ? {
+      direct: { url: direct.url },
+      /**
+       * A PocketBase token for user `uid`'s own record (spec section 3): a superuser impersonate,
+       * one hour, not refreshable, read-only by the API rules. → { token, expires (epoch ms) }.
+       * A row still queued (a fresh sign-up) is waited for first. Throws a transient PbError while
+       * PocketBase is unreachable, failing or rate-limiting, and when it has no record for `uid`.
+       */
+      async directToken(uid) {
+        if (queue.has(rk('users', uid)) || inflight === rk('users', uid)) await store.idle();
+        const j = await call('POST', '/api/collections/users/impersonate/' + encodeURIComponent(uid), { body: { duration: DIRECT_TTL_S }, nullOn404: true });
+        if (!j?.token) throw new PbError(404, 'pocketbase: no users record for ' + uid + ' yet', true);
+        return { token: j.token, expires: Date.now() + DIRECT_TTL_S * 1000 };
+      }
+    } : {}),
     read(key) {
       checkKey(key);
       if (key === 'db.json') return readDb();

@@ -143,3 +143,82 @@ test('openStorage: PB_DIRECT_URL and ADMIN_UIDS', async t => {
   await openStorage({ dataDir, env: { STORAGE: 'json' }, log: jlog2 });
   assert.deepEqual(jl2, [], 'json without PB_DIRECT_URL logs nothing new');
 });
+
+/* --- Task 4: PocketBase tokens for the apps, and tokenKey rotation with the API's sessions --- */
+const U1 = 'Ann0000000000001';
+const dbWith = users => JSON.stringify({ users, subs: [], invites: [] });
+const ann = (sv, extra = {}) => ({ id: U1, name: 'Ann', email: 'ann@x.test', created: '2026-12-14T00:00:00.000Z', ...(sv ? { sv } : {}), ...extra });
+const userBodies = pb => pb.requests.filter(r => r.method === 'PATCH' && r.path.startsWith('/api/collections/users/records/')).map(r => r.body || {});
+
+test('an sv change rotates the tokenKey; other changes do not; off never', async t => {
+  const pb = await fake(t);
+  const s = await open(pb, { direct: DIRECT });
+  s.write('db.json', dbWith([ann(0)])); await s.idle();
+  const k0 = pb.tokenKeyOf('users', U1);
+  assert.ok(k0, 'a new user record has a key of its own');
+  s.write('db.json', dbWith([ann(0, { name: 'Annie' })])); await s.idle();
+  assert.equal(pb.tokenKeyOf('users', U1), k0, 'a name change keeps the key');
+  s.write('db.json', dbWith([ann(1, { name: 'Annie' })])); await s.idle();
+  const k1 = pb.tokenKeyOf('users', U1);
+  assert.notEqual(k1, k0, 'sign out everywhere rotates');
+  assert.match(k1, /^[A-Za-z0-9_-]{64}$/, '48 random bytes, base64url');
+  s.close?.();
+  const s2 = await open(pb, { direct: DIRECT });           // svAt from the loaded row: 1
+  s2.write('db.json', dbWith([ann(1, { name: 'Ann' })])); await s2.idle();
+  assert.equal(pb.tokenKeyOf('users', U1), k1);
+  s2.write('db.json', dbWith([ann(2, { name: 'Ann' })])); await s2.idle();
+  assert.notEqual(pb.tokenKeyOf('users', U1), k1);
+  s2.close?.();
+  const before = pb.requests.length;
+  const off = await open(pb);
+  const k2 = pb.tokenKeyOf('users', U1);
+  off.write('db.json', dbWith([ann(3)])); await off.idle();
+  assert.equal(pb.tokenKeyOf('users', U1), k2, 'off: no tokenKey is ever sent');
+  assert.ok(!userBodies({ requests: pb.requests.slice(before) }).some(b => 'tokenKey' in b));
+  off.close?.();
+});
+
+test('an unchanged users row sends nothing, also on; tokenKey is not part of the sig', async t => {
+  const pb = await fake(t);
+  const s = await open(pb, { direct: DIRECT });
+  s.write('db.json', dbWith([ann(1)])); await s.idle();
+  s.write('db.json', dbWith([ann(2)])); await s.idle();
+  const before = pb.requests.length;
+  s.write('db.json', dbWith([ann(2)])); await s.idle();
+  assert.deepEqual(pb.requests.slice(before).filter(r => r.method !== 'GET'), []);
+  s.close?.();
+  const b2 = pb.requests.length;
+  (await open(pb, { direct: DIRECT })).close?.();
+  assert.ok(!pb.requests.slice(b2).some(r => r.method === 'PATCH' && r.path.startsWith('/api/collections/users/records/')), 'a restart rotates nothing');
+});
+
+test('a rotation survives a later write of the same row replacing it in the queue', async t => {
+  const pb = await fake(t);
+  const s = await open(pb, { direct: DIRECT });
+  s.write('db.json', dbWith([ann(0)])); await s.idle();
+  const k0 = pb.tokenKeyOf('users', U1);
+  pb.down(true);
+  s.write('db.json', dbWith([ann(1)]));                    // rotate queued
+  s.write('db.json', dbWith([ann(1, { name: 'Annie' })])); // replaces it: same sv
+  pb.down(false);
+  await s.idle();
+  assert.notEqual(pb.tokenKeyOf('users', U1), k0);
+  s.close?.();
+});
+
+test('directToken: an hour, for the user asked; busy while PocketBase is down or the user is unknown', async t => {
+  const pb = await fake(t);
+  const s = await open(pb, { direct: DIRECT });
+  s.write('db.json', dbWith([ann(0)]));
+  const t0 = Date.now();
+  const tok = await s.directToken(U1);                     // waits for the queued user row
+  assert.match(tok.token, /^imp_/);
+  assert.ok(tok.expires >= t0 + 3600000 && tok.expires <= Date.now() + 3600000);
+  assert.deepEqual(Object.keys(tok).sort(), ['expires', 'token']);
+  assert.deepEqual(pb.impersonations().at(-1), { coll: 'users', id: U1, duration: 3600 });
+  await assert.rejects(s.directToken('nobody-000000001'), e => e.transient === true);
+  pb.down(true);
+  await assert.rejects(s.directToken(U1), e => e.transient === true);
+  pb.down(false);
+  s.close?.();
+});
