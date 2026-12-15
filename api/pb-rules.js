@@ -80,7 +80,11 @@ export function rulesFor(coll, { staffIds = [] } = {}) {
     staff: `${ME} && ${STAFF}`,
     signedIn: ME,
     published: `${ME} && (published = true || ${STAFF})`,
-    slots: `${ME} && (client = "" || client = @request.auth.id || ${STAFF})`
+    // An open slot is blank in every booked marker and has nothing in `extra`: a booking whose
+    // client PocketBase does not know is stored with `client` blank and the id in `extra` (as
+    // `user != ""` above), and must not show to every client as "open" (review A, I-1). An open
+    // slot holding something unusual in `extra` is then hidden too (fails closed; the API shows it).
+    slots: `${ME} && ((client = "" && by = "" && bookedAt = "" && extra = null) || client = @request.auth.id || ${STAFF})`
   }[kind];
   return { listRule: rule, viewRule: rule, createRule: null, updateRule: null, deleteRule: null };
 }

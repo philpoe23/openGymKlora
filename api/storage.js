@@ -792,8 +792,12 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     const body = { ...want, ...(fieldsOff ? { fields: have.fields.map(f => (toggled.includes(f.name) ? { ...f, hidden: hideNow(f.name) } : f)) } : {}) };
     try { await call('PATCH', `/api/collections/${name}`, { body }); }
     catch (e) {
-      if (e.transient) throw e;
-      throw new Error(`pocketbase: PocketBase refused the API rules of ${name} (${e.message})`);
+      // Unreachable or busy: as is (a restart tries again). A 400 is PocketBase refusing a rule
+      // (validation_invalid_rule: a column renamed in a later release); anything else is named as
+      // what it is, not as a refusal.
+      if (e.transient || !(e instanceof PbError)) throw e;
+      if (e.status === 400) throw new Error(`pocketbase: PocketBase refused the API rules of ${name} (${e.message})`);
+      throw new Error(`pocketbase: the API rules of ${name} could not be set (${e.message})`);
     }
     ruled++;
   }

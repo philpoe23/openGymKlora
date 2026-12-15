@@ -119,6 +119,13 @@ test('a rules PATCH PocketBase refuses stops the start, naming the collection', 
   await assert.rejects(open(pb, { direct: DIRECT }), /pocketbase: PocketBase refused the API rules of bookings \(.*Failed to update collection/);
 });
 
+test('a rules PATCH that fails for another reason says so, and is not called a refusal (review A, M-6)', async t => {
+  const pb = await fake(t);
+  (await open(pb)).close?.();
+  pb.fault({ count: 1, status: 404, message: 'Missing collection context.', when: r => r.method === 'PATCH' && r.path === '/api/collections/forms' });
+  await assert.rejects(open(pb, { direct: DIRECT }), e => /pocketbase: the API rules of forms could not be set \(.*404/.test(e.message) && !/refused/.test(e.message));
+});
+
 test('openStorage: PB_DIRECT_URL and ADMIN_UIDS', async t => {
   const pb = await fake(t);
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-')); t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));

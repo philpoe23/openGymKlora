@@ -103,10 +103,10 @@ OWNER = user != "" && (user = @request.auth.id || STAFF)
 |---|---|---|
 | `users` | `ME && (id = @request.auth.id \|\| STAFF)` | own account; staff see every account (the dashboard does). Fields `raw` and `data` are made **hidden** while direct access is on (they hold `sv`, `pw.set`, reminder settings, invite info); `legacyPw`, `secrets`, `password`, `tokenKey` are hidden already. `email` shows only on one's own record (`emailVisibility` false). |
 | `workout_state`, `workouts`, `routines`, `custom_exercises`, `bodyweight`, `measurements` | `ME && OWNER` | own workout data; staff see their clients' |
-| `workout_settings` | `ME && OWNER && name != "_prior" && name != "_unstamped"` | the server's own notes never leave it, as `forClient` (#3 section 1). Also hidden from staff: no route shows them. |
+| `workout_settings` | `ME && OWNER && name != "" && name != "_prior" && name != "_unstamped"` | the server's own notes never leave it, as `forClient` (#3 section 1). Also hidden from staff: no route shows them. `name != ""`: a setting whose value holds a lone surrogate is stored raw-only (columns blank, `extra` `~raw`), so only its `raw` would say it is `_prior`; such rows stay closed whatever they are (the API still serves them). |
 | `training`, `training_assignments`, `training_messages`, `training_goals`, `form_responses` | `ME && OWNER` | the client's side of the coaching record |
 | `training_notes` | `ME && user != "" && STAFF` | the trainer's private notes about a client |
-| `bookings` | `ME && (client = "" \|\| client = @request.auth.id \|\| STAFF)` | open slots and one's own; another client's booking is never shown |
+| `bookings` | `ME && ((client = "" && by = "" && bookedAt = "" && extra = null) \|\| client = @request.auth.id \|\| STAFF)` | open slots and one's own; another client's booking is never shown. An open slot is blank in every booked marker and has an empty `extra`: a booking whose client PocketBase does not know has `client` blank and the id in `extra`, and must not read as open (security review A, I-1, checked on the binary). An open slot with something unusual in `extra` is hidden too (fails closed). |
 | `forms` | `ME && (published = true \|\| STAFF)` | clients see published forms |
 | `programs` | `ME && STAFF` | the trainer's library |
 | `exercise_videos`, `exercise_howtos` | `ME` | everyone signed in |
@@ -335,10 +335,13 @@ Checked with throwaway scripts against the binary (`scratchpad/direct-facts.mjs`
   `workouts`: client A lists only its own row; a staff member (`admin = true`) and an `ADMIN_UIDS`
   literal id list every row except the one with an empty `user`; a guest gets 200 with no items;
   A viewing B's row by id: 404. With `createRule`/`updateRule` `null`, A's create and update: 403.
-- `workout_settings` with `… && name != "_prior" && name != "_unstamped"`: neither A nor staff list
-  those rows.
+- `workout_settings` with `… && name != "" && name != "_prior" && name != "_unstamped"`: neither A nor
+  staff list those rows, nor a raw-only row (blank `name`).
 - `bookings` with `client = "" || client = @request.auth.id || STAFF`: A gets the open slot and its
-  own; staff get all three. `forms` with `published = true || STAFF`: A gets the published one only.
+  own; staff get all three. But a booking of a client PocketBase does not know (`client` blank, id in
+  `extra`) also showed to A as open: with `(client = "" && by = "" && bookedAt = "" && extra = null)`
+  it does not, and a plain open slot still does (2026-12-15, `scratchpad/i1-probe.mjs`). `extra = ""`
+  matches no row: an empty json column filters as `null`. `forms` with `published = true || STAFF`: A gets the published one only.
 - `users` with `ME && (id = @request.auth.id || STAFF)` and `raw`/`data` PATCHed to `hidden: true`
   (200): A views itself without `raw`, `data`, `legacyPw`, with `email`; A viewing B: 404; A lists
   1 user, staff list 5; a superuser still gets `raw` and `legacyPw`.

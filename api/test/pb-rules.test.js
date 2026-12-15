@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { READ, NO_RULES, RULE_KEYS, SERVER_NOTES, HIDDEN_WHEN_DIRECT, rulesFor, staffIdsOf } from '../pb-rules.js';
 import { COLLECTIONS } from '../storage.js';
 import { encodeItem } from '../records.js';
+import { addSlots, book, cancel } from '../bookings.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ME = '@request.auth.id != "" && @request.auth.collectionName = "users" && @request.auth.disabled = false';
@@ -83,7 +84,7 @@ test('staff-only, signed-in, published, slots, self', () => {
   assert.equal(rulesFor('exercise_videos').listRule, ME);
   assert.equal(rulesFor('exercise_howtos').listRule, ME);
   assert.equal(rulesFor('forms').listRule, ME + ' && (published = true || (@request.auth.admin = true))');
-  assert.equal(rulesFor('bookings').listRule, ME + ' && (client = "" || client = @request.auth.id || (@request.auth.admin = true))');
+  assert.equal(rulesFor('bookings').listRule, ME + ' && ((client = "" && by = "" && bookedAt = "" && extra = null) || client = @request.auth.id || (@request.auth.admin = true))');
   assert.equal(rulesFor('users').listRule, ME + ' && (id = @request.auth.id || (@request.auth.admin = true))');
   assert.deepEqual(HIDDEN_WHEN_DIRECT, { users: ['raw', 'data'] });
 });
@@ -103,4 +104,26 @@ test('rulesFor ignores staff ids that are not ids (nothing reaches a rule unchec
     assert.equal(r, rulesFor('workouts').listRule, JSON.stringify(bad));
   }
   assert.ok(!rulesFor('workouts', { staffIds: 'x" || 1 = 1 || "' }).listRule.includes('1 = 1'));
+});
+
+// Review A, I-1: a booking whose client PocketBase does not know is stored with `client` blank (the
+// id rides in `extra`). An "open slot" is one blank in every booked marker *and* with nothing in
+// `extra`: such a booking must not read as open to every client (checked on the binary).
+test('bookings: an open slot is blank in client, by, bookedAt and extra; a booking of an unknown client is not', () => {
+  const now = Date.UTC(2026, 11, 14, 9);
+  const lib = { slots: [] };
+  const [slot] = addSlots(lib, { start: now + 86400000, minutes: 60, kind: 'session', note: 'Legs' }, now);
+  const asOpen = s => { const e = encodeItem('bookings', s, { userKnown: () => true, key: s.id }); return e.columns.client === '' && e.columns.by === '' && e.columns.bookedAt === '' && e.extra === null; };
+  assert.ok(asOpen(slot), 'a new slot reads as open');
+  book(lib, slot.id, 'clientBBBBBBBBBB', 'client', now);
+  const unknown = encodeItem('bookings', slot, { userKnown: () => false, key: slot.id });
+  assert.equal(unknown.columns.client, '', 'the relation is blank for an unknown client');
+  assert.notEqual(unknown.extra, null, 'the id rides in extra');
+  assert.equal(unknown.extra.client, 'clientBBBBBBBBBB');
+  // Even with by and bookedAt blank (old data), the client id in extra keeps it from looking open.
+  const odd = encodeItem('bookings', { ...slot, by: null, bookedAt: null }, { userKnown: () => false, key: slot.id });
+  assert.equal(odd.columns.by, ''); assert.equal(odd.columns.bookedAt, ''); assert.notEqual(odd.extra, null);
+  cancel(lib, slot.id, null, now);
+  assert.ok(asOpen(slot), 'a cancelled booking is open again');
+  assert.match(rulesFor('bookings').listRule, /\(client = "" && by = "" && bookedAt = "" && extra = null\)/);
 });
