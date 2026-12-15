@@ -25,7 +25,8 @@
  * (anyone else 403 "The authorized record is not allowed to perform this action."), a missing
  * record or a non-auth collection 404, answers 200 { token: 'imp_<id>_…', record } with the record
  * as a non-superuser sees it. An auth record made through the API gets a random 50-character
- * `tokenKey`; a superuser PATCH with `tokenKey` replaces it; no answer ever carries it. Checked
+ * `tokenKey`; a superuser PATCH with `tokenKey` replaces it (30 to 60 characters, else 400, as the
+ * binary's field), a new password renews it; no answer ever carries it. Checked
  * against v0.40.6 (docs/superpowers/specs/2026-12-14-pocketbase-direct-access-design.md, appendix).
  *
  * Auth collections (type 'auth') get the system fields, take a client `id` that fits the id
@@ -204,6 +205,10 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
   function authChecks(c, rec, body, creating) {
     const pw = body.password, pc = body.passwordConfirm;
     if (creating && !pw) return { password: { code: 'validation_required', message: 'Cannot be blank.' } };
+    // The binary's tokenKey field: 30 to 60 characters (v0.40.6).
+    if (body.tokenKey !== undefined && (typeof body.tokenKey !== 'string' || body.tokenKey.length < 30 || body.tokenKey.length > 60)) {
+      return { tokenKey: { code: 'validation_length_out_of_range', message: 'The length must be between 30 and 60.' } };
+    }
     if (pw !== undefined) {
       if (String(pw).length < 8) return { password: { code: 'validation_min_text_constraint', message: 'Must be at least 8 character(s).' } };
       if (pw !== pc) return { passwordConfirm: { code: 'validation_values_mismatch', message: "Values don't match." } };
@@ -361,7 +366,11 @@ export async function startFakePocketBase({ email = 'admin@example.com', passwor
         if (bad) { if (oldFile) c.files.set(id, oldFile); return err(res, 400, 'Failed to update record.', bad); }
         c.rows.set(id, next);
         tampers.get(c.schema.name)?.(next);
-        if (c.schema.type === 'auth' && body.password !== undefined) passwords.set(c.schema.name + '\0' + id, { hash: sha(body.password), plain: body.password });
+        if (c.schema.type === 'auth' && body.password !== undefined) {
+          passwords.set(c.schema.name + '\0' + id, { hash: sha(body.password), plain: body.password });
+          // As the binary does: a new password renews the tokenKey (unless one is given with it).
+          if (body.tokenKey === undefined) next.tokenKey = (rid() + rid() + rid() + rid()).slice(0, 50);
+        }
         return send(res, 200, strip(c, next, true));
       }
       if (method === 'DELETE') { const bad = deleteRecord(c, id); return bad ? err(res, 400, bad) : send(res, 204); }

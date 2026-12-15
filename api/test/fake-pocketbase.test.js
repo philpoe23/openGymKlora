@@ -196,5 +196,17 @@ test('fake pocketbase: impersonate (superuser only) and tokenKey kept, never ans
   assert.equal(pb.tokenKeyOf('users', id), 'k'.repeat(50));
   assert.equal((await call(pb, tok, 'PATCH', `/api/collections/users/records/${id}`, { name: 'Ann' })).status, 200);
   assert.equal(pb.tokenKeyOf('users', id), 'k'.repeat(50), 'a PATCH without tokenKey keeps it');
+  // As the binary: the tokenKey field holds 30 to 60 characters (v0.40.6: min 30, max 60).
+  for (const bad of ['k'.repeat(29), 'k'.repeat(61), 'x'.repeat(64)]) {
+    const r = await call(pb, tok, 'PATCH', `/api/collections/users/records/${id}`, { tokenKey: bad });
+    assert.equal(r.status, 400, bad.length + ' characters');
+    assert.ok(r.body.data.tokenKey, JSON.stringify(r.body));
+  }
+  assert.equal(pb.tokenKeyOf('users', id), 'k'.repeat(50), 'a refused tokenKey changes nothing');
+  assert.equal((await call(pb, tok, 'PATCH', `/api/collections/users/records/${id}`, { tokenKey: 'k'.repeat(30) })).status, 200);
+  assert.equal((await call(pb, tok, 'PATCH', `/api/collections/users/records/${id}`, { tokenKey: 'k'.repeat(60) })).status, 200);
+  // A new password renews the tokenKey, as the binary does (ends the record's tokens).
+  assert.equal((await call(pb, tok, 'PATCH', `/api/collections/users/records/${id}`, { password: 'password 13', passwordConfirm: 'password 13' })).status, 200);
+  assert.notEqual(pb.tokenKeyOf('users', id), 'k'.repeat(60));
   assert.equal(pb.tokenKeyOf('users', 'nobody-000000001'), null);
 });

@@ -1,7 +1,8 @@
 # Optional direct access from the apps, with PocketBase API rules (sub-project #4 of 4)
 
-Date: 2026-12-14. Status: designed, not implemented. Branch: made from `klora/pocketbase-workouts`
-once #3 is merged (it needs #3's seven workout collections).
+Date: 2026-12-14. Status: implemented on branch `klora/pocketbase-direct-access` (2026-12-15),
+including the end-to-end run against the real PocketBase binary (section 10). Branch: made from
+`klora/pocketbase-workouts` once #3 is merged (it needs #3's seven workout collections).
 
 The four sub-projects that make Klora's database PocketBase-native:
 
@@ -174,7 +175,8 @@ renews once and retries.
 
 **`tokenKey` rotation.** When direct access is on and a `users` row is written with a session
 version (`sv` in the user object) different from the one last written for that account, the PATCH
-carries `tokenKey: <48 random bytes, base64url>`. It is not part of the row's signature (it is
+carries `tokenKey: <25 random bytes, hex>` (50 characters: PocketBase's `tokenKey` field holds 30 to
+60 and refuses the whole row otherwise, found in the end-to-end run). It is not part of the row's signature (it is
 never read back: PocketBase hides it, also from superusers' record answers), so an unchanged row
 still sends nothing. It rides in the same queued write as the `sv` change, so it lands in order and
 survives an outage. Off, no `tokenKey` is ever sent. A password moved into PocketBase (#1) rotates

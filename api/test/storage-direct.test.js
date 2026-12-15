@@ -168,7 +168,9 @@ test('an sv change rotates the tokenKey; other changes do not; off never', async
   s.write('db.json', dbWith([ann(1, { name: 'Annie' })])); await s.idle();
   const k1 = pb.tokenKeyOf('users', U1);
   assert.notEqual(k1, k0, 'sign out everywhere rotates');
-  assert.match(k1, /^[A-Za-z0-9_-]{64}$/, '48 random bytes, base64url');
+  // PocketBase's tokenKey field holds 30 to 60 characters: a longer key is refused (400) and the
+  // whole users row with it (found end to end on v0.40.6). 25 random bytes as hex: 50 characters.
+  assert.match(k1, /^[0-9a-f]{50}$/);
   s.close?.();
   const s2 = await open(pb, { direct: DIRECT });           // svAt from the loaded row: 1
   s2.write('db.json', dbWith([ann(1, { name: 'Ann' })])); await s2.idle();

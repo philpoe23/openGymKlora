@@ -957,7 +957,8 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
     // PocketBase tokenKey in this same queued write, which ends every PocketBase token handed out
     // for it, in order with the change and surviving an outage. The key is random and never read
     // back (PocketBase hides it), so it is not part of the payload or its sig: an unchanged row
-    // still sends nothing. Off, no tokenKey is ever sent.
+    // still sends nothing. Off, no tokenKey is ever sent. The key is 25 random bytes as hex (50
+    // characters): PocketBase's tokenKey field holds 30 to 60 and refuses the whole row otherwise.
     let rotate = false;
     if (coll === 'users') {
       const sv = Number(data?.sv) || 0;
@@ -989,7 +990,7 @@ export async function createPocketBaseStorage({ url, email, password, waitMs = 6
       ids.delete(k); sigs.delete(k);
       return;
     }
-    if (coll === 'users') await sendUser(rowKey, op.payload, p => write(op, op.rotate ? { ...p, tokenKey: crypto.randomBytes(48).toString('base64url') } : p));
+    if (coll === 'users') await sendUser(rowKey, op.payload, p => write(op, op.rotate ? { ...p, tokenKey: crypto.randomBytes(25).toString('hex') } : p));
     else if (typed(coll)) { sigs.set(k, await writeTyped(op)); return; }
     else await write(op, op.payload);
     if (!op.blob) sigs.set(k, op.sig);
