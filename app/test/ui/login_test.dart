@@ -48,19 +48,83 @@ void main() {
       expect(server.requests.first.url.toString(), 'https://gym.test/api/login/password');
     });
 
-    testWidgets('"Use a different server" brings the field back, and back again', (tester) async {
+    testWidgets('there is no other server to pick, and no pairing code', (tester) async {
       phone(tester);
       final store = await makeStore(UiServer());
       addTearDown(store.dispose);
       await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: 'https://gym.test')));
 
-      await tester.tap(find.text('Use a different server'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('login-server')), findsOneWidget);
+      expect(find.text('Use a different server'), findsNothing);
+      expect(find.text('Pairing code'), findsNothing);
+      expect(find.text('Create an account'), findsOneWidget);
+    });
 
-      await tester.tap(find.text('Use Klora’s server'));
+    // The create-account card is taller than the phone: scroll to a button before tapping it.
+    Future<void> tapKey(WidgetTester tester, String key) async {
+      await tester.scrollUntilVisible(find.byKey(ValueKey(key)), 120, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(find.byKey(ValueKey(key)));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('login-server')), findsNothing);
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> register(WidgetTester tester) async {
+      await tapKey(tester, 'login-register-toggle');
+      await tester.enterText(find.byKey(const ValueKey('login-name')), 'Mia');
+      await tester.enterText(find.byKey(const ValueKey('login-email')), 'mia@example.com');
+      await tester.enterText(find.byKey(const ValueKey('login-password')), 'a-long-password-9');
+      await tapKey(tester, 'login-submit');
+    }
+
+    testWidgets('"Create an account" registers a client and signs in', (tester) async {
+      phone(tester);
+      final server = UiServer();
+      final store = await makeStore(server);
+      addTearDown(store.dispose);
+      await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: 'https://gym.test')));
+
+      await tapKey(tester, 'login-register-toggle');
+      expect(find.textContaining('consultation'), findsOneWidget);
+      await tapKey(tester, 'login-submit');
+      expect(find.text('Enter your name, your e-mail and a password.'), findsOneWidget);
+      expect(server.requests, isEmpty);
+
+      await tapKey(tester, 'login-register-toggle');
+      expect(find.text('Create an account'), findsOneWidget);
+      expect(find.byKey(const ValueKey('login-email')), findsNothing);
+
+      await register(tester);
+      expect(store.signedIn, isTrue);
+      final sent = server.requests.firstWhere((r) => r.url.path == '/api/register/password');
+      expect(sent.body, contains('"email":"mia@example.com"'));
+      expect(sent.body, contains('"token":true'));
+    });
+
+    testWidgets('an e-mail that already has an account says so', (tester) async {
+      phone(tester);
+      final store = await makeStore(UiServer()..registerRefusal = 'email-taken');
+      addTearDown(store.dispose);
+      await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: 'https://gym.test')));
+
+      await register(tester);
+      expect(find.text('That e-mail already has an account. Sign in instead.'), findsOneWidget);
+      expect(store.signedIn, isFalse);
+    });
+
+    testWidgets('an invite-only server asks for the code to create an account, and the retry sends it', (tester) async {
+      phone(tester);
+      final server = UiServer()..registerRefusal = 'invite';
+      final store = await makeStore(server);
+      addTearDown(store.dispose);
+      await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: 'https://gym.test')));
+
+      await register(tester);
+      expect(find.byKey(const ValueKey('login-register-invite')), findsOneWidget);
+      server.registerRefusal = null;
+      await tester.enterText(find.byKey(const ValueKey('login-register-invite')), 'inv1');
+      await tapKey(tester, 'login-submit');
+      expect(server.requests.where((r) => r.url.path == '/api/register/password').last.body, contains('"code":"inv1"'));
+      expect(store.signedIn, isTrue);
     });
   });
 
@@ -73,7 +137,6 @@ void main() {
       await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: '')));
 
       expect(find.text('Klora Fitness'), findsOneWidget);
-      expect(find.text('Use a different server'), findsNothing);
       await fill(tester, password: 'nope');
 
       expect(find.text('Wrong name or password. Check both and try again.'), findsOneWidget);
@@ -93,16 +156,11 @@ void main() {
       expect(find.textContaining('Wrong'), findsNothing);
     });
 
-    testWidgets('pairing mode explains where the code comes from', (tester) async {
+    testWidgets('nothing is sent without a server address', (tester) async {
       phone(tester);
       final store = await makeStore(UiServer());
       addTearDown(store.dispose);
       await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: '')));
-
-      await tester.tap(find.text('Pairing code'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('login-code')), findsOneWidget);
-      expect(find.textContaining('Pair the mobile app'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('login-submit')));
       await tester.pumpAndSettle();

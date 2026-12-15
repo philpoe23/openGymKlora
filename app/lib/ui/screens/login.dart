@@ -1,10 +1,11 @@
 // Sign-in, for the trainer's clients (a staff account is turned away: it signs in on the website).
 // First choice: "Continue with Google" (data/google_auth.dart → POST /api/login/google), when this
 // build has the client ids (lib/config.dart) on a platform Google sign-in runs on. Behind "Sign in
-// with a password" (or straight away without Google): a name and password, or a pairing code
-// made on a device that is already signed in (web Settings → Account → "Pair the mobile app",
-// POST /api/pair/create; the code lasts 5 minutes). The server is built in (lib/config.dart);
-// another one can be typed behind "Use a different server".
+// with a password" (or straight away without Google): a name and password. "Create an account"
+// swaps the card for a name, e-mail and password (POST /api/register/password); the new client
+// then meets the onboarding forms (onboarding/onboarding_gate.dart): the consultation and the
+// pre-exercise screening. The server is built in (lib/config.dart); a build without one, or a
+// phone that last signed in elsewhere, shows the address field.
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -17,7 +18,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../widgets/common.dart';
 
-enum SignInMode { password, pair, google }
+enum SignInMode { password, register, google }
 
 const staffAccountMessage = 'This is a staff account — please sign in on the Klora website.';
 
@@ -33,15 +34,28 @@ String signInError(Object e, SignInMode mode) {
     case 'google-invalid':
       return 'Google couldn’t confirm your account. Try again.';
     case 'invite':
-      return 'New here? Enter the invite code from your trainer, then continue with Google again.';
+      return mode == SignInMode.register
+          ? 'Enter the invite code from your trainer, then try again.'
+          : 'New here? Enter the invite code from your trainer, then continue with Google again.';
     case 'busy':
       return 'The server couldn’t reach Google just now. Try again in a moment.';
     case 'bad-credentials':
       return 'Wrong name or password. Check both and try again.';
     case 'missing':
       return 'Enter your name and your password.';
-    case 'pair-invalid':
-      return 'That code didn’t work. Codes last 5 minutes and work once — make a new one and try again.';
+    case 'name-taken':
+      return 'Someone already uses that name. Try another, such as your full name.';
+    case 'email-taken':
+      return 'That e-mail already has an account. Sign in instead.';
+    case 'email-invalid':
+    case 'email-required':
+      return 'Enter your e-mail address.';
+    case 'too-short':
+      return 'The password needs at least 8 characters.';
+    case 'too-long':
+      return 'That password is too long.';
+    case 'too-common':
+      return 'That password is too easy to guess. Pick another.';
     case 'disabled':
       return 'This account has been switched off. Ask your trainer to turn it back on.';
     case 'locked':
@@ -59,7 +73,7 @@ String signInError(Object e, SignInMode mode) {
   if (e.status == 401) {
     return switch (mode) {
       SignInMode.password => 'Wrong name or password. Check both and try again.',
-      SignInMode.pair => 'That code didn’t work.',
+      SignInMode.register => 'Couldn’t create the account. Try again.',
       SignInMode.google => 'Google couldn’t confirm your account. Try again.',
     };
   }
@@ -72,7 +86,7 @@ class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, this.defaultServer = kDefaultServer, this.google});
 
   /// The server this build signs in to ([kDefaultServer]). While set, the address field stays
-  /// hidden behind "Use a different server"; empty shows the field from the start.
+  /// hidden; empty shows the field from the start.
   final String defaultServer;
 
   /// Google's account picker; defaults to the google_sign_in plugin ([PluginGoogleAuth]).
@@ -86,7 +100,7 @@ class _LoginScreenState extends State<LoginScreen> {
   late final TextEditingController _server;
   final _name = TextEditingController();
   final _pw = TextEditingController();
-  final _code = TextEditingController();
+  final _email = TextEditingController();
   final _invite = TextEditingController();
   SignInMode _mode = SignInMode.password;
   bool _show = false;
@@ -108,8 +122,11 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _needInvite = false;
   String? _googleToken;
 
-  /// Whether the address field is showing: no built-in server, the person asked for another one,
-  /// or this phone last signed in somewhere else.
+  /// An invite-only server asked for a code to create the account.
+  bool _registerInvite = false;
+
+  /// Whether the address field is showing: no built-in server, or this phone last signed in
+  /// somewhere else.
   late bool _custom;
 
   @override
@@ -136,7 +153,9 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _googleOn = false);
   }
 
-  bool get _passwordShown => !_googleOn || _passwordOpen;
+  bool get _registering => _mode == SignInMode.register;
+
+  bool get _passwordShown => !_googleOn || _passwordOpen || _registering;
 
   // https://gym.example.com → gym.example.com (https is what a bare address means).
   static String _display(String base) => base.startsWith('https://') ? base.substring(8) : base;
@@ -146,7 +165,7 @@ class _LoginScreenState extends State<LoginScreen> {
     _server.dispose();
     _name.dispose();
     _pw.dispose();
-    _code.dispose();
+    _email.dispose();
     _invite.dispose();
     super.dispose();
   }
@@ -197,10 +216,10 @@ class _LoginScreenState extends State<LoginScreen> {
     String? local;
     if (server.isEmpty) {
       local = 'Enter your trainer’s server address.';
-    } else if (_mode == SignInMode.password && (_name.text.trim().isEmpty || _pw.text.isEmpty)) {
+    } else if (_registering && (_name.text.trim().isEmpty || _email.text.trim().isEmpty || _pw.text.isEmpty)) {
+      local = 'Enter your name, your e-mail and a password.';
+    } else if (_name.text.trim().isEmpty || _pw.text.isEmpty) {
       local = 'Enter your name and your password.';
-    } else if (_mode == SignInMode.pair && _code.text.trim().isEmpty) {
-      local = 'Enter the pairing code.';
     }
     if (local != null) {
       setState(() => _error = local);
@@ -212,13 +231,18 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     final store = context.read<AppStore>();
     try {
-      if (_mode == SignInMode.password) {
-        await store.signInPassword(server, _name.text.trim(), _pw.text);
+      if (_registering) {
+        await store.register(server, _name.text.trim(), _email.text.trim(), _pw.text, code: _registerInvite ? _invite.text : null);
       } else {
-        await store.signInPair(server, _code.text.trim());
+        await store.signInPassword(server, _name.text.trim(), _pw.text);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = signInError(e, _mode));
+      if (mounted) {
+        setState(() {
+          if (_registering && e is ApiError && e.code == 'invite') _registerInvite = true;
+          _error = signInError(e, _mode);
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -284,7 +308,7 @@ class _LoginScreenState extends State<LoginScreen> {
   );
 
   Widget _passwordCard(KSurfaces s) {
-    final pw = _mode == SignInMode.password;
+    final reg = _registering;
     return KCard(
       radius: 24,
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
@@ -292,72 +316,83 @@ class _LoginScreenState extends State<LoginScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (_custom && !_googleOn) _serverField(),
-            KSegmented<SignInMode>(
-              options: const [
-                (SignInMode.password, 'Password', Icons.key_rounded),
-                (SignInMode.pair, 'Pairing code', Icons.qr_code_2_rounded),
-              ],
-              value: _mode,
-              onChanged: (m) => setState(() {
-                _mode = m;
-                _error = null;
-              }),
+            if (_custom && (!_googleOn || reg)) _serverField(),
+            _Label(reg ? 'Your name' : 'Name or e-mail'),
+            TextField(
+              key: const ValueKey('login-name'),
+              controller: _name,
+              autocorrect: false,
+              textInputAction: TextInputAction.next,
+              autofillHints: [reg ? AutofillHints.name : AutofillHints.username],
+              decoration: const InputDecoration(hintText: 'Your name', prefixIcon: Icon(Icons.person_rounded)),
             ),
-            const SizedBox(height: 18),
-            if (pw) ...[
-              _Label('Name or e-mail'),
-              TextField(
-                key: const ValueKey('login-name'),
-                controller: _name,
-                autocorrect: false,
-                textInputAction: TextInputAction.next,
-                autofillHints: const [AutofillHints.username],
-                decoration: const InputDecoration(hintText: 'Your name', prefixIcon: Icon(Icons.person_rounded)),
-              ),
+            if (reg) ...[
               const SizedBox(height: 14),
-              _Label('Password'),
+              _Label('E-mail'),
               TextField(
-                key: const ValueKey('login-password'),
-                controller: _pw,
-                obscureText: !_show,
+                key: const ValueKey('login-email'),
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
                 autocorrect: false,
                 enableSuggestions: false,
-                textInputAction: TextInputAction.go,
-                autofillHints: const [AutofillHints.password],
-                onSubmitted: (_) => _submit(),
-                decoration: InputDecoration(
-                  hintText: 'Password',
-                  prefixIcon: const Icon(Icons.lock_rounded),
-                  suffixIcon: IconButton(
-                    tooltip: _show ? 'Hide password' : 'Show password',
-                    icon: Icon(_show ? Icons.visibility_off_rounded : Icons.visibility_rounded),
-                    onPressed: () => setState(() => _show = !_show),
-                  ),
+                textInputAction: TextInputAction.next,
+                autofillHints: const [AutofillHints.email],
+                decoration: const InputDecoration(hintText: 'you@example.com', prefixIcon: Icon(Icons.mail_rounded)),
+              ),
+            ],
+            const SizedBox(height: 14),
+            _Label('Password'),
+            TextField(
+              key: const ValueKey('login-password'),
+              controller: _pw,
+              obscureText: !_show,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.go,
+              autofillHints: [reg ? AutofillHints.newPassword : AutofillHints.password],
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                hintText: reg ? 'At least 8 characters' : 'Password',
+                prefixIcon: const Icon(Icons.lock_rounded),
+                suffixIcon: IconButton(
+                  tooltip: _show ? 'Hide password' : 'Show password',
+                  icon: Icon(_show ? Icons.visibility_off_rounded : Icons.visibility_rounded),
+                  onPressed: () => setState(() => _show = !_show),
                 ),
               ),
-            ] else ...[
-              _Label('Pairing code'),
+            ),
+            if (reg && _registerInvite) ...[
+              const SizedBox(height: 14),
+              _Label('Invite code'),
               TextField(
-                key: const ValueKey('login-code'),
-                controller: _code,
+                key: const ValueKey('login-register-invite'),
+                controller: _invite,
                 autocorrect: false,
                 enableSuggestions: false,
                 textCapitalization: TextCapitalization.characters,
                 textInputAction: TextInputAction.go,
                 onSubmitted: (_) => _submit(),
-                style: TextStyle(fontFamily: K.font, fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: 4, color: s.ink),
-                decoration: const InputDecoration(hintText: 'ABCD1234', prefixIcon: Icon(Icons.pin_rounded)),
+                decoration: const InputDecoration(hintText: 'From your trainer', prefixIcon: Icon(Icons.card_giftcard_rounded)),
               ),
-              const SizedBox(height: 10),
+            ],
+            if (reg) ...[
+              const SizedBox(height: 12),
               Text(
-                'On a phone or computer where you’re already signed in to Klora on the web, open '
-                'Settings → Account → Pair the mobile app. Enter the code it shows here — it lasts 5 minutes.',
+                'Next come a few questions for your trainer: your consultation and a pre-exercise health check.',
                 style: TextStyle(fontFamily: K.font, fontSize: 13, height: 1.45, color: s.inkSoft),
               ),
             ],
             _errorSlot(_error),
             const SizedBox(height: 18),
+            if (reg)
+              KPrimaryButton(
+                key: const ValueKey('login-submit'),
+                label: 'Create account',
+                icon: Icons.arrow_forward_rounded,
+                loading: _busy,
+                onPressed: _submit,
+              )
+            else
             // With Google as the first choice, this one is the quieter, secondary button.
             _googleOn
                 ? KTintedButton(
@@ -404,7 +439,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Sign in to train with your coach',
+                  _registering ? 'Create your account to train with your coach' : 'Sign in to train with your coach',
                   textAlign: TextAlign.center,
                   style: t.bodyLarge?.copyWith(color: s.inkSoft),
                 ),
@@ -417,8 +452,8 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (_googleOn) _googleCard(s),
-                if (_googleOn)
+                if (_googleOn && !_registering) _googleCard(s),
+                if (_googleOn && !_registering)
                   Center(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -441,29 +476,24 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  _custom
-                      ? 'No account yet? Your trainer sets it up and sends you the server address.'
-                      : _googleOn
-                      ? 'Trainers and staff: sign in on the Klora website.'
-                      : 'No account yet? Your trainer sets one up for you.',
+                  'Trainers and staff: sign in on the Klora website.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontFamily: K.font, fontSize: 13, height: 1.45, color: s.inkSoft),
                 ),
-                if (Api.normalizeBase(widget.defaultServer) != null) ...[
-                  const SizedBox(height: 4),
-                  Center(
-                    child: TextButton(
-                      key: const ValueKey('login-server-toggle'),
-                      onPressed: () => setState(() {
-                        _custom = !_custom;
-                        _error = null;
-                        _googleError = null;
-                        if (!_custom) _server.text = _display(Api.normalizeBase(widget.defaultServer)!);
-                      }),
-                      child: Text(_custom ? 'Use Klora’s server' : 'Use a different server', style: small),
-                    ),
+                const SizedBox(height: 4),
+                Center(
+                  child: TextButton(
+                    key: const ValueKey('login-register-toggle'),
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                            _mode = _registering ? SignInMode.password : SignInMode.register;
+                            _error = null;
+                            _googleError = null;
+                          }),
+                    child: Text(_registering ? 'I already have an account' : 'Create an account', style: small),
                   ),
-                ],
+                ),
               ],
             ),
           ),

@@ -42,6 +42,9 @@ class UiServer {
 
   bool admin = false;
 
+  /// A server code POST /api/register/password is refused with.
+  String? registerRefusal;
+
   /// The account has no e-mail: sign-in and GET /api/me say `needsEmail: true` until
   /// POST /api/account/email succeeds (its bodies go into [emailPosts]; [emailRefusal] is a server
   /// code to refuse the next one with, once).
@@ -128,6 +131,10 @@ class UiServer {
           'user': {'id': 'u1', 'name': b['name'], if (admin) 'admin': true, if (needsEmail) 'needsEmail': true},
           'token': 'tok-1',
         });
+      case 'POST /api/register/password':
+        final b = asMap(jsonDecode(req.body));
+        if (registerRefusal != null) return _json(registerRefusal == 'invite' && b['code'] == null ? 403 : 409, {'error': registerRefusal, 'code': registerRefusal});
+        return _json(200, {'user': {'id': 'u2', 'name': b['name']}, 'token': 'tok-new'});
       case 'POST /api/account/email':
         final b = asMap(jsonDecode(req.body));
         emailPosts.add(b);

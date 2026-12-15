@@ -529,6 +529,7 @@ paths:
                 password: { type: string, minLength: 8, maxLength: 256 }
                 code: { type: string, description: Invite code (INVITE_ONLY only). }
                 email: { type: string, maxLength: 254, description: Sign-in e-mail (required). }
+                token: { type: boolean, description: "The phone app sends `true`: the profile is a client (never staff, also with STAFF_ONLY_WEB, whose invite rule does not apply), and the answer carries the session as `token`." }
             example: { name: "Ada", password: "correct horse battery staple", email: "ada@example.com", code: "3F9C21A07B54D688" }
       responses:
         '200':

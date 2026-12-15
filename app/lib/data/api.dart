@@ -119,6 +119,18 @@ class Api {
     return r;
   }
 
+  /// POST /api/register/password `{name, email, password, token: true}` → `{user, token}`: a new
+  /// client profile, signed in. [code] is an invite code, for an invite-only server's 403 `invite`.
+  Future<JMap> registerPassword(String name, String email, String password, {String? code}) async {
+    final c = code?.trim();
+    final r = await _send('POST', '/api/register/password',
+        body: {'name': name, 'email': email, 'password': password, 'token': true, if (c != null && c.isNotEmpty) 'code': c}, auth: false);
+    if (r['token'] is! String || r['user'] is! Map) {
+      throw ApiError(200, 'bad-response', 'This server does not support creating an account in the app yet.', r);
+    }
+    return r;
+  }
+
   /// POST /api/pair/redeem `{code}` → `{token, user: {id, name, admin}}`. The code is the
   /// credential; no session needed. A wrong/spent/expired code is a 400 `pair-invalid`.
   Future<JMap> pairRedeem(String code) async {

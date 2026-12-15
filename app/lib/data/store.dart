@@ -243,6 +243,14 @@ class AppStore extends ChangeNotifier {
     await _completeSignIn(base, api, r['token'] as String, asMap(r['user']));
   }
 
+  /// Creates a client account (POST /api/register/password) and signs it in.
+  Future<void> register(String server, String name, String email, String pw, {String? code}) async {
+    final base = _base(server);
+    final api = _makeApi(base, null);
+    final r = await api.registerPassword(name, email, pw, code: code);
+    await _completeSignIn(base, api, r['token'] as String, asMap(r['user']));
+  }
+
   Future<void> signInPair(String server, String code) async {
     final base = _base(server);
     final api = _makeApi(base, null);

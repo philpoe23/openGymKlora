@@ -1310,10 +1310,14 @@ const passwordRoutes = {
   },
 
   // Sign-up by e-mail and password. Invite rules as ever: checked again and burned after the hash.
+  // Klora: the phone app (`token: true`, as on sign-in) registers a client, never staff, so the
+  // staff rule (an invite past the first profile) does not apply to it; INVITE_ONLY still does.
   'POST /api/register/password': async (req, res) => {
     const body = await readBody(req);
     const name = text(body.name).trim().slice(0, 40);
     if (!name) return json(res, 400, { error: 'name required', code: 'missing' });
+    const fromApp = body.token === true;
+    const inviteNeeded = () => INVITE_ONLY || (!fromApp && STAFF_ONLY_WEB && db.users.length > 0);
     const code = text(body.code).trim().toUpperCase();
     const invite = () => db.invites.find(i => i.code === code && !i.usedBy && !i.revoked);
     if (inviteNeeded() && addressPaused(req, res, 'signup')) return;
@@ -1355,13 +1359,14 @@ const passwordRoutes = {
     const created = new Date().toISOString();
     const user = { id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created }, email };
     if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = created; }
-    if (STAFF_ONLY_WEB) user.admin = true;   // a profile made on the web is staff (see STAFF_ONLY_WEB)
-    claimFirstAdmin(req, user);
+    if (STAFF_ONLY_WEB && !fromApp) user.admin = true;   // a profile made on the web is staff (see STAFF_ONLY_WEB)
+    if (!fromApp) claimFirstAdmin(req, user);
     db.users.push(user);
     saveDb();
     PASSWORDS.afterSet(user, user.pw, body.password);
     audit(req, 'auth.register.ok', { user, msg: inv ? inv.code + ' · password' : 'password' });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    const session = makeSession(user);
+    json(res, 200, { user: publicUser(user), ...(fromApp ? { token: session } : {}) }, { 'Set-Cookie': sessionCookie(user, session) });
   },
 
   // What Settings shows: whether a password is set, and whether it could be removed.

@@ -95,6 +95,28 @@ test('a web signup is staff, and needs an invite once there is anyone', async t 
   assert.equal(r.body.user.admin, true);
 });
 
+test('a signup from the app is a client: no invite, never staff, and it is signed in', async t => {
+  const { call } = await startServer(t, { env: { FIRST_USER_ADMIN: '1' } });
+  const r = await call('POST', '/api/register/password', { body: { name: 'Mia', password: 'a-long-password-9', email: 'mia@example.com', token: true } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.notEqual(r.body.user.admin, true);
+  const me = await call('GET', '/api/me', { bearer: r.body.token });
+  assert.equal(me.status, 200);
+  assert.equal(me.body.user.name, 'Mia');
+  // Not on an empty instance either, where a web signup would be the owner.
+  const empty = await startServer(t, { users: [], env: { FIRST_USER_ADMIN: '1' } });
+  const first = await empty.call('POST', '/api/register/password', { body: { name: 'Mia', password: 'a-long-password-9', email: 'mia@example.com', token: true } });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.notEqual(first.body.user.admin, true);
+});
+
+test('INVITE_ONLY still asks the app for a code', async t => {
+  const { call } = await startServer(t, { env: { INVITE_ONLY: '1' } });
+  const r = await call('POST', '/api/register/password', { body: { name: 'Mia', password: 'a-long-password-9', email: 'mia@example.com', token: true } });
+  assert.equal(r.status, 403);
+  assert.equal(r.body.code, 'invite');
+});
+
 test('the first web signup on an empty instance needs no invite and is staff', async t => {
   const { call } = await startServer(t, { users: [] });
   const r = await call('POST', '/api/register/password', { body: { name: 'Owner', password: 'a-long-password-9', email: 'owner@example.com' } });
