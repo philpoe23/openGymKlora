@@ -32,12 +32,12 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // An own property, also for a key like `__proto__` (JSON.parse makes those own data properties).
 const put = (o, k, v) => { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); return o; };
 const RESERVED = ['~absent', '~whole'];
-const MAX_DATE = 253402300800000;
+const MAX_DATE = 253402300800000;   // 10000-01-01: past it toISOString() stops being YYYY-MM-DD…
 // No lone UTF-16 surrogate in any string, object keys included: PocketBase (v0.40.6) refuses a
 // whole request that holds one. A name cut mid-emoji by .slice or Dart's substring has one.
 const wellFormed = v => (typeof v === 'string' ? v.isWellFormed()
   : Array.isArray(v) ? v.every(wellFormed)
-  : v !== null && typeof v === 'object' ? Object.keys(v).every(k => k.isWellFormed() && wellFormed(v[k])) : true);   // 10000-01-01: past it toISOString() stops being YYYY-MM-DD…
+  : v !== null && typeof v === 'object' ? Object.keys(v).every(k => k.isWellFormed() && wellFormed(v[k])) : true);
 
 /** What PocketBase stores for an empty column of each kind. */
 const BLANK = { text: '', select: '', relation: '', ms: '', iso: '', number: 0, bool: false, json: null };
@@ -298,6 +298,16 @@ export function decodeExact(coll, row) {
     if (same(parsed, item)) return { item: parsed, outside: false };
     // Columns left blank on purpose (encodeItem): `raw` is the item, if it really holds a lone surrogate.
     if (rawOnly(coll, row) && !wellFormed(parsed)) return { item: parsed, outside: false };
+    // Such a row whose blank columns were since filled in by hand (the dashboard shows them empty):
+    // the item is `raw` with the filled-in columns over it, not the columns alone, which would
+    // lose everything else of the item (review B, M-1).
+    if (isPlain(row.extra) && row.extra[RAW_ONLY] === true && isPlain(parsed)) {
+      const cols = colsOf(coll);
+      const fromCols = decodeColumns(cols, { ...row, extra: null });
+      const out = { ...parsed };
+      for (const c of cols) if (!c.from && !isBlank(c, row[c.col]) && has(fromCols, propOf(c))) put(out, propOf(c), fromCols[propOf(c)]);
+      return { item: out, outside: true };
+    }
   }
   return { item, outside: true };
 }

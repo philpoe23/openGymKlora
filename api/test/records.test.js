@@ -500,6 +500,22 @@ test('lone surrogates: a state row holding one keeps its columns blank and reads
   assert.equal(changed.outside, true);
   assert.equal(changed.item.name, 'Pull');
 });
+test('lone surrogates: a dashboard fix of a raw-only row keeps the rest of the item (review B, M-1)', async () => {
+  const { encodeItem, decodeExact } = await import('../records.js');
+  const routine = { id: 'r1', name: LONE, emoji: 'x', ex: [{ id: '0001', sets: 3 }], note: 'keep me', _ts: 5 };
+  const e = encodeItem('routines', routine, { ...ctx, key: 'user-one-0000001/r1' });
+  // The operator types a name over the blank column (the API stopped): the rest comes from raw.
+  const fixed = decodeExact('routines', { key: 'k', ...e.columns, name: 'Push', extra: e.extra, raw: JSON.stringify(routine) });
+  assert.equal(fixed.outside, true);
+  assert.equal(JSON.stringify(fixed.item), JSON.stringify({ ...routine, name: 'Push' }));
+  // Two columns edited, one of them json.
+  const two = decodeExact('routines', { key: 'k', ...e.columns, name: 'Push', ex: [{ id: '0002' }], extra: e.extra, raw: JSON.stringify(routine) });
+  assert.equal(JSON.stringify(two.item), JSON.stringify({ ...routine, name: 'Push', ex: [{ id: '0002' }] }));
+  // raw that does not parse: the columns, as before.
+  const broken = decodeExact('routines', { key: 'k', ...e.columns, name: 'Push', extra: e.extra, raw: '{' });
+  assert.equal(broken.outside, true);
+  assert.equal(broken.item.name, 'Push');
+});
 function sortKeysDeep(v) {
   if (Array.isArray(v)) return v.map(sortKeysDeep);
   if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeysDeep(v[k])]));
