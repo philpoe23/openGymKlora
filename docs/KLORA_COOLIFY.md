@@ -383,12 +383,14 @@ container to send traffic to; visitors still use plain `https://`). Redeploy, an
 at `https://db.klora.emeraldapps.com.au/_/`. Its login page is then public, so:
 
 - `PB_ADMIN_PASSWORD` must be long and random, never reused;
-- turn on MFA for superusers: dashboard → **Collections → _superusers → ⚙ Options →
-  Multi-factor authentication** (it needs a second method, e.g. one-time codes by e-mail, which
-  needs **Settings → Mail** set up). The API signs in with a password alone, so MFA must not apply
-  to its account: create a separate superuser for yourself and give the MFA option the rule
-  `email != "<your PB_ADMIN_EMAIL>"`, then use your own account for the dashboard. Check the API
-  still starts after enabling it;
+- if you will **not** turn on direct access (below), you may turn on MFA for superusers: dashboard
+  → **Collections → _superusers → ⚙ Options → Multi-factor authentication** (it needs a second
+  method, e.g. one-time codes by e-mail, which needs **Settings → Mail** set up). The API signs in
+  with a password alone, so MFA must not apply to its account: create a separate superuser for
+  yourself and give the MFA option the rule `email != "<your PB_ADMIN_EMAIL>"`, then use your own
+  account for the dashboard. Check the API still starts after enabling it. **With direct access on,
+  do not do this:** it needs Settings → Mail, which must stay empty (see the direct-access security
+  list);
 - remove the domain again when you no longer need it.
 
 ### Direct access from the apps (optional)
@@ -419,7 +421,7 @@ client of every staff member, as in the API):
 
 | Collection | A client reads | Staff read |
 |---|---|---|
-| `users` | own account (`raw`/`data` hidden while on; `email` only on one's own) | every account |
+| `users` | own account (`raw`/`data`/`googleId` hidden while on; `email` only on one's own) | every account |
 | `workout_state`, `workouts`, `routines`, `custom_exercises`, `bodyweight`, `measurements` | own | every client's |
 | `workout_settings` | own, except the sync's notes `_prior`/`_unstamped` | every client's, same exception |
 | `training`, `training_assignments`, `training_messages`, `training_goals`, `form_responses` | own | every client's |
@@ -438,16 +440,29 @@ own rows directly.
 
 **Security:**
 
-- The PocketBase dashboard login is public too: long random `PB_ADMIN_PASSWORD`, MFA for your own
-  superuser, remove the domain when you no longer need it (option B above).
+- The PocketBase dashboard login is public too. Do **not** use e-mail-code MFA for superusers
+  here (it needs Settings → Mail, next point). Protect it instead with a long random
+  `PB_ADMIN_PASSWORD`, never reused; PocketBase rate limits (below); and optionally a block in your
+  reverse proxy on `/_/` and `/api/collections/_superusers/` so the dashboard login is not
+  reachable from the internet (use it through `localhost`/a tunnel instead). Remove the domain when
+  you no longer need it (option B above).
 - **Leave Settings → Mail in the PocketBase dashboard empty.** Klora sends its own e-mail through
-  the `api`'s `SMTP_*`. With PocketBase's mail set up, a user could change their PocketBase
-  e-mail, or be sent PocketBase's own reset mails, outside the API.
+  the `api`'s `SMTP_*`. With PocketBase's mail set up, PocketBase's own password reset and e-mail
+  change would work for users, outside the API.
+- **Rate limits.** Turn on PocketBase's rate limiting (dashboard → **Settings → Application →
+  Rate limiting**) and add rules for the `@guest` audience (e.g. a few hundred requests a minute
+  for `*:list` and `*:view`, much fewer for `*:auth`). Do **not** add a rule for all audiences
+  ("all"): the API calls PocketBase from one address as a superuser and would be throttled with
+  everybody else, slowing or breaking the app.
 - **Don't edit API rules in the dashboard.** The API sets them at every start (on or off), so a
   rule changed by hand is put back at the next restart.
 - A token lasts one hour. "Sign out everywhere", a new password and an admin password reset end
   every token of that account at once, and so does disabling it; making a staff member a client
-  again takes effect at once (removing someone from `ADMIN_UIDS`, at the next start).
+  again takes effect at once (removing someone from `ADMIN_UIDS`, at the next start). An
+  **already open realtime stream** is the exception: it keeps delivering after its token expires
+  (see below); only those events end it.
+- `PB_DIRECT_URL` should be `https://`; the `api` logs a warning when it is plain `http://` to a
+  host other than localhost.
 
 **For app developers:**
 
@@ -460,6 +475,10 @@ own rows directly.
   revoked token reads as a guest: lists come back **empty** (200) and single records `404`, so an
   app cannot tell "no rows" from "token no longer valid". Track `expires`, and on an unexpected
   empty answer renew once and retry. Realtime subscriptions are made again with each new token.
+  An open realtime stream is **not** closed when its token expires: it keeps delivering the events
+  the account could read at subscription time until the connection drops. Only "sign out
+  everywhere" (and a new password / admin reset), disabling the account, or making a staff member
+  a client again ends it. Close and re-open the stream yourself when the token is renewed.
 - Reading a workout state from rows: read `workout_state.rev` first (the same number as
   `GET /api/data/rev`), then the rows; the rows are then at least that new. Each row of the seven
   workout tables has `raw`, the item's exact JSON: parse it, unless it disagrees with the row's

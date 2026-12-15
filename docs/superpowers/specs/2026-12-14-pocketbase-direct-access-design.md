@@ -171,7 +171,7 @@ renews once and retries.
 | staff made a client again (`admin` column) / removed from `ADMIN_UIDS` (restart) | `STAFF` fails at the next request / the next start |
 | account deleted | the record is gone; its tokens fail |
 | `sv` bumped: "sign out everywhere", a new password (`setPassword`), an admin password reset | the user's **`tokenKey`** is rotated, which ends every PocketBase token of the account (checked) |
-| a token simply ages | expires after one hour |
+| a token simply ages | expires after one hour for requests; **an already open realtime stream keeps delivering past that** (found in review) and ends only with the first four rows above (sign-out-everywhere, disable, demotion, deletion), or when the connection drops |
 
 **`tokenKey` rotation.** When direct access is on and a `users` row is written with a session
 version (`sv` in the user object) different from the one last written for that account, the PATCH
@@ -257,14 +257,18 @@ windowMs: 3600000 })` swept with the other windows. A transient storage error be
   `request-verification` answer 204 to anyone; they send mail only if PocketBase's own mail
   settings are configured, which Klora leaves empty (#1). `request-email-change` with a user token
   failed (400) with mail unset. The docs say: **keep PocketBase's Settings → Mail empty**; with mail
-  set up, a user could change their PocketBase e-mail outside the API. Exposing PocketBase also
-  exposes its dashboard login: the docs repeat #2's advice (strong `PB_ADMIN_PASSWORD`, MFA for a
-  personal superuser).
+  set up, PocketBase's own password reset and e-mail change would work, outside the API. Exposing
+  PocketBase also exposes its dashboard login. E-mail-code MFA needs Mail, so it is **not** advised
+  while direct access is on (it contradicts the line above); the docs say instead: a long random
+  `PB_ADMIN_PASSWORD`, PocketBase rate limits for the `@guest` audience (never a rule for "all",
+  which would throttle the API's own traffic), and optionally a reverse-proxy block on `/_/` and
+  `/api/collections/_superusers/`.
 - **Protected files** (`files.file`): a user may get a file token (`POST /api/files/token`), but
   the `files` collection's rules are `null`, so it opens nothing.
 - **Realtime:** `POST /api/realtime` with a user token delivers only the events its list/view rules
-  allow, `_prior`/`_unstamped` included (checked). What happens to a realtime connection when its
-  token expires was not checked; apps re-subscribe with each new token.
+  allow, `_prior`/`_unstamped` included (checked). An open realtime stream keeps delivering
+  after its token expires (found in review); only sign-out-everywhere, disabling and demotion end
+  it, so apps close and re-subscribe with each new token.
 
 ## 9. Deployment
 
@@ -316,7 +320,7 @@ windowMs: 3600000 })` swept with the other windows. A transient storage error be
 | 6 | Every non-staff profile is every staff member's client | that is the API's model; no link table exists | if per-coach client lists come, the rules need a relation to join on |
 | 7 | `_prior`/`_unstamped` hidden from everyone but superusers | `forClient`; no staff route shows them | none known |
 | 8 | Trainer notes staff-only; programs staff-only; open slots to all clients | mirrors the API's views | a client sees past/far-ahead open slots (no personal data) |
-| 9 | `users.raw`/`data` hidden while on | they carry session and invite bookkeeping | apps read name/admin/email from the columns only |
+| 9 | `users.raw`/`data`/`googleId` hidden while on | they carry session and invite bookkeeping | apps read name/admin/email from the columns only |
 | 10 | Rules reset at every start, also off | "off" must be provably off | a hand-set rule is lost at restart |
 | 11 | Rules built from one pure table naming every collection | a new collection forces a decision (test) | none |
 | 12 | No nginx proxy for PocketBase; it gets its own domain | Coolify already does that (#2 docs, option B) | the PocketBase dashboard login is public while on: strong password, MFA |
