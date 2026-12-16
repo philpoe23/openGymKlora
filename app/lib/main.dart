@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import 'app_wiring.dart';
@@ -15,6 +16,8 @@ import 'ui/workout/workout_device.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Release builds then subset every Lucide font, not only the ones drawn (package README).
+  LucideIcons.forceCompileTimeTreeShaking();
   // The rest-over notification (Android channel "rest"); permission is asked on the first workout.
   unawaited(WorkoutDevice.instance.init());
   final store = buildAppStore();

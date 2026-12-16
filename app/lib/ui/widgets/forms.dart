@@ -3,6 +3,7 @@
 // (screens/form.dart). Nothing when there are none, or on a server from before the forms.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -70,9 +71,9 @@ class MyFormsCard extends StatelessWidget {
 }
 
 (Color, Color, IconData) _look(JMap form) {
-  if (form['last'] is! Map) return (K.rackRose, K.rackRoseInk, Icons.edit_note_rounded);
-  if (form['repeat'] == true) return (K.rackSky, K.rackSkyInk, Icons.event_repeat_rounded);
-  return (K.rackMint, K.rackMintInk, Icons.task_alt_rounded);
+  if (form['last'] is! Map) return (K.rackRose, K.rackRoseInk, LucideIcons.notebookPen);
+  if (form['repeat'] == true) return (K.rackSky, K.rackSkyInk, LucideIcons.calendarSync);
+  return (K.rackMint, K.rackMintInk, LucideIcons.circleCheck);
 }
 
 /// A form's row: its look, title and status line; a tap opens it.
@@ -102,7 +103,7 @@ class FormRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  jsString(form['title']),
+                  formText(form['title']),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontFamily: K.font, fontSize: 15, fontWeight: FontWeight.w500, color: s.ink),
@@ -113,7 +114,7 @@ class FormRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+          Icon(LucideIcons.chevronRight, color: s.inkSoft),
         ],
       ),
     );

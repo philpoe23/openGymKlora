@@ -70,7 +70,12 @@ void main() {
 
     Future<void> register(WidgetTester tester) async {
       await tapKey(tester, 'login-register-toggle');
-      await tester.enterText(find.byKey(const ValueKey('login-name')), 'Mia');
+      await tester.enterText(find.byKey(const ValueKey('login-first-name')), 'Mia');
+      await tester.enterText(find.byKey(const ValueKey('login-last-name')), 'Wong');
+      await tapKey(tester, 'login-dob');
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('login-phone')), '+47 912 34 567');
       await tester.enterText(find.byKey(const ValueKey('login-email')), 'mia@example.com');
       await tester.enterText(find.byKey(const ValueKey('login-password')), 'a-long-password-9');
       await tapKey(tester, 'login-submit');
@@ -86,7 +91,7 @@ void main() {
       await tapKey(tester, 'login-register-toggle');
       expect(find.textContaining('consultation'), findsOneWidget);
       await tapKey(tester, 'login-submit');
-      expect(find.text('Enter your name, your e-mail and a password.'), findsOneWidget);
+      expect(find.text('Enter your first and last name, your date of birth, your phone, your e-mail and a password.'), findsOneWidget);
       expect(server.requests, isEmpty);
 
       await tapKey(tester, 'login-register-toggle');
@@ -98,6 +103,12 @@ void main() {
       final sent = server.requests.firstWhere((r) => r.url.path == '/api/register/password');
       expect(sent.body, contains('"email":"mia@example.com"'));
       expect(sent.body, contains('"token":true'));
+      expect(sent.body, contains('"firstName":"Mia"'));
+      expect(sent.body, contains('"lastName":"Wong"'));
+      expect(sent.body, contains('"name":"Mia Wong"'));
+      expect(sent.body, contains('"phone":"+47 912 34 567"'));
+      expect(sent.body, matches(RegExp(r'"dob":"\d{4}-\d{2}-\d{2}"')));
+      expect(find.textContaining('null'), findsNothing);
     });
 
     testWidgets('an e-mail that already has an account says so', (tester) async {
@@ -188,6 +199,21 @@ void main() {
       expect(store.signedIn, isTrue);
       final login = server.requests.firstWhere((r) => r.url.path == '/api/login/google');
       expect(login.body, contains('"idToken":"g-ok"'));
+    });
+
+    testWidgets('"Create an account" offers Google too, above the e-mail sign-up', (tester) async {
+      final google = FakeGoogle();
+      final (server, store) = await pump(tester, google);
+      await tester.ensureVisible(find.byKey(const ValueKey('login-register-toggle')));
+      await tester.tap(find.byKey(const ValueKey('login-register-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('login-first-name')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.tap(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
+      expect(google.picks, 1);
+      expect(store.signedIn, isTrue);
+      expect(server.requests.any((r) => r.url.path == '/api/login/google'), isTrue);
     });
 
     testWidgets('"Sign in with a password" opens the password sign-in, which still works', (tester) async {

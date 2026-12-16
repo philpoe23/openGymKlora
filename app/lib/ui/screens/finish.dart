@@ -3,6 +3,7 @@
 // badges — then a check-in to the coach ("Finished Push — 18 sets, 4,520 kg", editable) and Done.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
@@ -108,7 +109,7 @@ class FinishScreen extends StatelessWidget {
       );
     }
 
-    return KBackdrop(child: Scaffold(backgroundColor: Colors.transparent,
+    return KBackdrop(child: Scaffold(backgroundColor: Colors.transparent,
       body: SafeArea(
         child: Column(
           children: [
@@ -121,7 +122,7 @@ class FinishScreen extends StatelessWidget {
                       width: 76,
                       height: 76,
                       decoration: BoxDecoration(color: s.accent, borderRadius: BorderRadius.circular(26)),
-                      child: Icon(Icons.emoji_events_rounded, color: s.onAccent, size: 40),
+                      child: Icon(LucideIcons.trophy, color: s.onAccent, size: 40),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -157,7 +158,7 @@ class FinishScreen extends StatelessWidget {
                       prRow(
                         key: ValueKey('pr-$id'),
                         id: id,
-                        icon: Icons.emoji_events_outlined,
+                        icon: LucideIcons.trophy,
                         kind: 'New PR',
                         detail: '${fmtNum(topOf(id))} $unit',
                       ),
@@ -165,7 +166,7 @@ class FinishScreen extends StatelessWidget {
                       prRow(
                         key: ValueKey('e1pr-${p['id']}'),
                         id: p['id'],
-                        icon: Icons.show_chart_rounded,
+                        icon: LucideIcons.chartSpline,
                         kind: 'Best est. 1RM ${fmtNum(p['est'])} $unit',
                         detail: '${fmtNum(p['w'])}×${jsString(p['r'])}${toNum(p['prev']) > 0 ? ' · was ${fmtNum(p['prev'])}' : ''}',
                       ),
@@ -218,7 +219,7 @@ class _CheckInButton extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.chat_bubble_outline_rounded, size: 20, color: s.accent),
+                Icon(LucideIcons.messageCircle, size: 20, color: s.accent),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
@@ -301,7 +302,7 @@ class _CheckInSheetState extends State<_CheckInSheet> {
           ),
         ],
         const SizedBox(height: 14),
-        KPrimaryButton(key: const ValueKey('checkin-send'), label: 'Send', icon: Icons.send_rounded, loading: _busy, onPressed: _send),
+        KPrimaryButton(key: const ValueKey('checkin-send'), label: 'Send', icon: LucideIcons.send, loading: _busy, onPressed: _send),
       ],
     );
   }

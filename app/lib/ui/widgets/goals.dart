@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/api.dart' show ApiError;
@@ -27,12 +28,12 @@ const _kinds = <(String, String, IconData?)>[
 ];
 
 (Color, Color, IconData) _look(String? kind, bool done) {
-  if (done) return (K.rackMint, K.rackMintInk, Icons.emoji_events_rounded);
+  if (done) return (K.rackMint, K.rackMintInk, LucideIcons.trophy);
   return switch (kind) {
-    'reps' => (K.rackLilac, K.rackLilacInk, Icons.repeat_rounded),
-    'hold' => (K.rackButter, K.rackButterInk, Icons.timer_outlined),
-    'cardio' => (K.rackSky, K.rackSkyInk, Icons.directions_run_rounded),
-    _ => (K.rackRose, K.rackRoseInk, Icons.fitness_center_rounded),
+    'reps' => (K.rackLilac, K.rackLilacInk, LucideIcons.repeat),
+    'hold' => (K.rackButter, K.rackButterInk, LucideIcons.timer),
+    'cardio' => (K.rackSky, K.rackSkyInk, LucideIcons.personStanding),
+    _ => (K.rackRose, K.rackRoseInk, LucideIcons.dumbbell),
   };
 }
 
@@ -76,7 +77,7 @@ class MyGoalsCard extends StatelessWidget {
                 KTintedButton(
                   key: const ValueKey('add-goal'),
                   label: 'Add goal',
-                  icon: Icons.add_rounded,
+                  icon: LucideIcons.plus,
                   small: true,
                   onPressed: () => showGoalSheet(context),
                 ),
@@ -187,7 +188,7 @@ class _GoalRow extends StatelessWidget {
         ),
         if (onTap != null) ...[
           const SizedBox(width: 4),
-          Padding(padding: const EdgeInsets.only(top: 10), child: Icon(Icons.chevron_right_rounded, color: s.inkSoft)),
+          Padding(padding: const EdgeInsets.only(top: 10), child: Icon(LucideIcons.chevronRight, color: s.inkSoft)),
         ],
       ],
     );
@@ -468,7 +469,7 @@ class _GoalSheetState extends State<_GoalSheet> {
                         style: TextStyle(fontFamily: K.font, fontSize: 15.5, fontWeight: FontWeight.w500, color: exLabel == null ? s.inkSoft : s.ink),
                       ),
                     ),
-                    Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+                    Icon(LucideIcons.chevronRight, color: s.inkSoft),
                   ],
                 ),
               ),
@@ -494,7 +495,7 @@ class _GoalSheetState extends State<_GoalSheet> {
                     KTintedButton(
                       key: const ValueKey('goal-add-date'),
                       label: 'Add a date',
-                      icon: Icons.calendar_today_rounded,
+                      icon: LucideIcons.calendar,
                       small: true,
                       onPressed: () => setState(() => _due = isoOf(DateTime.now().add(const Duration(days: 56)))),
                     )
@@ -503,7 +504,7 @@ class _GoalSheetState extends State<_GoalSheet> {
                     IconButton(
                       key: const ValueKey('goal-clear-date'),
                       tooltip: 'No date',
-                      icon: Icon(Icons.close_rounded, color: s.inkSoft, size: 20),
+                      icon: Icon(LucideIcons.x, color: s.inkSoft, size: 20),
                       onPressed: () => setState(() => _due = null),
                     ),
                   ],

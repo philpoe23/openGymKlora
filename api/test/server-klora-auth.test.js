@@ -110,6 +110,25 @@ test('a signup from the app is a client: no invite, never staff, and it is signe
   assert.notEqual(first.body.user.admin, true);
 });
 
+test('an app signup with first and last name, date of birth and phone keeps them all', async t => {
+  const { call } = await startServer(t);
+  const reg = body => call('POST', '/api/register/password', { body: { password: 'a-long-password-9', email: 'ola@example.com', token: true, ...body } });
+  assert.equal((await reg({ firstName: 'Ola', lastName: ' ' })).body.code, 'missing');
+  assert.equal((await reg({ firstName: 'Ola', lastName: 'Nordmann', phone: '+47 912 34 567' })).body.code, 'dob-invalid');
+  assert.equal((await reg({ firstName: 'Ola', lastName: 'Nordmann', dob: '1990-02-28' })).body.code, 'phone-invalid');
+  assert.equal((await reg({ firstName: 'Ola', lastName: 'Nordmann', dob: '1990-02-28', phone: '12-34' })).body.code, 'phone-invalid');
+  assert.equal((await reg({ firstName: 'Ola', lastName: 'Nordmann', dob: '1990-02-28', phone: 'call me 1234567' })).body.code, 'phone-invalid');
+  assert.equal((await reg({ firstName: 'Ola', lastName: 'Nordmann', dob: '2999-01-01' })).body.code, 'dob-invalid');
+  assert.equal((await reg({ firstName: 'Ola', lastName: 'Nordmann', dob: '1990-02-30' })).body.code, 'dob-invalid');
+  const r = await reg({ firstName: ' Ola ', lastName: 'Nordmann', dob: '1990-02-28', phone: ' +47 (912) 34-567 ', name: 'ignored' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([r.body.user.name, r.body.user.firstName, r.body.user.lastName, r.body.user.dob], ['Ola Nordmann', 'Ola', 'Nordmann', '1990-02-28']);
+  const me = await call('GET', '/api/me', { bearer: r.body.token });
+  assert.equal(me.body.user.dob, '1990-02-28');
+  assert.equal(me.body.user.lastName, 'Nordmann');
+  assert.equal(me.body.user.phone, '+47 (912) 34-567');
+});
+
 test('INVITE_ONLY still asks the app for a code', async t => {
   const { call } = await startServer(t, { env: { INVITE_ONLY: '1' } });
   const r = await call('POST', '/api/register/password', { body: { name: 'Mia', password: 'a-long-password-9', email: 'mia@example.com', token: true } });
@@ -148,6 +167,30 @@ test('Google sign-in links a client by e-mail, makes a new one, and never opens 
   assert.equal(r.body.code, 'staff-account');
   r = await call('POST', '/api/login/google', { body: { idToken: idToken({ aud: 'other-app' }) } });
   assert.equal(r.status, 401);
+});
+
+test('Google fills first and last name from the token, and "Finish your profile" sets the rest', async t => {
+  const { call } = await startServer(t);
+  let r = await call('POST', '/api/login/google', { body: { idToken: idToken({ sub: 'g-nina', email: 'nina@example.com', name: 'Nina New', given_name: 'Nina', family_name: 'New' }) } });
+  assert.deepEqual([r.body.user.firstName, r.body.user.lastName, r.body.user.dob], ['Nina', 'New', undefined]);
+  const nina = r.body.token;
+  r = await call('POST', '/api/login/google', { body: { idToken: idToken({ given_name: 'Sammy', family_name: 'G' }) } });
+  assert.equal(r.body.user.firstName, 'Sammy', 'a linked profile without names gets them');
+  const sam = r.body.token;
+
+  const profile = { firstName: 'Nina', lastName: 'Newer', dob: '1991-03-04', phone: '+61 400 000 000' };
+  assert.equal((await call('POST', '/api/me/profile', { body: profile })).status, 401);
+  assert.equal((await call('POST', '/api/me/profile', { bearer: nina, body: { ...profile, phone: '12' } })).body.code, 'phone-invalid');
+  assert.equal((await call('POST', '/api/me/profile', { bearer: nina, body: { ...profile, dob: '' } })).body.code, 'dob-invalid');
+  assert.equal((await call('POST', '/api/me/profile', { bearer: nina, body: { ...profile, lastName: '' } })).body.code, 'missing');
+  r = await call('POST', '/api/me/profile', { bearer: nina, body: profile });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const me = (await call('GET', '/api/me', { bearer: nina })).body.user;
+  assert.deepEqual([me.name, me.lastName, me.dob, me.phone], ['Nina Newer', 'Newer', '1991-03-04', '+61 400 000 000']);
+  // Sam signs in with a password by his name: that name stays.
+  r = await call('POST', '/api/me/profile', { bearer: sam, body: profile });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.user.name, r.body.user.firstName], ['Sam', 'Nina']);
 });
 
 test('exercise videos: staff set and clear them, everyone signed in reads them', async t => {

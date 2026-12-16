@@ -204,7 +204,7 @@ test('onboarding: the starting forms, in order; sent, the client is onboarded an
   // The agreement's ticks must be ticked.
   r = await call(CLIENT, 'POST', '/api/client/form/submit', { formId: agreement.id, answers: { agreed: true, adult: false, accurate: true, signature: 'Sam Lee' } });
   assert.equal(r.status, 400);
-  r = await call(CLIENT, 'POST', '/api/client/form/submit', { formId: consult.id, answers: { name: 'Sam Lee', dob: '1970-01-02', sex: 'Male', emName: 'Jo', emPhone: '0400' } });
+  r = await call(CLIENT, 'POST', '/api/client/form/submit', { formId: consult.id, answers: { firstName: 'Sam', lastName: 'Lee', dob: '1970-01-02', sex: 'Male', emName: 'Jo', emPhone: '0400' } });
   assert.equal(r.status, 200);
   assert.equal(r.body.onboarded, false);
   const no = Object.fromEntries(['s1', 's2', 's3', 's4', 's5', 's6'].map(k => [k, false]));

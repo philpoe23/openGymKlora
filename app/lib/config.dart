@@ -23,10 +23,10 @@ const String kDefaultServer = String.fromEnvironment('KLORA_SERVER', defaultValu
 /// The "Web application" OAuth client id — the SAME id the Klora server lists first in its
 /// GOOGLE_CLIENT_IDS. Android needs it (the Google account's ID token is issued for it, so the
 /// server accepts it); iOS sends it too.
-const String kGoogleWebClientId = String.fromEnvironment('KLORA_GOOGLE_WEB_CLIENT_ID', defaultValue: '');
+const String kGoogleWebClientId = String.fromEnvironment('KLORA_GOOGLE_WEB_CLIENT_ID', defaultValue: '714049815918-almaeu6ce8ld94sovekeuaffb7ro3m66.apps.googleusercontent.com');
 
-/// The "iOS" OAuth client id (bundle id fit.klora.kloraApp). Needed on iPhone only; it also goes
+/// The "iOS" OAuth client id (bundle id klora.emeraldapps.com.au). Needed on iPhone only; it also goes
 /// in ios/Runner/Info.plist (GIDClientID and the reversed id URL scheme) and in the server's
 /// GOOGLE_CLIENT_IDS. The Android client id is never typed anywhere: Google recognises the app
 /// by its package name and signing certificate.
-const String kGoogleIosClientId = String.fromEnvironment('KLORA_GOOGLE_IOS_CLIENT_ID', defaultValue: '');
+const String kGoogleIosClientId = String.fromEnvironment('KLORA_GOOGLE_IOS_CLIENT_ID', defaultValue: '714049815918-t5pqi20lqmqu0mf8jdshkst3b7ldd1rs.apps.googleusercontent.com');

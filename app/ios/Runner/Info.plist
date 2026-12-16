@@ -19,7 +19,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>klora_app</string>
+	<string>Klora</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -32,7 +32,7 @@
 	     GIDClientID: the iOS OAuth client id from the Google Cloud console, the same value as
 	     kGoogleIosClientId in lib/config.dart. Replace the placeholder below. -->
 	<key>GIDClientID</key>
-	<string>YOUR_IOS_CLIENT_ID.apps.googleusercontent.com</string>
+	<string>714049815918-t5pqi20lqmqu0mf8jdshkst3b7ldd1rs.apps.googleusercontent.com</string>
 	<!-- Google hands the signed-in account back to the app through this URL scheme: the iOS client
 	     id written backwards ("iOS URL scheme" on the client's page in the Google Cloud console),
 	     e.g. com.googleusercontent.apps.1234567890-abc123. Replace the placeholder below. -->
@@ -43,7 +43,7 @@
 			<string>Editor</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>com.googleusercontent.apps.YOUR_IOS_CLIENT_ID</string>
+				<string>com.googleusercontent.apps.714049815918-t5pqi20lqmqu0mf8jdshkst3b7ldd1rs</string>
 			</array>
 		</dict>
 	</array>

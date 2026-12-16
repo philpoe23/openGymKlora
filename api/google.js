@@ -45,7 +45,7 @@ export function createKeyStore({ fetchImpl = globalThis.fetch, url = JWKS_URL, n
 }
 
 /**
- * The checked claims of `idToken`: `{ sub, email, name, picture }`. Throws GoogleTokenError.
+ * The checked claims of `idToken`: `{ sub, email, name, givenName, familyName, picture }`. Throws GoogleTokenError.
  * @param {string} idToken
  * @param {{ audiences: string[], keys: { get(kid: string): Promise<crypto.KeyObject|null> }, now?: () => number }} opts
  */
@@ -73,6 +73,8 @@ export async function verifyIdToken(idToken, { audiences, keys, now = Date.now }
     sub: claims.sub,
     email: claims.email.trim().toLowerCase(),
     name: typeof claims.name === 'string' ? claims.name.trim() : '',
+    givenName: typeof claims.given_name === 'string' ? claims.given_name.trim() : '',
+    familyName: typeof claims.family_name === 'string' ? claims.family_name.trim() : '',
     picture: typeof claims.picture === 'string' ? claims.picture : ''
   };
 }

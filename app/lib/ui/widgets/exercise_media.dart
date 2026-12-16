@@ -15,6 +15,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
@@ -94,7 +95,7 @@ class TrainerVideoCard extends StatelessWidget {
             height: height,
             decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(K.radiusSm)),
             alignment: Alignment.center,
-            child: Icon(Icons.play_circle_fill_rounded, color: ink, size: height * 0.5),
+            child: Icon(LucideIcons.circlePlay, color: ink, size: height * 0.5),
           ),
         ),
       );
@@ -121,7 +122,7 @@ class TrainerVideoCard extends StatelessWidget {
                       width: 56,
                       height: 56,
                       decoration: BoxDecoration(color: s.accent, shape: BoxShape.circle),
-                      child: Icon(Icons.play_arrow_rounded, color: s.onAccent, size: 34),
+                      child: Icon(LucideIcons.play, color: s.onAccent, size: 34),
                     ),
                     const SizedBox(height: 10),
                     const Text(
@@ -142,7 +143,7 @@ class TrainerVideoCard extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(width: 4),
-                          Icon(Icons.open_in_new_rounded, size: 13, color: ink.withValues(alpha: 0.8)),
+                          Icon(LucideIcons.externalLink, size: 13, color: ink.withValues(alpha: 0.8)),
                         ],
                       ),
                     ],
@@ -162,7 +163,7 @@ class TrainerVideoCard extends StatelessWidget {
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.menu_book_rounded, color: Colors.white, size: 14),
+                          Icon(LucideIcons.bookOpen, color: Colors.white, size: 14),
                           SizedBox(width: 5),
                           Text(
                             'How to',
@@ -323,7 +324,7 @@ class _ExerciseDemoState extends State<ExerciseDemo> {
     final tile = Container(
       color: s.slab2,
       alignment: Alignment.center,
-      child: Icon(Icons.fitness_center_rounded, color: s.inkSoft, size: 32),
+      child: Icon(LucideIcons.dumbbell, color: s.inkSoft, size: 32),
     );
     final still = _stillFailed
         ? tile
@@ -364,7 +365,7 @@ class _ExerciseDemoState extends State<ExerciseDemo> {
                     right: 8,
                     bottom: 8,
                     child: Icon(
-                      _paused ? Icons.play_circle_fill_rounded : Icons.pause_circle_filled_rounded,
+                      _paused ? LucideIcons.circlePlay : LucideIcons.circlePause,
                       color: Colors.black38,
                       size: 26,
                     ),
@@ -379,7 +380,7 @@ class _ExerciseDemoState extends State<ExerciseDemo> {
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.menu_book_rounded, color: Colors.white, size: 14),
+                          Icon(LucideIcons.bookOpen, color: Colors.white, size: 14),
                           SizedBox(width: 5),
                           Text(
                             'How to',

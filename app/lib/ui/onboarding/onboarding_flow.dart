@@ -5,6 +5,7 @@
 // screening's read-out (see a doctor first; how active they are) when the server gives one.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -82,10 +83,10 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
 
 /// What a form is about, by the built-in it started as.
 IconData _iconOf(JMap form) => switch (form['builtin']) {
-  'consultation' => Icons.favorite_rounded,
-  'screening' => Icons.monitor_heart_rounded,
-  'agreement' => Icons.draw_rounded,
-  _ => Icons.assignment_rounded,
+  'consultation' => LucideIcons.heart,
+  'screening' => LucideIcons.heartPulse,
+  'agreement' => LucideIcons.signature,
+  _ => LucideIcons.clipboardList,
 };
 
 class _Welcome extends StatelessWidget {
@@ -137,8 +138,8 @@ class _Welcome extends StatelessWidget {
                                     key: ValueKey('onboarding-bullet-${f['id']}'),
                                     icon: _iconOf(f),
                                     rack: i % 4 + 1,
-                                    title: jsString(f['title']).trim(),
-                                    body: jsString(f['description']).trim(),
+                                    title: formText(f['title']).trim(),
+                                    body: formText(f['description']).trim(),
                                   ),
                                 ],
                               ],
@@ -167,7 +168,7 @@ class _Welcome extends StatelessWidget {
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(kGutter, 6, kGutter, 14),
-                    child: KPrimaryButton(key: const ValueKey('onboarding-start'), label: 'Let’s start', icon: Icons.arrow_forward_rounded, onPressed: onStart),
+                    child: KPrimaryButton(key: const ValueKey('onboarding-start'), label: 'Let’s start', icon: LucideIcons.arrowRight, onPressed: onStart),
                   ),
                 ],
               ),
@@ -256,7 +257,7 @@ class _Done extends StatelessWidget {
                         width: 72,
                         height: 72,
                         decoration: const BoxDecoration(color: K.rackMint, shape: BoxShape.circle),
-                        child: const Icon(Icons.check_rounded, size: 38, color: K.rackMintInk),
+                        child: const Icon(LucideIcons.check, size: 38, color: K.rackMintInk),
                       ),
                     ),
                     const SizedBox(height: 18),
@@ -275,7 +276,7 @@ class _Done extends StatelessWidget {
                     if (seekGuidance) ...[
                       const Notice(
                         key: ValueKey('onboarding-guidance'),
-                        icon: Icons.local_hospital_rounded,
+                        icon: LucideIcons.hospital,
                         rack: 4,
                         text:
                             'Before you start: please get the OK from your doctor or an allied health professional, because of your '
@@ -286,7 +287,7 @@ class _Done extends StatelessWidget {
                     if (minutes != null) ...[
                       Notice(
                         key: const ValueKey('onboarding-minutes'),
-                        icon: Icons.directions_walk_rounded,
+                        icon: LucideIcons.footprints,
                         rack: build ? 2 : 1,
                         text: build
                             ? 'You do about $minutes weighted minutes a week. Light to moderate exercise is the place to start, building up slowly.'
@@ -304,7 +305,7 @@ class _Done extends StatelessWidget {
                     KPrimaryButton(
                       key: const ValueKey('onboarding-done-button'),
                       label: 'Start training',
-                      icon: Icons.arrow_forward_rounded,
+                      icon: LucideIcons.arrowRight,
                       onPressed: onDone,
                     ),
                   ],

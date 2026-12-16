@@ -306,6 +306,45 @@ paths:
                   token: { type: string, description: 'Bearer sessions past half their lifetime only: the renewed token.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/me/profile:
+    post:
+      tags: [auth]
+      operationId: setMyProfile
+      summary: Finish the profile (first and last name, date of birth, phone)
+      description: |
+        What the app's "Finish your profile" step sends, for a profile made by Google sign-in or
+        before sign-up asked for these. Checked as at `POST /api/register/password`. `name`
+        becomes "First Last", except on a profile that signs in with its name (a password):
+        that one keeps its name.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [firstName, lastName, dob, phone]
+              properties:
+                firstName: { type: string, maxLength: 30 }
+                lastName: { type: string, maxLength: 30 }
+                dob: { type: string, format: date, description: YYYY-MM-DD, not in the future. }
+                phone: { type: string, maxLength: 30, description: 7–20 digits, an optional leading +, spaces, dashes, dots and parens. }
+            example: { firstName: "Ada", lastName: "Lovelace", dob: "1990-12-10", phone: "+44 20 7946 0958" }
+      responses:
+        '200':
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/SessionUser' }
+        '400':
+          description: A name is `missing`, or `dob-invalid`, or `phone-invalid`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /api/logout:
     post:
       tags: [auth]
@@ -514,8 +553,9 @@ paths:
         empty one is refused with `400 email-required`, one that is not an address with `400
         email-invalid`, one that is in use with `409 email-taken`. The last is asked only after the
         hash and the second invite check, so without a valid code it is never answered,
-        which counts against the caller's address like a wrong invite code. **Not**
-        CSRF-exempt.
+        which counts against the caller's address like a wrong invite code. The app sends
+        `firstName` and `lastName` (`name` becomes "First Last"), and with them `dob` and `phone`
+        are required too; an older client sends only `name`. **Not** CSRF-exempt.
       security: []
       requestBody:
         required: true
@@ -523,14 +563,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, password, email]
+              required: [password, email]
               properties:
-                name: { type: string, maxLength: 40 }
+                name: { type: string, maxLength: 40, description: Required unless firstName and lastName are given. }
+                firstName: { type: string, maxLength: 30 }
+                lastName: { type: string, maxLength: 30 }
+                dob: { type: string, format: date, description: "Date of birth, YYYY-MM-DD, not in the future (required with firstName/lastName; refused with `400 dob-invalid`)." }
+                phone: { type: string, maxLength: 30, description: "Phone: 7–20 digits, an optional leading +, spaces, dashes, dots and parens (required with firstName/lastName; refused with `400 phone-invalid`)." }
                 password: { type: string, minLength: 8, maxLength: 256 }
                 code: { type: string, description: Invite code (INVITE_ONLY only). }
                 email: { type: string, maxLength: 254, description: Sign-in e-mail (required). }
                 token: { type: boolean, description: "The phone app sends `true`: the profile is a client (never staff, also with STAFF_ONLY_WEB, whose invite rule does not apply), and the answer carries the session as `token`." }
-            example: { name: "Ada", password: "correct horse battery staple", email: "ada@example.com", code: "3F9C21A07B54D688" }
+            example: { firstName: "Ada", lastName: "Lovelace", dob: "1990-12-10", phone: "+44 20 7946 0958", password: "correct horse battery staple", email: "ada@example.com", code: "3F9C21A07B54D688" }
       responses:
         '200':
           description: Registered and signed in. The session cookie is set.
@@ -548,7 +592,7 @@ paths:
           description: >-
             The password breaks the policy with `too-short` (under 8 characters), `too-long`
             (over 256) or `too-common`; a field is `missing`; `email-required`: no `email`
-            given; or `email-invalid`: the `email` given is not an e-mail address.
+            given; `email-invalid`: the `email` given is not an e-mail address; `dob-invalid`; or `phone-invalid`.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -3857,6 +3901,10 @@ components:
         needsEmail:
           type: boolean
           description: Present (true) only when the profile has no e-mail yet; the app asks for one (POST /api/account/email).
+        firstName: { type: string, description: Present when the profile was made with a first and last name. }
+        lastName: { type: string }
+        dob: { type: string, format: date, description: Date of birth (YYYY-MM-DD), when given at sign-up. }
+        phone: { type: string, description: Phone number, when given at sign-up. }
       example: { id: "Zk3q9XyPbA2LmN0v", name: "Ada", admin: false }
 
     # ------------------------------------------------------------------ state sync

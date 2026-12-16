@@ -23,7 +23,8 @@ const reject = async (p, reason) => {
 test('a good token gives its claims, e-mail folded', async () => {
   const { f } = fakeFetch();
   const keys = createKeyStore({ fetchImpl: f });
-  assert.deepEqual(await verifyIdToken(sign(good()), { audiences: [AUD], keys }), { sub: '1234', email: 'sam@example.com', name: 'Sam Lee', picture: '' });
+  assert.deepEqual(await verifyIdToken(sign(good()), { audiences: [AUD], keys }), { sub: '1234', email: 'sam@example.com', name: 'Sam Lee', givenName: '', familyName: '', picture: '' });
+  assert.equal((await verifyIdToken(sign(good({ given_name: ' Sam ', family_name: 'Lee' })), { audiences: [AUD], keys })).givenName, 'Sam');
 });
 
 test('wrong audience, issuer, expiry, unverified e-mail, bad signature and alg are refused', async () => {

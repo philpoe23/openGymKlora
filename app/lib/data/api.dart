@@ -119,11 +119,22 @@ class Api {
     return r;
   }
 
-  /// POST /api/register/password `{name, email, password, token: true}` → `{user, token}`: a new
-  /// client profile, signed in.
-  Future<JMap> registerPassword(String name, String email, String password) async {
+  /// POST /api/register/password `{firstName, lastName, dob, phone, name, email, password, token: true}`
+  /// → `{user, token}`: a new client profile, signed in. `name` ("First Last") is for a server
+  /// from before the split name.
+  Future<JMap> registerPassword(String firstName, String lastName, String dob, String phone, String email, String password) async {
     final r = await _send('POST', '/api/register/password',
-        body: {'name': name, 'email': email, 'password': password, 'token': true}, auth: false);
+        body: {
+          'firstName': firstName,
+          'lastName': lastName,
+          'dob': dob,
+          'phone': phone,
+          'name': '$firstName $lastName'.trim(),
+          'email': email,
+          'password': password,
+          'token': true,
+        },
+        auth: false);
     if (r['token'] is! String || r['user'] is! Map) {
       throw ApiError(200, 'bad-response', 'This server does not support creating an account in the app yet.', r);
     }
@@ -175,6 +186,11 @@ class Api {
   /// 400 `email-invalid`, 409 `email-taken`, 403 `current-wrong`.
   Future<JMap> addEmail(String email, String current) =>
       _send('POST', '/api/account/email', body: {'email': email.trim(), 'current': current});
+
+  /// POST /api/me/profile `{firstName, lastName, dob, phone}` → `{user}`: "Finish your profile".
+  /// Refusals: 400 `missing`, `dob-invalid`, `phone-invalid`.
+  Future<JMap> saveProfile(String firstName, String lastName, String dob, String phone) =>
+      _send('POST', '/api/me/profile', body: {'firstName': firstName, 'lastName': lastName, 'dob': dob, 'phone': phone});
 
   /// POST /api/logout. With a Bearer token there is nothing for the server to clear (the token
   /// is not revocable on its own); the call only records the sign-out in the audit log.

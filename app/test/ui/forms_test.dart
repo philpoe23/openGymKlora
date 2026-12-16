@@ -345,6 +345,51 @@ void main() {
       await tester.pumpAndSettle(const Duration(seconds: 4));
     });
 
+    testWidgets('a field without a help shows no "null"; name and birth date come from the account', (tester) async {
+      final server = formServer([
+        {
+          'id': 'c',
+          'title': 'Client consultation',
+          'repeat': false,
+          'updated': 1,
+          'last': null,
+          'fields': [
+            {'id': 'firstName', 'type': 'short', 'label': 'First name', 'required': true},
+            {'id': 'lastName', 'type': 'short', 'label': 'Last name', 'required': true},
+            {'id': 'dob', 'type': 'date', 'label': 'Date of birth', 'required': true, 'role': 'dob'},
+            {'id': 'phone', 'type': 'short', 'label': 'Phone'},
+          ],
+        },
+      ]);
+      final store = await pumpHome(tester, server);
+      store.user = {...?store.user, 'firstName': 'Ana', 'lastName': 'Silva', 'dob': '1990-05-06', 'phone': '+351 912 345 678'};
+      await tester.ensureVisible(find.byKey(const ValueKey('form-c')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('form-c')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('null'), findsNothing);
+      expect(inField('firstName', find.text('Ana')), findsOneWidget);
+      expect(inField('lastName', find.text('Silva')), findsOneWidget);
+      expect(inField('dob', find.text('6 May 1990')), findsOneWidget);
+      expect(inField('phone', find.byType(TextField)), findsOneWidget);
+      expect(tester.widget<TextField>(inField('phone', find.byType(TextField))).controller!.text, '+351 912 345 678');
+    });
+
+    test('formText and accountPrefill', () {
+      expect(formText(null), '');
+      expect(formText('Hi'), 'Hi');
+      final me = {'firstName': ' Ana ', 'lastName': 'Silva', 'dob': '1990-05-06', 'name': 'Ana Silva'};
+      expect(accountPrefill({'id': 'firstName', 'type': 'short'}, me), 'Ana');
+      expect(accountPrefill({'id': 'lastName', 'type': 'short'}, me), 'Silva');
+      expect(accountPrefill({'id': 'born', 'type': 'date', 'role': 'dob'}, me), '1990-05-06');
+      expect(accountPrefill({'id': 'phone', 'type': 'short'}, {'phone': '+44 20 7946 0958'}), '+44 20 7946 0958');
+      expect(accountPrefill({'id': 'name', 'type': 'short'}, me), isNull, reason: 'only the fields it knows');
+      expect(accountPrefill({'id': 'firstName', 'type': 'long'}, me), isNull);
+      expect(accountPrefill({'id': 'dob', 'type': 'date'}, {'dob': 'yesterday'}), isNull);
+      expect(accountPrefill({'id': 'firstName', 'type': 'short'}, null), isNull);
+      expect(accountPrefill({'id': 'firstName', 'type': 'short'}, {'firstName': null}), isNull);
+    });
+
     test('paragraphsOf', () {
       expect(paragraphsOf('One.\n\nTwo.\r\n\r\nThree.\n  \nFour.\nstill four.'), ['One.', 'Two.', 'Three.', 'Four.\nstill four.']);
       expect(paragraphsOf('\n\n'), isEmpty);

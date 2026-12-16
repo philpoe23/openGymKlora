@@ -4,6 +4,7 @@
 // with the warm-ups muted.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -87,7 +88,7 @@ class HistoryScreen extends StatelessWidget {
                 'History',
                 subtitle: total == 0 ? null : '$total ${total == 1 ? 'workout' : 'workouts'}',
                 padding: const EdgeInsets.fromLTRB(kGutter, 12, kGutter, 4),
-                leading: KIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
+                leading: KIconButton(icon: LucideIcons.arrowLeft, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
               ),
             ),
             if (weeks.isEmpty)
@@ -97,7 +98,7 @@ class HistoryScreen extends StatelessWidget {
                   padding: EdgeInsets.only(bottom: bottom),
                   child: const Center(
                     child: KEmpty(
-                      icon: Icons.history_rounded,
+                      icon: LucideIcons.history,
                       title: 'No workouts yet',
                       body: 'Your first finished workout will land here.',
                       rackIndex: 2,
@@ -236,7 +237,7 @@ class WorkoutDetailScreen extends StatelessWidget {
               children: [
                 const Padding(
                   padding: EdgeInsets.only(left: 4, bottom: 8),
-                  child: Align(alignment: Alignment.centerLeft, child: KChip('Superset', rackIndex: 1, icon: Icons.link_rounded)),
+                  child: Align(alignment: Alignment.centerLeft, child: KChip('Superset', rackIndex: 1, icon: LucideIcons.link)),
                 ),
                 for (final i in u) ...[entryCard(i as int), if (i != u.last) const SizedBox(height: 8)],
               ],
@@ -254,7 +255,7 @@ class WorkoutDetailScreen extends StatelessWidget {
               name,
               subtitle: date,
               padding: const EdgeInsets.fromLTRB(0, 12, 0, 18),
-              leading: KIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
+              leading: KIconButton(icon: LucideIcons.arrowLeft, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
             ),
             Row(
               children: [
@@ -275,14 +276,14 @@ class WorkoutDetailScreen extends StatelessWidget {
                     KChip(
                       prs.length == 1 ? 'A personal record' : '${prs.length} personal records',
                       rackIndex: 3,
-                      icon: Icons.emoji_events_rounded,
+                      icon: LucideIcons.trophy,
                     ),
-                  if (bw is num) KChip('Body weight ${fmtNum(bw)} $unit', rackIndex: 4, icon: Icons.monitor_weight_outlined),
+                  if (bw is num) KChip('Body weight ${fmtNum(bw)} $unit', rackIndex: 4, icon: LucideIcons.scale),
                 ],
               ),
             ],
             if (entries.isEmpty)
-              const KEmpty(icon: Icons.fitness_center_rounded, title: 'Nothing logged', body: 'This session has no exercises.')
+              const KEmpty(icon: LucideIcons.dumbbell, title: 'Nothing logged', body: 'This session has no exercises.')
             else if (grouped)
               for (final g in sections) ...[
                 _SectionTitle(

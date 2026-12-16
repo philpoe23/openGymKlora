@@ -6,6 +6,7 @@
 // body weight (Home has it) and the plan-volume editor.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -62,13 +63,13 @@ class _StatsScreenState extends State<StatsScreen> {
             KHeader(
               'Stats',
               subtitle: 'Your progress',
-              trailing: empty ? null : KIconButton(icon: Icons.history_rounded, tooltip: 'History', onPressed: () => openHistory(context)),
+              trailing: empty ? null : KIconButton(icon: LucideIcons.history, tooltip: 'History', onPressed: () => openHistory(context)),
             ),
             if (empty)
               const Padding(
                 padding: EdgeInsets.only(top: 48),
                 child: KEmpty(
-                  icon: Icons.insights_rounded,
+                  icon: LucideIcons.chartLine,
                   title: 'Nothing to chart yet',
                   body: 'Your progress shows up here after your first workout.',
                   rackIndex: 0,
@@ -138,7 +139,7 @@ class _StatsScreenState extends State<StatsScreen> {
         const KSectionLabel('Muscles this week'),
         _MusclesCard(S: S),
         const SizedBox(height: 22),
-        KTintedButton(label: 'See all workouts', trailingIcon: Icons.chevron_right_rounded, expand: true, onPressed: () => openHistory(context)),
+        KTintedButton(label: 'See all workouts', trailingIcon: LucideIcons.chevronRight, expand: true, onPressed: () => openHistory(context)),
         const SizedBox(height: 8),
       ],
     );
@@ -380,7 +381,7 @@ class _ExerciseCard extends StatelessWidget {
             if (ids.length > 1)
               _Pill(
                 'Search',
-                icon: Icons.search_rounded,
+                icon: LucideIcons.search,
                 selected: false,
                 onTap: () async {
                   final id = await _searchSheet(context, ids);
@@ -483,7 +484,7 @@ class _SearchSheetState extends State<_SearchSheet> {
                 child: TextField(
                   autofocus: false,
                   onChanged: (v) => setState(() => _q = v),
-                  decoration: const InputDecoration(hintText: 'Search', prefixIcon: Icon(Icons.search_rounded)),
+                  decoration: const InputDecoration(hintText: 'Search', prefixIcon: Icon(LucideIcons.search)),
                 ),
               ),
               const SizedBox(height: 8),
@@ -538,7 +539,7 @@ class _RecordTile extends StatelessWidget {
             width: 44,
             height: 44,
             decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(14)),
-            child: Icon(Icons.emoji_events_rounded, color: ink, size: 22),
+            child: Icon(LucideIcons.trophy, color: ink, size: 22),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -561,7 +562,7 @@ class _RecordTile extends StatelessWidget {
               ],
             ),
           ),
-          Icon(Icons.chevron_right_rounded, color: s.inkSoft, size: 22),
+          Icon(LucideIcons.chevronRight, color: s.inkSoft, size: 22),
         ],
       ),
     );
@@ -604,7 +605,7 @@ class _ConsistencyCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (streak > 0) KChip(streak == 1 ? '1 week streak' : '$streak week streak', rackIndex: 2, icon: Icons.local_fire_department_rounded),
+              if (streak > 0) KChip(streak == 1 ? '1 week streak' : '$streak week streak', rackIndex: 2, icon: LucideIcons.flame),
             ],
           ),
           const SizedBox(height: 4),

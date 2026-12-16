@@ -56,6 +56,7 @@ dependencies:
   url_launcher: ^6.3.3
   # Progress photos (ui/screens/photos.dart): camera or library, shrunk to a JPEG on the phone.
   image_picker: ^1.2.4
+  lucide_icons_flutter: ^4.0.5
 
 dev_dependencies:
   flutter_test:

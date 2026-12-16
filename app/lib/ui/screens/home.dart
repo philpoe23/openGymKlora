@@ -6,6 +6,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -102,7 +103,7 @@ class HomeScreen extends StatelessWidget {
               name == null ? greeting : '$greeting, $name',
               subtitle: '${DAYN[jsDay(now)]} ${now.day} ${MONTHS_LONG[now.month - 1]}',
               trailing: KIconButton(
-                icon: Icons.settings_rounded,
+                icon: LucideIcons.settings,
                 tooltip: 'Settings',
                 onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
               ),
@@ -169,7 +170,7 @@ class DayLine extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.auto_awesome_rounded, size: 15, color: ink),
+          Icon(LucideIcons.sparkles, size: 15, color: ink),
           const SizedBox(width: 8),
           Flexible(
             child: Text(
@@ -216,11 +217,11 @@ class _TodayCard extends StatelessWidget {
         : _TodayState.rest;
 
     final (fill, ink, icon) = switch (state) {
-      _TodayState.live => (K.rackPeach, K.rackPeachInk, Icons.play_arrow_rounded),
-      _TodayState.done => (K.rackMint, K.rackMintInk, Icons.check_rounded),
-      _TodayState.go => (K.rackRose, K.rackRoseInk, Icons.fitness_center_rounded),
-      _TodayState.rest => (K.rackLilac, K.rackLilacInk, Icons.bedtime_rounded),
-      _TodayState.empty => (K.rackLilac, K.rackLilacInk, Icons.assignment_outlined),
+      _TodayState.live => (K.rackPeach, K.rackPeachInk, LucideIcons.play),
+      _TodayState.done => (K.rackMint, K.rackMintInk, LucideIcons.check),
+      _TodayState.go => (K.rackRose, K.rackRoseInk, LucideIcons.dumbbell),
+      _TodayState.rest => (K.rackLilac, K.rackLilacInk, LucideIcons.moonStar),
+      _TodayState.empty => (K.rackLilac, K.rackLilacInk, LucideIcons.clipboardList),
     };
 
     final d = DateTime.now();
@@ -275,7 +276,7 @@ class _TodayCard extends StatelessWidget {
                   for (var i = 0; i < exercises.length && i < max; i++)
                     groups[i] == null
                         ? KChip(exName(exercises[i]), rackIndex: i)
-                        : KChip('${supersetLetter(groups[i]!)} · ${exName(exercises[i])}', rackIndex: groups[i]!, icon: Icons.link_rounded),
+                        : KChip('${supersetLetter(groups[i]!)} · ${exName(exercises[i])}', rackIndex: groups[i]!, icon: LucideIcons.link),
                   if (exercises.length > max) _MoreChip('+${exercises.length - max} more'),
                 ],
               ),
@@ -316,29 +317,29 @@ class _TodayCard extends StatelessWidget {
     final Widget action = switch (state) {
       _TodayState.live => KPrimaryButton(
         label: truthy(active!['editingWorkoutId']) ? 'Back to editing' : 'Resume workout',
-        icon: Icons.play_arrow_rounded,
+        icon: LucideIcons.play,
         onPressed: () => startWorkout(context),
       ),
       _TodayState.go => KPrimaryButton(
         label: 'Start workout',
-        icon: Icons.play_arrow_rounded,
+        icon: LucideIcons.play,
         onPressed: () => startWorkout(context, routineIds: effectiveRoutineIds(S, today).map(jsString).toList()),
       ),
       _TodayState.done => KTintedButton(
         label: 'Start another',
-        icon: Icons.add_rounded,
+        icon: LucideIcons.plus,
         small: true,
         onPressed: () => startWorkout(context, routineIds: const []),
       ),
       _TodayState.rest => KTintedButton(
         label: 'Train anyway',
-        icon: Icons.bolt_rounded,
+        icon: LucideIcons.zap,
         small: true,
         onPressed: () => startWorkout(context, routineIds: const []),
       ),
       _TodayState.empty => KTintedButton(
         label: 'Open Coach',
-        trailingIcon: Icons.chevron_right_rounded,
+        trailingIcon: LucideIcons.chevronRight,
         small: true,
         onPressed: () => ShellNav.maybeOf(context)?.goTo(_coachTab),
       ),
@@ -480,7 +481,7 @@ class _CoachNudgeState extends State<_CoachNudge> {
             ),
             const KChip('New', hot: true),
             const SizedBox(width: 4),
-            const Icon(Icons.chevron_right_rounded, color: ink),
+            const Icon(LucideIcons.chevronRight, color: ink),
           ],
         ),
       ),
@@ -537,7 +538,7 @@ class _WeekCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Icon(Icons.local_fire_department_rounded, color: streak > 0 ? K.rackPeachInk : s.slab3, size: 22),
+                    Icon(LucideIcons.flame, color: streak > 0 ? K.rackPeachInk : s.slab3, size: 22),
                   ],
                 ),
               ),
@@ -646,7 +647,7 @@ class _WeightCard extends StatelessWidget {
               KTintedButton(
                 key: const ValueKey('log-weight'),
                 label: 'Log',
-                icon: Icons.add_rounded,
+                icon: LucideIcons.plus,
                 small: true,
                 onPressed: () => showWeighInSheet(context),
               ),
@@ -675,7 +676,7 @@ class _WeightCard extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(delta > 0 ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded, size: 13, color: s.ink),
+                          Icon(delta > 0 ? LucideIcons.arrowUp : LucideIcons.arrowDown, size: 13, color: s.ink),
                           const SizedBox(width: 2),
                           Text(fmtNum(delta.abs()), style: TextStyle(fontFamily: K.font, fontSize: 13, fontWeight: FontWeight.w600, color: s.ink)),
                         ],
@@ -705,7 +706,7 @@ class _WeightCard extends StatelessWidget {
                       ? 'Goal ${fmtNum(target)} $unit · reached!'
                       : 'Goal ${fmtNum(target)} $unit · ${fmtNum((target - w).abs())} $unit to ${target > w ? 'gain' : 'lose'}',
                   rackIndex: 3,
-                  icon: Icons.flag_rounded,
+                  icon: LucideIcons.flag,
                 ),
               ),
             ],
@@ -801,7 +802,7 @@ class _WeighInSheetState extends State<_WeighInSheet> {
               const SizedBox(height: 20),
               Row(
                 children: [
-                  _RoundBtn(icon: Icons.remove_rounded, tooltip: 'Decrease by 0.1', onTap: () => _nudge(-0.1)),
+                  _RoundBtn(icon: LucideIcons.minus, tooltip: 'Decrease by 0.1', onTap: () => _nudge(-0.1)),
                   Expanded(
                     child: TextField(
                       key: const ValueKey('weight-input'),
@@ -829,7 +830,7 @@ class _WeighInSheetState extends State<_WeighInSheet> {
                       ),
                     ),
                   ),
-                  _RoundBtn(icon: Icons.add_rounded, tooltip: 'Increase by 0.1', onTap: () => _nudge(0.1)),
+                  _RoundBtn(icon: LucideIcons.plus, tooltip: 'Increase by 0.1', onTap: () => _nudge(0.1)),
                 ],
               ),
               const SizedBox(height: 10),

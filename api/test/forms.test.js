@@ -79,6 +79,24 @@ test('the starting forms go in once, in the order they are filled in, and stay d
   assert.equal(F.saveForm(lib, { ...s, title: 'Health check' }).builtin, s.builtin);
 });
 
+test('the consultation asks first and last name; one seeded with "Full name" is upgraded once', () => {
+  const lib = F.normalizeForms(null);
+  F.seedBuiltins(lib);
+  const ids = f => f.fields.map(x => x.id).slice(1, 4);
+  assert.deepEqual(ids(F.onboardingForms(lib)[0]), ['firstName', 'lastName', 'dob']);
+  assert.equal(F.splitNameField(lib), false, 'a fresh library has nothing to upgrade');
+  const old = F.onboardingForms(lib)[0];
+  old.fields.splice(1, 2, { id: 'name', type: 'short', label: 'Full name', required: true });
+  const sent = { formId: old.id, fields: old.fields, answers: { name: 'Sam Lee' } };
+  assert.equal(F.splitNameField(lib, 5), true);
+  const now = F.onboardingForms(lib)[0];
+  assert.deepEqual(ids(now), ['firstName', 'lastName', 'dob']);
+  assert.ok(now.fields.filter(x => x.id.endsWith('Name')).every(x => x.required && x.type === 'short'));
+  assert.equal(now.updated, 5);
+  assert.equal(sent.fields[1].id, 'name', 'an answer already sent keeps the fields it was sent with');
+  assert.equal(F.splitNameField(lib), false);
+});
+
 test('an agree field, a flag and a role are kept to their kinds', () => {
   const f = F.cleanForm({ title: 'x', fields: [
     { id: 'a', type: 'agree', label: 'I am 18 or older', required: true },

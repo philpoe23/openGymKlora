@@ -1,4 +1,4 @@
-package fit.klora.klora_app
+package klora.emeraldapps.com.au
 
 import io.flutter.embedding.android.FlutterActivity
 

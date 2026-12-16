@@ -4,6 +4,7 @@
 // two supersets side by side never look alike.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../engine/superset_groups.dart';
 import '../../theme/tokens.dart';
@@ -58,7 +59,7 @@ class SupersetTag extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.link_rounded, size: 13, color: ink),
+          Icon(LucideIcons.link, size: 13, color: ink),
           const SizedBox(width: 5),
           Flexible(
             child: Text(

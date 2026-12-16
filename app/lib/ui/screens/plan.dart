@@ -5,6 +5,7 @@
 // (lib/routines.js replaceSlotExercise). No building, deleting or reordering routines here.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -176,13 +177,13 @@ class _PlanScreenState extends State<PlanScreen> {
                 padding: EdgeInsets.only(bottom: bottom),
                 child: Center(
                   child: KEmpty(
-                    icon: Icons.assignment_outlined,
+                    icon: LucideIcons.clipboardList,
                     title: 'No plan yet',
                     body: 'Your coach hasn’t sent a plan yet — the training blocks they assign show up here.',
                     rackIndex: 0,
                     action: KTintedButton(
                       label: 'Go to Coach',
-                      icon: Icons.chat_bubble_outline_rounded,
+                      icon: LucideIcons.messageCircle,
                       onPressed: () => ShellNav.maybeOf(context)?.goTo(_coachTab),
                     ),
                   ),
@@ -432,7 +433,7 @@ class BlockStatePill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (draft) ...[Icon(Icons.edit_outlined, size: 12, color: text), const SizedBox(width: 4)],
+          if (draft) ...[Icon(LucideIcons.pencil, size: 12, color: text), const SizedBox(width: 4)],
           Text(
             blockStateText(state),
             style: TextStyle(fontFamily: K.font, fontSize: 12, fontWeight: FontWeight.w700, color: text, height: 1.3),
@@ -505,7 +506,7 @@ class _DayRow extends StatelessWidget {
                 ),
               ),
               if (today) ...[KChip('Today', hot: true), const SizedBox(width: 6)],
-              if (onTap != null) Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+              if (onTap != null) Icon(LucideIcons.chevronRight, color: s.inkSoft),
             ],
           ),
         ),
@@ -551,7 +552,7 @@ class _LoopRow extends StatelessWidget {
               alignment: Alignment.center,
               decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(13)),
               child: done
-                  ? Icon(Icons.check_rounded, color: ink, size: 20)
+                  ? Icon(LucideIcons.check, color: ink, size: 20)
                   : Text('$n', style: TextStyle(fontFamily: K.font, fontSize: 15, fontWeight: FontWeight.w600, color: ink)),
             ),
             const SizedBox(width: 14),
@@ -583,7 +584,7 @@ class _LoopRow extends StatelessWidget {
                 ],
               ),
             ),
-            if (onTap != null) Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+            if (onTap != null) Icon(LucideIcons.chevronRight, color: s.inkSoft),
           ],
         ),
       ),
@@ -655,7 +656,7 @@ class _RoutineCard extends StatelessWidget {
                     width: 46,
                     height: 46,
                     decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(16), shadow: true),
-                    child: Icon(Icons.fitness_center_rounded, color: ink, size: 22),
+                    child: Icon(LucideIcons.dumbbell, color: ink, size: 22),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -675,7 +676,7 @@ class _RoutineCard extends StatelessWidget {
                     turns: open ? 0.5 : 0,
                     duration: const Duration(milliseconds: 220),
                     curve: Curves.easeOutCubic,
-                    child: Icon(Icons.expand_more_rounded, color: s.inkSoft),
+                    child: Icon(LucideIcons.chevronDown, color: s.inkSoft),
                   ),
                 ],
               ),
@@ -715,7 +716,7 @@ class _RoutineCard extends StatelessWidget {
                         child: KPrimaryButton(
                           key: ValueKey('start-$id'),
                           label: active ? 'Resume current workout' : 'Start $name',
-                          icon: Icons.play_arrow_rounded,
+                          icon: LucideIcons.play,
                           small: true,
                           onPressed: ex.isEmpty && !active ? null : onStart,
                         ),
@@ -785,7 +786,7 @@ class _ExerciseRow extends StatelessWidget {
                 ],
                 Row(
                   children: [
-                    if (g != null) ...[Icon(Icons.link_rounded, size: 15, color: supersetColors(g).$2), const SizedBox(width: 4)],
+                    if (g != null) ...[Icon(LucideIcons.link, size: 15, color: supersetColors(g).$2), const SizedBox(width: 4)],
                     Flexible(
                       child: Text(
                         exName(entry),
@@ -823,7 +824,7 @@ class _ExerciseRow extends StatelessWidget {
             key: swapKey,
             tooltip: 'Swap exercise',
             onPressed: onSwap,
-            icon: Icon(Icons.swap_horiz_rounded, color: s.accent),
+            icon: Icon(LucideIcons.arrowLeftRight, color: s.accent),
           ),
         ],
       ),

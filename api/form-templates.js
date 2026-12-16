@@ -31,7 +31,9 @@ export const CONSULTATION = {
   description: 'A few questions about you, what you want from training and how you like to train, so your program fits you from day one.',
   fields: [
     h('h-about', 'About you'),
-    short('name', 'Full name', { required: true }),
+    // The app fills these and the date of birth in from the account (app form.dart accountPrefill).
+    short('firstName', 'First name', { required: true }),
+    short('lastName', 'Last name', { required: true }),
     { id: 'dob', type: 'date', label: 'Date of birth', required: true, role: 'dob' },
     { id: 'sex', type: 'choice', label: 'Sex', options: ['Female', 'Male', 'Other / prefer not to say'], role: 'sex' },
     short('email', 'E-mail'),

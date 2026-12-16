@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -55,7 +56,7 @@ class _HealthFormsScreenState extends State<HealthFormsScreen> {
               KHeader(
                 'Health & goals',
                 padding: const EdgeInsets.fromLTRB(0, 12, 0, 6),
-                leading: KIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
+                leading: KIconButton(icon: LucideIcons.arrowLeft, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 4, 4, 16),

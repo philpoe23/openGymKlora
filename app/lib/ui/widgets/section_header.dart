@@ -1,6 +1,7 @@
 // A section label with an action at its end ("RECENT ··· See all").
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -42,7 +43,7 @@ class KSectionHeader extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(action!, style: const TextStyle(fontFamily: K.font, fontSize: 14, fontWeight: FontWeight.w600)),
-                  const Icon(Icons.chevron_right_rounded, size: 18),
+                  const Icon(LucideIcons.chevronRight, size: 18),
                 ],
               ),
             ),

@@ -236,6 +236,21 @@ class AppStore extends ChangeNotifier {
     _notify();
   }
 
+  /// Whether the account still lacks what sign-up asks for (a Google or older account): the app
+  /// asks for it before the onboarding forms.
+  bool get needsProfile =>
+      user != null && user!['admin'] != true && [user!['firstName'], user!['lastName'], user!['dob'], user!['phone']].any((v) => v is! String || v.isEmpty);
+
+  /// Saves first and last name, date of birth (YYYY-MM-DD) and phone (POST /api/me/profile).
+  Future<void> saveProfile(String firstName, String lastName, String dob, String phone) async {
+    final api = _api;
+    if (!_signedIn || api == null) throw const ApiError(401, 'auth', 'You’re not signed in.');
+    final u = (await api.saveProfile(firstName, lastName, dob, phone))['user'];
+    user = u is Map ? asMap(u) : {...?user, 'firstName': firstName, 'lastName': lastName, 'dob': dob, 'phone': phone};
+    await _session.saveUser(user);
+    _notify();
+  }
+
   Future<void> signInPassword(String server, String name, String pw) async {
     final base = _base(server);
     final api = _makeApi(base, null);
@@ -243,11 +258,11 @@ class AppStore extends ChangeNotifier {
     await _completeSignIn(base, api, r['token'] as String, asMap(r['user']));
   }
 
-  /// Creates a client account (POST /api/register/password) and signs it in.
-  Future<void> register(String server, String name, String email, String pw) async {
+  /// Creates a client account (POST /api/register/password) and signs it in. [dob] is YYYY-MM-DD.
+  Future<void> register(String server, String firstName, String lastName, String dob, String phone, String email, String pw) async {
     final base = _base(server);
     final api = _makeApi(base, null);
-    final r = await api.registerPassword(name, email, pw);
+    final r = await api.registerPassword(firstName, lastName, dob, phone, email, pw);
     await _completeSignIn(base, api, r['token'] as String, asMap(r['user']));
   }
 

@@ -13,6 +13,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
@@ -228,13 +229,13 @@ class _CoachScreenState extends State<CoachScreen> with WidgetsBindingObserver {
                   child: _error == null
                       ? CircularProgressIndicator(color: surfacesOf(context).accent, strokeWidth: 2.6)
                       : KEmpty(
-                          icon: Icons.cloud_off_rounded,
+                          icon: LucideIcons.cloudOff,
                           title: 'Couldn’t load your coaching',
                           body: _error,
                           rackIndex: 4,
                           action: KTintedButton(
                             label: 'Try again',
-                            icon: Icons.refresh_rounded,
+                            icon: LucideIcons.refreshCw,
                             onPressed: () {
                               setState(() => _error = null);
                               _load(read: widget.active);
@@ -323,7 +324,7 @@ class _TrainerCard extends StatelessWidget {
             large: true,
             fill: s.slab,
             ink: s.accent,
-            icon: coach == null ? Icons.person_rounded : null,
+            icon: coach == null ? LucideIcons.user : null,
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -376,7 +377,7 @@ class _BookCard extends StatelessWidget {
             width: 44,
             height: 44,
             decoration: glassBox(context, tint: fill, radius: BorderRadius.circular(14)),
-            child: Icon(Icons.event_available_rounded, size: 22, color: ink),
+            child: Icon(LucideIcons.calendarCheck, size: 22, color: ink),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -395,7 +396,7 @@ class _BookCard extends StatelessWidget {
               ],
             ),
           ),
-          Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+          Icon(LucideIcons.chevronRight, color: s.inkSoft),
         ],
       ),
     );
@@ -461,7 +462,7 @@ class _CurrentProgram extends StatelessWidget {
             const SizedBox(height: 14),
           KTintedButton(
             label: 'See my plan',
-            trailingIcon: Icons.chevron_right_rounded,
+            trailingIcon: LucideIcons.chevronRight,
             onPressed: () => ShellNav.maybeOf(context)?.goTo(1),
           ),
         ],
@@ -504,7 +505,7 @@ class _EarlierProgramsState extends State<_EarlierPrograms> {
                       style: TextStyle(fontFamily: K.font, fontSize: 15, fontWeight: FontWeight.w500, color: s.ink),
                     ),
                   ),
-                  Icon(_open ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: s.inkSoft),
+                  Icon(_open ? LucideIcons.chevronUp : LucideIcons.chevronDown, color: s.inkSoft),
                 ],
               ),
             ),
@@ -583,7 +584,7 @@ class WeekPickCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                const Icon(Icons.calendar_month_rounded, color: ink),
+                const Icon(LucideIcons.calendarDays, color: ink),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -605,7 +606,7 @@ class WeekPickCard extends StatelessWidget {
                   padding: const EdgeInsets.only(top: 2),
                   child: Row(
                     children: [
-                      const Icon(Icons.circle, size: 6, color: ink),
+                      const Icon(LucideIcons.circle, size: 6, color: ink),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
@@ -621,7 +622,7 @@ class WeekPickCard extends StatelessWidget {
             KPrimaryButton(
               key: const ValueKey('coach-pick-days-button'),
               label: 'Pick my days',
-              icon: Icons.event_rounded,
+              icon: LucideIcons.calendar,
               onPressed: () => pickWeekDays(context),
             ),
           ],
@@ -652,7 +653,7 @@ class _WeekLine extends StatelessWidget {
     final s = surfacesOf(context);
     return Row(
       children: [
-        Icon(Icons.calendar_today_rounded, size: 14, color: s.accent),
+        Icon(LucideIcons.calendar, size: 14, color: s.accent),
         const SizedBox(width: 6),
         Flexible(
           child: Text(
@@ -803,7 +804,7 @@ class _WeekdayPickerState extends State<_WeekdayPicker> {
         KPrimaryButton(
           key: const ValueKey('weekday-confirm'),
           label: 'Set my week',
-          icon: Icons.check_rounded,
+          icon: LucideIcons.check,
           onPressed: left == 0 ? () => Navigator.pop(context, _picked.toList()) : null,
         ),
       ],
@@ -974,7 +975,7 @@ class _ThreadState extends State<Thread> {
                               padding: const EdgeInsets.all(14),
                               child: CircularProgressIndicator(strokeWidth: 2.2, color: s.onAccent),
                             )
-                          : Icon(Icons.arrow_upward_rounded, color: s.onAccent),
+                          : Icon(LucideIcons.arrowUp, color: s.onAccent),
                     ),
                   ),
                 ),

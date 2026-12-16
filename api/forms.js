@@ -27,7 +27,7 @@
 import crypto from 'node:crypto';
 import { cut } from './records.js';
 import { ROLES, FLAGS, screen } from './screening.js';
-import { BUILTIN_FORMS } from './form-templates.js';
+import { BUILTIN_FORMS, CONSULTATION } from './form-templates.js';
 
 export const FIELD_TYPES = ['short', 'long', 'number', 'date', 'choice', 'multi', 'yesno', 'scale', 'heading', 'agree'];
 export const FORM_LIMITS = {
@@ -122,6 +122,20 @@ export function seedBuiltins(lib, now = Date.now()) {
   }));
   lib.forms = [...lib.forms, ...add.reverse()];
   return true;
+}
+
+/** The consultation seeded before its one "Full name" became first and last name gets the two in
+ *  its place. Answers already sent keep the fields they were sent with. True when it changed. */
+export function splitNameField(lib, now = Date.now()) {
+  let changed = false;
+  const parts = CONSULTATION.fields.filter(f => f.id === 'firstName' || f.id === 'lastName');
+  lib.forms = lib.forms.map(f => {
+    const at = f.builtin === 'consultation' ? f.fields.findIndex(x => x.id === 'name' && x.type === 'short') : -1;
+    if (at < 0 || f.fields.some(x => x.id === 'firstName' || x.id === 'lastName')) return f;
+    changed = true;
+    return { ...f, fields: [...f.fields.slice(0, at), ...parts.map(x => ({ ...x })), ...f.fields.slice(at + 1)], updated: now };
+  });
+  return changed;
 }
 
 /** The published onboarding forms, in the order they are filled in. */
@@ -228,7 +242,7 @@ export function createFormStore(storage) {
     /** The library, with the starting forms put in the first time. */
     load() {
       const lib = this.read();
-      if (seedBuiltins(lib)) this.save(lib);
+      if (seedBuiltins(lib) | splitNameField(lib)) this.save(lib);   // `|`: both run
       return lib;
     }
   };

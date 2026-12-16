@@ -5,6 +5,7 @@
 // Rule of the rack: a pastel tier always carries its own ink, never grey text.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -244,7 +245,7 @@ class KWarmupTag extends StatelessWidget {
       child: const Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.wb_twilight_rounded, size: 13, color: K.rackPeachInk),
+          Icon(LucideIcons.sunset, size: 13, color: K.rackPeachInk),
           SizedBox(width: 5),
           Text(
             'Warm-up',

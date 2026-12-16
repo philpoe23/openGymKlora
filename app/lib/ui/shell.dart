@@ -6,6 +6,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:glass_liquid_navbar/glass_liquid_navbar.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons_600.dart';
 import 'package:provider/provider.dart';
 
 import '../data/store.dart';
@@ -232,11 +234,11 @@ class _ShellState extends State<Shell> {
               // The package declares LiquidNavItem.badge but 0.2.0 never draws it, so the dot is part
               // of the icon here.
               items: [
-                LiquidNavItem(customIcon: icon(Icons.home_outlined, Icons.home_rounded, 0), label: 'Home'),
-                LiquidNavItem(customIcon: icon(Icons.calendar_month_outlined, Icons.calendar_month_rounded, 1), label: 'Plan'),
-                LiquidNavItem(customIcon: icon(Icons.insights_outlined, Icons.insights_rounded, 2), label: 'Stats'),
+                LiquidNavItem(customIcon: icon(LucideIcons.house, LucideIcons600.house, 0), label: 'Home'),
+                LiquidNavItem(customIcon: icon(LucideIcons.calendarDays, LucideIcons600.calendarDays, 1), label: 'Plan'),
+                LiquidNavItem(customIcon: icon(LucideIcons.chartLine, LucideIcons600.chartLine, 2), label: 'Stats'),
                 LiquidNavItem(
-                  customIcon: icon(Icons.chat_bubble_outline_rounded, Icons.chat_bubble_rounded, 3, dot: badge > 0),
+                  customIcon: icon(LucideIcons.messageCircle, LucideIcons600.messageCircle, 3, dot: badge > 0),
                   label: 'Coach',
                 ),
               ],
@@ -314,7 +316,7 @@ class SyncBanner extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               child: Row(
                 children: [
-                  const Icon(Icons.cloud_off_rounded, size: 18, color: ink),
+                  const Icon(LucideIcons.cloudOff, size: 18, color: ink),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(

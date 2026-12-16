@@ -56,7 +56,7 @@ Account").
 Google recognises the Android app by two things: its **package name** and the **SHA-1
 fingerprint** of the key it is signed with.
 
-**Package name**: `fit.klora.klora_app` — this is `applicationId` in
+**Package name**: `klora.emeraldapps.com.au` — this is `applicationId` in
 `app/android/app/build.gradle.kts`. (If you ever change it there, change it here too.)
 
 **SHA-1 fingerprints.** Every key that signs the app needs its own Android client id: the
@@ -91,16 +91,16 @@ Then, for **each** SHA-1:
 
 1. **Credentials → Create credentials → OAuth client ID**.
 2. **Application type**: **Android**. **Name**: e.g. `Klora Android (debug)`.
-3. **Package name**: `fit.klora.klora_app`. **SHA-1 certificate fingerprint**: paste it.
+3. **Package name**: `klora.emeraldapps.com.au`. **SHA-1 certificate fingerprint**: paste it.
 4. **Create**. You do not need to copy this id anywhere.
 
 ## 5. Create the iOS client id
 
-1. **Bundle id**: `fit.klora.kloraApp` — in Xcode, open `app/ios/Runner.xcworkspace`, select
+1. **Bundle id**: `klora.emeraldapps.com.au` — in Xcode, open `app/ios/Runner.xcworkspace`, select
    **Runner** → **Signing & Capabilities** → **Bundle Identifier** (it is also
    `PRODUCT_BUNDLE_IDENTIFIER` in `app/ios/Runner.xcodeproj/project.pbxproj`).
 2. **Credentials → Create credentials → OAuth client ID**.
-3. **Application type**: **iOS**. **Name**: `Klora iOS`. **Bundle ID**: `fit.klora.kloraApp`.
+3. **Application type**: **iOS**. **Name**: `Klora iOS`. **Bundle ID**: `klora.emeraldapps.com.au`.
    (App Store ID and Team ID can stay empty for now.) → **Create**.
 4. Copy the **Client ID** into your note as **iOS**. The client's page also shows an
    **iOS URL scheme** — the same id written backwards, starting `com.googleusercontent.apps.` —

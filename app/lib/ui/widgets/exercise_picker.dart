@@ -3,6 +3,7 @@
 // the one being replaced.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../engine/exercises.dart';
 import '../../engine/format.dart' show capWords, exerciseNameText;
@@ -127,12 +128,12 @@ class _PickerState extends State<_Picker> {
                           decoration: InputDecoration(
                             hintText: 'Search exercises',
                             hintStyle: TextStyle(color: s.inkSoft),
-                            prefixIcon: Icon(Icons.search_rounded, color: s.inkSoft),
+                            prefixIcon: Icon(LucideIcons.search, color: s.inkSoft),
                             suffixIcon: _query.isEmpty
                                 ? null
                                 : IconButton(
                                     tooltip: 'Clear',
-                                    icon: Icon(Icons.close_rounded, color: s.inkSoft),
+                                    icon: Icon(LucideIcons.x, color: s.inkSoft),
                                     onPressed: () => setState(() {
                                       _q.clear();
                                       _query = '';
@@ -157,7 +158,7 @@ class _PickerState extends State<_Picker> {
                 else if (list.isEmpty)
                   SliverToBoxAdapter(
                     child: KEmpty(
-                      icon: Icons.search_off_rounded,
+                      icon: LucideIcons.searchX,
                       title: _query.trim().isEmpty ? 'Search the library' : 'Nothing found',
                       body: _query.trim().isEmpty ? 'Type a name, a muscle or a piece of kit.' : 'Try another word, or fewer of them.',
                       rackIndex: 5,
@@ -262,7 +263,7 @@ class _Row extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Icon(Icons.swap_horiz_rounded, color: s.inkSoft, size: 22),
+              Icon(LucideIcons.arrowLeftRight, color: s.inkSoft, size: 22),
             ],
           ),
         ),

@@ -2,6 +2,7 @@
 // name, its duration · sets · volume, and a butter PR badge when the session set records.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../engine/format.dart' show DAYN, durPart, fmtVol, isoNoon, jsDay;
 import '../../engine/history.dart' show setsDone, workoutDuration, workoutVolume;
@@ -87,7 +88,7 @@ class PrBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      KChip(count == null || count == 1 ? 'PR' : '$count PR', rackIndex: 3, icon: Icons.emoji_events_rounded);
+      KChip(count == null || count == 1 ? 'PR' : '$count PR', rackIndex: 3, icon: LucideIcons.trophy);
 }
 
 class WorkoutTile extends StatelessWidget {
@@ -137,7 +138,7 @@ class WorkoutTile extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.chevron_right_rounded, color: s.inkSoft, size: 22),
+          Icon(LucideIcons.chevronRight, color: s.inkSoft, size: 22),
         ],
       ),
     );

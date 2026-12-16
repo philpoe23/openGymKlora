@@ -22,7 +22,8 @@ test('sanitize keeps the known fields only, each as its kind', () => {
   const a = I.sanitize({ ...complete(), evil: '<script>', about: { name: '  Sam  ', dob: 'yesterday', sex: 'robot', extra: 1 },
     health: { weightKg: '72.5', heightCm: 9999, smoking: { yes: 'yes', details: 5 } } });
   assert.equal(a.evil, undefined);
-  assert.deepEqual(a.about, { name: 'Sam', dob: '', sex: null, email: '', phone: '' });
+  assert.deepEqual(a.about, { firstName: '', lastName: '', name: 'Sam', dob: '', sex: null, email: '', phone: '' });
+  assert.equal(I.sanitize({ about: { firstName: ' Sam ', lastName: 'Lee' } }).about.name, 'Sam Lee', 'split names read as one');
   assert.equal(a.health.weightKg, 72.5);
   assert.equal(a.health.heightCm, null, 'out of range is dropped, not clamped');
   assert.deepEqual(a.health.smoking, { yes: null, details: '' }, 'only real booleans count as an answer');

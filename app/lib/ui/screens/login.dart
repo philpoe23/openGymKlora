@@ -2,12 +2,13 @@
 // First choice: "Continue with Google" (data/google_auth.dart → POST /api/login/google), when this
 // build has the client ids (lib/config.dart) on a platform Google sign-in runs on. Behind "Sign in
 // with a password" (or straight away without Google): a name and password. "Create an account"
-// swaps the card for a name, e-mail and password (POST /api/register/password); the new client
+// swaps the card for first and last name, date of birth, phone, e-mail and password (POST /api/register/password); the new client
 // then meets the onboarding forms (onboarding/onboarding_gate.dart): the consultation and the
 // pre-exercise screening. The server is built in (lib/config.dart); a build without one, or a
 // phone that last signed in elsewhere, shows the address field.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../config.dart';
@@ -17,6 +18,7 @@ import '../../data/store.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../widgets/common.dart';
+import '../widgets/profile_fields.dart';
 
 enum SignInMode { password, register, google }
 
@@ -50,6 +52,9 @@ String signInError(Object e, SignInMode mode) {
     case 'email-invalid':
     case 'email-required':
       return 'Enter your e-mail address.';
+    case 'dob-invalid':
+    case 'phone-invalid':
+      return profileError(e.code)!;
     case 'too-short':
       return 'The password needs at least 8 characters.';
     case 'too-long':
@@ -99,6 +104,12 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   late final TextEditingController _server;
   final _name = TextEditingController();
+  final _first = TextEditingController();
+  final _last = TextEditingController();
+  final _phone = TextEditingController();
+
+  /// The date of birth picked when creating an account, YYYY-MM-DD ('' until picked).
+  String _dob = '';
   final _pw = TextEditingController();
   final _email = TextEditingController();
   final _invite = TextEditingController();
@@ -161,6 +172,9 @@ class _LoginScreenState extends State<LoginScreen> {
   void dispose() {
     _server.dispose();
     _name.dispose();
+    _first.dispose();
+    _last.dispose();
+    _phone.dispose();
     _pw.dispose();
     _email.dispose();
     _invite.dispose();
@@ -213,8 +227,15 @@ class _LoginScreenState extends State<LoginScreen> {
     String? local;
     if (server.isEmpty) {
       local = 'Enter your trainer’s server address.';
-    } else if (_registering && (_name.text.trim().isEmpty || _email.text.trim().isEmpty || _pw.text.isEmpty)) {
-      local = 'Enter your name, your e-mail and a password.';
+    } else if (_registering) {
+      if (_first.text.trim().isEmpty ||
+          _last.text.trim().isEmpty ||
+          _dob.isEmpty ||
+          _phone.text.trim().isEmpty ||
+          _email.text.trim().isEmpty ||
+          _pw.text.isEmpty) {
+        local = 'Enter your first and last name, your date of birth, your phone, your e-mail and a password.';
+      }
     } else if (_name.text.trim().isEmpty || _pw.text.isEmpty) {
       local = 'Enter your name and your password.';
     }
@@ -229,7 +250,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final store = context.read<AppStore>();
     try {
       if (_registering) {
-        await store.register(server, _name.text.trim(), _email.text.trim(), _pw.text);
+        await store.register(server, _first.text.trim(), _last.text.trim(), _dob, _phone.text.trim(), _email.text.trim(), _pw.text);
       } else {
         await store.signInPassword(server, _name.text.trim(), _pw.text);
       }
@@ -252,7 +273,7 @@ class _LoginScreenState extends State<LoginScreen> {
         enableSuggestions: false,
         textInputAction: TextInputAction.next,
         autofillHints: const [AutofillHints.url],
-        decoration: const InputDecoration(hintText: 'gym.example.com', prefixIcon: Icon(Icons.dns_rounded)),
+        decoration: const InputDecoration(hintText: 'gym.example.com', prefixIcon: Icon(LucideIcons.server)),
       ),
       const SizedBox(height: 18),
     ],
@@ -285,7 +306,7 @@ class _LoginScreenState extends State<LoginScreen> {
             textCapitalization: TextCapitalization.characters,
             textInputAction: TextInputAction.go,
             onSubmitted: (_) => _continueWithGoogle(),
-            decoration: const InputDecoration(hintText: 'From your trainer', prefixIcon: Icon(Icons.card_giftcard_rounded)),
+            decoration: const InputDecoration(hintText: 'From your trainer', prefixIcon: Icon(LucideIcons.gift)),
           ),
         ],
         _errorSlot(_googleError),
@@ -308,16 +329,27 @@ class _LoginScreenState extends State<LoginScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (_custom && (!_googleOn || reg)) _serverField(),
-            _Label(reg ? 'Your name' : 'Name or e-mail'),
-            TextField(
-              key: const ValueKey('login-name'),
-              controller: _name,
-              autocorrect: false,
-              textInputAction: TextInputAction.next,
-              autofillHints: [reg ? AutofillHints.name : AutofillHints.username],
-              decoration: const InputDecoration(hintText: 'Your name', prefixIcon: Icon(Icons.person_rounded)),
-            ),
+            if (_custom && !_googleOn) _serverField(),  // with Google on, its card has the field
+            if (reg) ...[
+              ProfileFields(
+                keyPrefix: 'login',
+                first: _first,
+                last: _last,
+                phone: _phone,
+                dob: _dob,
+                onDob: (v) => setState(() => _dob = v),
+              ),
+            ] else ...[
+              _Label('Name or e-mail'),
+              TextField(
+                key: const ValueKey('login-name'),
+                controller: _name,
+                autocorrect: false,
+                textInputAction: TextInputAction.next,
+                autofillHints: const [AutofillHints.username],
+                decoration: const InputDecoration(hintText: 'Your name', prefixIcon: Icon(LucideIcons.user)),
+              ),
+            ],
             if (reg) ...[
               const SizedBox(height: 14),
               _Label('E-mail'),
@@ -329,7 +361,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 enableSuggestions: false,
                 textInputAction: TextInputAction.next,
                 autofillHints: const [AutofillHints.email],
-                decoration: const InputDecoration(hintText: 'you@example.com', prefixIcon: Icon(Icons.mail_rounded)),
+                decoration: const InputDecoration(hintText: 'you@example.com', prefixIcon: Icon(LucideIcons.mail)),
               ),
             ],
             const SizedBox(height: 14),
@@ -345,10 +377,10 @@ class _LoginScreenState extends State<LoginScreen> {
               onSubmitted: (_) => _submit(),
               decoration: InputDecoration(
                 hintText: reg ? 'At least 8 characters' : 'Password',
-                prefixIcon: const Icon(Icons.lock_rounded),
+                prefixIcon: const Icon(LucideIcons.lock),
                 suffixIcon: IconButton(
                   tooltip: _show ? 'Hide password' : 'Show password',
-                  icon: Icon(_show ? Icons.visibility_off_rounded : Icons.visibility_rounded),
+                  icon: Icon(_show ? LucideIcons.eyeOff : LucideIcons.eye),
                   onPressed: () => setState(() => _show = !_show),
                 ),
               ),
@@ -366,7 +398,7 @@ class _LoginScreenState extends State<LoginScreen> {
               KPrimaryButton(
                 key: const ValueKey('login-submit'),
                 label: 'Create account',
-                icon: Icons.arrow_forward_rounded,
+                icon: LucideIcons.arrowRight,
                 loading: _busy,
                 onPressed: _submit,
               )
@@ -376,14 +408,14 @@ class _LoginScreenState extends State<LoginScreen> {
                 ? KTintedButton(
                     key: const ValueKey('login-submit'),
                     label: _busy ? 'Signing in…' : 'Sign in',
-                    icon: Icons.arrow_forward_rounded,
+                    icon: LucideIcons.arrowRight,
                     expand: true,
                     onPressed: _busy ? null : _submit,
                   )
                 : KPrimaryButton(
                     key: const ValueKey('login-submit'),
                     label: 'Sign in',
-                    icon: Icons.arrow_forward_rounded,
+                    icon: LucideIcons.arrowRight,
                     loading: _busy,
                     onPressed: _submit,
                   ),
@@ -424,13 +456,18 @@ class _LoginScreenState extends State<LoginScreen> {
                 const SizedBox(height: 28),
                 if (expired) ...[
                   const _Notice(
-                    icon: Icons.lock_clock_rounded,
+                    icon: LucideIcons.clockAlert,
                     rack: 1,
                     text: 'Your session ended — sign in again. Nothing logged on this phone was lost.',
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (_googleOn && !_registering) _googleCard(s),
+                if (_googleOn) _googleCard(s),
+                if (_googleOn && _registering)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Text('or with your e-mail', textAlign: TextAlign.center, style: small),
+                  ),
                 if (_googleOn && !_registering)
                   Center(
                     child: Padding(
@@ -441,7 +478,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           _passwordOpen = !_passwordOpen;
                           _error = null;
                         }),
-                        icon: Icon(_passwordOpen ? Icons.expand_less_rounded : Icons.key_rounded, size: 18),
+                        icon: Icon(_passwordOpen ? LucideIcons.chevronUp : LucideIcons.keyRound, size: 18),
                         label: Text(_passwordOpen ? 'Hide password sign-in' : 'Sign in with a password', style: small),
                       ),
                     ),
@@ -533,19 +570,7 @@ class _GoogleButton extends StatelessWidget {
   }
 }
 
-class _Label extends StatelessWidget {
-  const _Label(this.text);
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: 4, bottom: 6),
-    child: Text(
-      text,
-      style: TextStyle(fontFamily: K.font, fontSize: 13, fontWeight: FontWeight.w600, color: surfacesOf(context).inkSoft),
-    ),
-  );
-}
+typedef _Label = FieldLabel;
 
 class _ErrorLine extends StatelessWidget {
   const _ErrorLine(this.text);
@@ -562,7 +587,7 @@ class _ErrorLine extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.error_outline_rounded, size: 18, color: err),
+            Icon(LucideIcons.circleAlert, size: 18, color: err),
             const SizedBox(width: 8),
             Expanded(
               child: Text(

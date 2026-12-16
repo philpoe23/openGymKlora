@@ -5,6 +5,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
@@ -70,9 +71,9 @@ Future<ProgressPhoto?> addProgressPhoto(BuildContext context, {ImagePicker? pick
                 child: Text('Add a progress photo', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontSize: 20)),
               ),
               const SizedBox(height: 14),
-              row(Icons.photo_camera_rounded, 'Take a photo', ImageSource.camera, 1),
+              row(LucideIcons.camera, 'Take a photo', ImageSource.camera, 1),
               const SizedBox(height: 8),
-              row(Icons.photo_library_rounded, 'Choose from library', ImageSource.gallery, 4),
+              row(LucideIcons.images, 'Choose from library', ImageSource.gallery, 4),
             ],
           ),
         ),
@@ -121,7 +122,7 @@ class PhotoImage extends StatelessWidget {
           progress == null ? child : ColoredBox(color: s.slab2, child: const SizedBox.expand()),
       errorBuilder: (context, _, _) => ColoredBox(
         color: s.slab2,
-        child: Center(child: Icon(Icons.broken_image_outlined, color: s.inkSoft)),
+        child: Center(child: Icon(LucideIcons.imageOff, color: s.inkSoft)),
       ),
     );
   }
@@ -211,7 +212,7 @@ class _ProgressPhotosCardState extends State<ProgressPhotosCard> {
                 KTintedButton(
                   key: const ValueKey('add-photo'),
                   label: 'Add',
-                  icon: Icons.add_a_photo_rounded,
+                  icon: LucideIcons.imagePlus,
                   small: true,
                   onPressed: _add,
                 ),
@@ -313,8 +314,8 @@ class _ProgressPhotosScreenState extends State<ProgressPhotosScreen> {
       'Progress photos',
       subtitle: photos == null || photos.isEmpty ? 'Only you and your trainer see them' : '${photos.length} ${photos.length == 1 ? 'photo' : 'photos'}',
       padding: const EdgeInsets.fromLTRB(kGutter, 12, kGutter, 4),
-      leading: KIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
-      trailing: KIconButton(icon: Icons.add_a_photo_rounded, tooltip: 'Add a photo', onPressed: _add),
+      leading: KIconButton(icon: LucideIcons.arrowLeft, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
+      trailing: KIconButton(icon: LucideIcons.imagePlus, tooltip: 'Add a photo', onPressed: _add),
     );
 
     final Widget body;
@@ -328,13 +329,13 @@ class _ProgressPhotosScreenState extends State<ProgressPhotosScreen> {
               child: _error == null
                   ? CircularProgressIndicator(color: surfacesOf(context).accent, strokeWidth: 2.6)
                   : KEmpty(
-                      icon: Icons.cloud_off_rounded,
+                      icon: LucideIcons.cloudOff,
                       title: 'Couldn’t load your photos',
                       body: _error,
                       rackIndex: 4,
                       action: KTintedButton(
                         label: 'Try again',
-                        icon: Icons.refresh_rounded,
+                        icon: LucideIcons.refreshCw,
                         onPressed: () {
                           setState(() => _error = null);
                           _load();
@@ -358,11 +359,11 @@ class _ProgressPhotosScreenState extends State<ProgressPhotosScreen> {
             header,
             if (photos.isEmpty)
               KEmpty(
-                icon: Icons.photo_camera_front_rounded,
+                icon: LucideIcons.switchCamera,
                 title: 'No photos yet',
                 body: 'Take one now, in the same spot and light each time, and compare as the weeks go by.',
                 rackIndex: 1,
-                action: KPrimaryButton(label: 'Add a photo', icon: Icons.add_a_photo_rounded, expand: false, onPressed: _add),
+                action: KPrimaryButton(label: 'Add a photo', icon: LucideIcons.imagePlus, expand: false, onPressed: _add),
               )
             else
               for (final m in months) ...[
@@ -506,7 +507,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                 children: [
                   IconButton(
                     tooltip: 'Close',
-                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    icon: const Icon(LucideIcons.x, color: Colors.white),
                     onPressed: () => Navigator.of(context).maybePop(),
                   ),
                   Expanded(
@@ -528,7 +529,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                       : IconButton(
                           key: const ValueKey('delete-photo'),
                           tooltip: 'Delete photo',
-                          icon: const Icon(Icons.delete_outline_rounded, color: Colors.white),
+                          icon: const Icon(LucideIcons.trash2, color: Colors.white),
                           onPressed: _delete,
                         ),
                 ],

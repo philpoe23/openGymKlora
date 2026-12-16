@@ -3,6 +3,7 @@
 // the error line.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -52,7 +53,7 @@ class TickRow extends StatelessWidget {
                 decoration: value
                     ? BoxDecoration(color: s.accent, borderRadius: BorderRadius.circular(7))
                     : glassBox(context, radius: BorderRadius.circular(7)),
-                child: value ? Icon(Icons.check_rounded, size: 18, color: s.onAccent) : null,
+                child: value ? Icon(LucideIcons.check, size: 18, color: s.onAccent) : null,
               ),
               const SizedBox(width: 12),
               Expanded(child: Text(text, style: textStyle ?? TextStyle(fontFamily: K.font, fontSize: 14.5, height: 1.4, color: s.ink))),
@@ -128,7 +129,7 @@ class ErrorLine extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.error_outline_rounded, size: 18, color: err),
+            Icon(LucideIcons.circleAlert, size: 18, color: err),
             const SizedBox(width: 8),
             Expanded(child: Text(text, style: TextStyle(fontFamily: K.font, fontSize: 14, height: 1.4, color: err))),
           ],

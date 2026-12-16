@@ -3,6 +3,7 @@
 // rounded Klora sheet of showKConfirm.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../engine/format.dart' show fmtNum;
 import '../../theme/theme.dart';
@@ -175,7 +176,7 @@ class _NumberPadState extends State<_NumberPad> {
               height: 60,
               child: Center(
                 child: k == '⌫'
-                    ? Icon(Icons.backspace_outlined, color: s.ink)
+                    ? Icon(LucideIcons.delete, color: s.ink)
                     : Text(
                         k == '.' && !widget.decimal ? '' : k,
                         style: TextStyle(fontFamily: K.font, fontSize: 26, fontWeight: FontWeight.w600, color: s.ink),
@@ -221,7 +222,7 @@ class _NumberPadState extends State<_NumberPad> {
         KPrimaryButton(
           key: const ValueKey('pad-done'),
           label: 'Done',
-          icon: Icons.check_rounded,
+          icon: LucideIcons.check,
           onPressed: value == null || !value.isFinite ? null : () => Navigator.pop(context, value),
         ),
       ],
@@ -275,7 +276,7 @@ Future<List<String>?> showStartChooser(BuildContext context, List<({String id, S
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+              Icon(LucideIcons.chevronRight, color: s.inkSoft),
             ],
           ),
         ),
@@ -296,7 +297,7 @@ Future<List<String>?> showStartChooser(BuildContext context, List<({String id, S
                     key: ValueKey('start-routine-${r.id}'),
                     title: r.name,
                     sub: '${r.count} ${r.count == 1 ? 'exercise' : 'exercises'}',
-                    icon: Icons.fitness_center_rounded,
+                    icon: LucideIcons.dumbbell,
                     rack: i,
                     ids: [r.id],
                   ),
@@ -304,7 +305,7 @@ Future<List<String>?> showStartChooser(BuildContext context, List<({String id, S
                   key: const ValueKey('start-freestyle'),
                   title: 'Freestyle',
                   sub: 'Add exercises as you go',
-                  icon: Icons.shuffle_rounded,
+                  icon: LucideIcons.shuffle,
                   rack: routines.length,
                   ids: const [],
                 ),
@@ -349,7 +350,7 @@ class _WeighInState extends State<_WeighIn> {
       children: [
         Row(
           children: [
-            BigRoundButton(icon: Icons.remove_rounded, tooltip: 'Less', onTap: () => _nudge(-0.1)),
+            BigRoundButton(icon: LucideIcons.minus, tooltip: 'Less', onTap: () => _nudge(-0.1)),
             Expanded(
               child: GestureDetector(
                 onTap: () async {
@@ -380,7 +381,7 @@ class _WeighInState extends State<_WeighIn> {
                 ),
               ),
             ),
-            BigRoundButton(icon: Icons.add_rounded, tooltip: 'More', onTap: () => _nudge(0.1)),
+            BigRoundButton(icon: LucideIcons.plus, tooltip: 'More', onTap: () => _nudge(0.1)),
           ],
         ),
         const SizedBox(height: 20),

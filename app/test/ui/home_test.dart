@@ -9,6 +9,7 @@ import 'package:klora_app/ui/shell.dart';
 import 'package:klora_app/ui/widgets/common.dart';
 import 'package:klora_app/ui/widgets/start_action.dart';
 import 'package:klora_app/ui/widgets/workout_tile.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../engine/_exdb.dart';
 import 'ui_harness.dart';
@@ -406,7 +407,7 @@ void main() {
 
     final line = lineOfTheDay(DateTime.now(), 'u1');
     expect(find.descendant(of: find.byKey(const ValueKey('day-line')), matching: find.text(line)), findsOneWidget);
-    expect(find.byIcon(Icons.auto_awesome_rounded), findsOneWidget);
+    expect(find.byIcon(LucideIcons.sparkles), findsOneWidget);
     final header = tester.getRect(find.byType(KHeader));
     expect(tester.getRect(find.byKey(const ValueKey('day-line'))).top, greaterThanOrEqualTo(header.bottom));
   });

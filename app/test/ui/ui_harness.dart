@@ -68,6 +68,12 @@ class UiServer {
   /// Sends a realtime event to every open GET /api/realtime.
   void emit(String event, Object? data) => _live.add('event: $event\ndata: ${jsonEncode(data)}\n\n');
 
+  /// What the account has of the profile sign-up asks for (sent with the user by sign-in and
+  /// GET /api/me); empty or partial, the app asks for it ("Finish your profile"). Every POST
+  /// /api/me/profile goes into [profilePosts] and becomes the profile.
+  JMap profile = {'firstName': 'Ana', 'lastName': 'Silva', 'dob': '1990-05-06', 'phone': '+61 400 000 000'};
+  final List<JMap> profilePosts = [];
+
   /// What GET /api/config says about Google sign-in.
   bool googleLogin = true;
 
@@ -128,7 +134,7 @@ class UiServer {
         final b = asMap(jsonDecode(req.body));
         if (b['password'] != 'pw') return _json(401, {'error': 'wrong name or password', 'code': 'bad-credentials'});
         return _json(200, {
-          'user': {'id': 'u1', 'name': b['name'], if (admin) 'admin': true, if (needsEmail) 'needsEmail': true},
+          'user': {'id': 'u1', 'name': b['name'], ...profile, if (admin) 'admin': true, if (needsEmail) 'needsEmail': true},
           'token': 'tok-1',
         });
       case 'POST /api/register/password':
@@ -155,7 +161,7 @@ class UiServer {
           return _json(status, {'error': refusal, 'code': refusal});
         }
         return _json(200, {
-          'user': {'id': 'u1', 'name': 'Ana', 'admin': admin},
+          'user': {'id': 'u1', 'name': 'Ana', ...profile, 'admin': admin},
           'token': 'tok-google',
           'created': false,
         });
@@ -170,8 +176,13 @@ class UiServer {
           return _json(500, {'error': 'server error'});
         }
         return _json(200, {
-          'user': {'id': 'u1', 'name': 'Ana', 'admin': admin, if (needsEmail) 'needsEmail': true},
+          'user': {'id': 'u1', 'name': 'Ana', ...profile, 'admin': admin, if (needsEmail) 'needsEmail': true},
         });
+      case 'POST /api/me/profile':
+        final b = asMap(jsonDecode(req.body));
+        profilePosts.add(b);
+        profile = {...b};
+        return _json(200, {'user': {'id': 'u1', 'name': '${b['firstName']} ${b['lastName']}', ...profile, 'admin': admin}});
       case 'GET /api/data':
         return _json(200, {'state': null, 'rev': 0});
       case 'GET /api/data/rev':
@@ -299,7 +310,7 @@ Future<AppStore> makeStore(UiServer server, {bool signedIn = false}) async {
   final kv = MemoryKeyValue();
   final session = SessionStore(kv);
   if (signedIn) {
-    await session.save(server: 'https://gym.test', token: 'tok', user: {'id': 'u1', 'name': 'Ana'});
+    await session.save(server: 'https://gym.test', token: 'tok', user: {'id': 'u1', 'name': 'Ana', ...server.profile});
   }
   return AppStore(api: server.api, session: session, cache: MemCache(), debounce: Duration.zero, backoff: const []);
 }

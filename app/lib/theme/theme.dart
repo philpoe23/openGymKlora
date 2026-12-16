@@ -88,6 +88,7 @@ ThemeData _build(KSurfaces s, Brightness b) {
     inputDecorationTheme: InputDecorationTheme(
       // A field is a clear well in the glass: a translucent fill, a white hairline rim, and the
       // rim turning into a 2px hot-rose ring on focus (DESIGN.md Inputs).
+      hintStyle: TextStyle(color: s.ink.withValues(alpha: 0.4)),
       filled: true,
       fillColor: b == Brightness.dark ? s.slab2.withValues(alpha: 0.55) : Colors.white.withValues(alpha: 0.55),
       border: OutlineInputBorder(

@@ -13,6 +13,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/api.dart' show ApiError;
@@ -45,6 +46,24 @@ List<JMap> formFields(JMap form) => [
   final min = field['min'] is num ? (field['min'] as num).round() : 1;
   final max = field['max'] is num ? (field['max'] as num).round() : 10;
   return (min, max < min ? min : max);
+}
+
+/// A form's text (a title, a label, a help) as shown: '' when it has none, not "null".
+String formText(Object? v) => v == null ? '' : jsString(v);
+
+/// What [field] starts with from the account ([user]), so the client is not asked twice: their
+/// first and last name (fields `firstName` / `lastName`), phone (field `phone`) and date of birth (a date marked `dob`).
+/// Null for any other field, or when the account does not have it.
+String? accountPrefill(JMap field, JMap? user) {
+  final type = field['type'], id = field['id'];
+  final key = type == 'date' && (field['role'] == 'dob' || id == 'dob')
+      ? 'dob'
+      : type == 'short' && (id == 'firstName' || id == 'lastName' || id == 'phone')
+      ? id as String
+      : null;
+  final v = key == null ? null : user?[key];
+  if (v is! String || v.trim().isEmpty) return null;
+  return key == 'dob' && !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(v.trim()) ? null : v.trim();
 }
 
 String _fmtNum(num n) => n == n.roundToDouble() ? n.toInt().toString() : n.toString();
@@ -134,9 +153,10 @@ class _FormScreenState extends State<FormScreen> {
   void initState() {
     super.initState();
     final prior = _updating && _last!['answers'] is Map ? asMap(_last!['answers']) : const <String, dynamic>{};
+    final me = context.read<AppStore>().user;
     for (final f in _fields) {
       final id = f['id'] as String;
-      final v = prior[id];
+      final v = prior[id] ?? accountPrefill(f, me);
       switch (f['type']) {
         case 'heading':
           break;
@@ -265,7 +285,7 @@ class _FormScreenState extends State<FormScreen> {
   @override
   Widget build(BuildContext context) {
     final s = surfacesOf(context);
-    final description = jsString(widget.form['description']).trim();
+    final description = formText(widget.form['description']).trim();
     final last = _last;
     final at = last?['at'] is num ? DateTime.fromMillisecondsSinceEpoch((last!['at'] as num).toInt()) : null;
     final sentLine = at == null
@@ -293,10 +313,10 @@ class _FormScreenState extends State<FormScreen> {
                         children: [
                           if (widget.step case (final i, final n)) _stepBar(i, n),
                           KHeader(
-                            jsString(widget.form['title']),
+                            formText(widget.form['title']),
                             padding: EdgeInsets.fromLTRB(0, widget.step == null ? 12 : 4, 0, 6),
                             leading: KIconButton(
-                              icon: Icons.arrow_back_rounded,
+                              icon: LucideIcons.arrowLeft,
                               tooltip: 'Back',
                               onPressed: widget.onBack ?? () => Navigator.of(context).maybePop(),
                             ),
@@ -332,7 +352,7 @@ class _FormScreenState extends State<FormScreen> {
                         KPrimaryButton(
                           key: const ValueKey('form-send'),
                           label: widget.sendLabel ?? (_updating ? 'Update answers' : 'Send'),
-                          icon: _updating ? Icons.check_rounded : Icons.send_rounded,
+                          icon: _updating ? LucideIcons.check : LucideIcons.send,
                           loading: _busy,
                           onPressed: _send,
                         ),
@@ -379,8 +399,8 @@ class _FormScreenState extends State<FormScreen> {
   Widget _field(JMap f) {
     final s = surfacesOf(context);
     final id = f['id'] as String;
-    final label = jsString(f['label']).trim();
-    final help = jsString(f['help']).trim();
+    final label = formText(f['label']).trim();
+    final help = formText(f['help']).trim();
     if (f['type'] == 'heading') {
       final t = Theme.of(context).textTheme;
       final title = label.isEmpty ? null : Text(label, style: t.titleMedium?.copyWith(color: s.ink, fontWeight: FontWeight.w600));
@@ -529,7 +549,7 @@ class _FormScreenState extends State<FormScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            PickerField(key: key, icon: Icons.event_rounded, text: v.isEmpty ? '' : _fmtDay(v), hint: 'Pick a date', onTap: () => _pickDate(id, v)),
+            PickerField(key: key, icon: LucideIcons.calendar, text: v.isEmpty ? '' : _fmtDay(v), hint: 'Pick a date', onTap: () => _pickDate(id, v)),
             if (v.isNotEmpty && f['required'] != true)
               Align(
                 alignment: Alignment.centerLeft,

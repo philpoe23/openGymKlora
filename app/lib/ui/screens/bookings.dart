@@ -8,6 +8,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/api.dart';
@@ -152,7 +153,7 @@ class _BookingScreenState extends State<BookingScreen> {
     'Book a session',
     subtitle: subtitle,
     padding: const EdgeInsets.fromLTRB(kGutter, 12, kGutter, 4),
-    leading: KIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
+    leading: KIconButton(icon: LucideIcons.arrowLeft, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
   );
 
   @override
@@ -172,13 +173,13 @@ class _BookingScreenState extends State<BookingScreen> {
                 child: _error == null
                     ? CircularProgressIndicator(color: surfacesOf(context).accent, strokeWidth: 2.6)
                     : KEmpty(
-                        icon: Icons.cloud_off_rounded,
+                        icon: LucideIcons.cloudOff,
                         title: 'Couldn’t load bookings',
                         body: _error,
                         rackIndex: 4,
                         action: KTintedButton(
                           label: 'Try again',
-                          icon: Icons.refresh_rounded,
+                          icon: LucideIcons.refreshCw,
                           onPressed: () {
                             setState(() => _error = null);
                             _load();
@@ -238,13 +239,13 @@ class _BookingScreenState extends State<BookingScreen> {
                   ],
                   if (d.open.isEmpty)
                     const KEmpty(
-                      icon: Icons.event_busy_rounded,
+                      icon: LucideIcons.calendarX,
                       title: 'No times open right now — Klora will add more.',
                       rackIndex: 3,
                     )
                   else if (days.isEmpty)
                     KEmpty(
-                      icon: Icons.event_busy_rounded,
+                      icon: LucideIcons.calendarX,
                       title: _filter == BookingKind.consult ? 'No consults open right now.' : 'No gym sessions open right now.',
                       body: 'Try the other kind, or check back soon.',
                       rackIndex: 3,
@@ -275,7 +276,7 @@ class _BookingScreenState extends State<BookingScreen> {
 
 /* ------------------------------------------------------------------ pieces */
 
-IconData _kindIcon(BookingKind k) => k == BookingKind.consult ? Icons.forum_rounded : Icons.fitness_center_rounded;
+IconData _kindIcon(BookingKind k) => k == BookingKind.consult ? LucideIcons.messagesSquare : LucideIcons.dumbbell;
 
 class _MineCard extends StatelessWidget {
   const _MineCard({required this.s, required this.busy, required this.onCancel});
@@ -321,7 +322,7 @@ class _MineCard extends StatelessWidget {
             const SizedBox(height: 8),
             Row(
               children: [
-                Icon(Icons.verified_rounded, size: 15, color: sf.accent),
+                Icon(LucideIcons.badgeCheck, size: 15, color: sf.accent),
                 const SizedBox(width: 6),
                 Text(
                   'Booked by Klora',
@@ -345,7 +346,7 @@ class _MineCard extends StatelessWidget {
                 : KTintedButton(
                     key: ValueKey('booking-cancel-${s.id}'),
                     label: 'Cancel',
-                    icon: Icons.close_rounded,
+                    icon: LucideIcons.x,
                     small: true,
                     danger: true,
                     onPressed: onCancel,
@@ -407,7 +408,7 @@ class _OpenSlot extends StatelessWidget {
             const SizedBox(width: 8),
             busy
                 ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: sf.accent))
-                : Icon(Icons.add_circle_outline_rounded, color: sf.accent),
+                : Icon(LucideIcons.circlePlus, color: sf.accent),
           ],
         ),
       ),

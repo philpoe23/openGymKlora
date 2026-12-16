@@ -54,10 +54,13 @@ export function sanitize(raw) {
   const about = obj(r.about), em = obj(r.emergency), act = obj(r.activity), h = obj(r.health);
   const g = obj(r.goals), tr = obj(r.training), c = obj(r.consent);
   const stage1 = Array.isArray(r.stage1) ? r.stage1 : [];
+  const firstName = str(about.firstName, SHORT), lastName = str(about.lastName, SHORT);
   return {
     v: 1,
     about: {
-      name: str(about.name, SHORT), dob: isDate(about.dob) ? about.dob : '',
+      // `name` stays, "First Last" when sent split, so answers of either shape read the same.
+      firstName, lastName, name: str(about.name, SHORT) || cut([firstName, lastName].filter(Boolean).join(' '), SHORT),
+      dob: isDate(about.dob) ? about.dob : '',
       sex: oneOf(about.sex, SEXES), email: str(about.email, SHORT), phone: str(about.phone, 40)
     },
     emergency: { name: str(em.name, SHORT), phone: str(em.phone, 40), relationship: str(em.relationship, SHORT) },

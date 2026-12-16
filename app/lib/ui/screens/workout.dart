@@ -9,6 +9,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -139,14 +140,14 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       items: [
         KMenuItem(
           'How to do it',
-          Icons.play_circle_outline_rounded,
+          LucideIcons.circlePlay,
           () => showExerciseDetail(context, exById(at(entry, 'id')) ?? {'id': at(entry, 'id'), 'n': exName(entry)}),
           sub: 'The demo and the steps',
           key: const ValueKey('menu-howto'),
         ),
         KMenuItem(
           'Swap exercise',
-          Icons.swap_horiz_rounded,
+          LucideIcons.arrowLeftRight,
           () => _swap(idx),
           sub: 'Today only; your plan stays as it is',
           key: const ValueKey('menu-swap'),
@@ -154,13 +155,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         if (entryMode(entry) != 'cardio')
           KMenuItem(
             'Add warm-up',
-            Icons.local_fire_department_outlined,
+            LucideIcons.flame,
             () => _store.update((s) => addWarmup(s, idx)),
             key: const ValueKey('menu-warmup'),
           ),
         KMenuItem(
           'Skip exercise',
-          Icons.skip_next_rounded,
+          LucideIcons.skipForward,
           () => _skip(idx),
           danger: true,
           sub: 'Takes it out of today’s workout',
@@ -327,14 +328,14 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       items: [
         KMenuItem(
           'Overview',
-          Icons.format_list_bulleted_rounded,
+          LucideIcons.list,
           _overview,
           sub: 'Every exercise in this workout',
           key: const ValueKey('menu-overview'),
         ),
-        KMenuItem('Add exercise', Icons.add_rounded, _addExercise, key: const ValueKey('menu-add')),
-        KMenuItem('Finish workout', Icons.flag_rounded, _finish, key: const ValueKey('menu-finish')),
-        KMenuItem('Discard workout', Icons.delete_outline_rounded, _discard, danger: true, key: const ValueKey('menu-discard')),
+        KMenuItem('Add exercise', LucideIcons.plus, _addExercise, key: const ValueKey('menu-add')),
+        KMenuItem('Finish workout', LucideIcons.flag, _finish, key: const ValueKey('menu-finish')),
+        KMenuItem('Discard workout', LucideIcons.trash2, _discard, danger: true, key: const ValueKey('menu-discard')),
       ],
     );
   }
@@ -379,7 +380,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               const SizedBox(height: 10),
               KTintedButton(
                 label: 'Add exercise',
-                icon: Icons.add_rounded,
+                icon: LucideIcons.plus,
                 expand: true,
                 onPressed: () {
                   Navigator.pop(ctx);
@@ -428,10 +429,10 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         body: SafeArea(
           child: Center(
             child: KEmpty(
-              icon: Icons.fitness_center_rounded,
+              icon: LucideIcons.dumbbell,
               title: 'No workout running',
               body: 'Start one from Home or the Start button.',
-              action: KTintedButton(label: 'Back', icon: Icons.arrow_back_rounded, onPressed: () => Navigator.of(context).maybePop()),
+              action: KTintedButton(label: 'Back', icon: LucideIcons.arrowLeft, onPressed: () => Navigator.of(context).maybePop()),
             ),
           ),
         ),
@@ -451,13 +452,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     final body = entries.isEmpty
         ? Center(
             child: KEmpty(
-              icon: Icons.shuffle_rounded,
+              icon: LucideIcons.shuffle,
               title: 'Freestyle',
               body: 'Add your first exercise and off you go.',
               action: KPrimaryButton(
                 key: const ValueKey('empty-add'),
                 label: 'Add exercise',
-                icon: Icons.add_rounded,
+                icon: LucideIcons.plus,
                 expand: false,
                 onPressed: _addExercise,
               ),
@@ -502,7 +503,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                               child: _NavButton(
                                 key: const ValueKey('prev'),
                                 label: 'Prev',
-                                icon: Icons.chevron_left_rounded,
+                                icon: LucideIcons.chevronLeft,
                                 onTap: unitIdx > 0 ? () => _navigate(-1) : null,
                               ),
                             ),
@@ -511,7 +512,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                               child: _NavButton(
                                 key: const ValueKey('next'),
                                 label: 'Next',
-                                icon: Icons.chevron_right_rounded,
+                                icon: LucideIcons.chevronRight,
                                 trailing: true,
                                 onTap: unitIdx >= 0 && unitIdx < units.length - 1 ? () => _navigate(1) : null,
                               ),
@@ -610,7 +611,7 @@ class _UnitPageState extends State<_UnitPage> {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (group != null) SupersetTag(group, label: name) else Icon(Icons.link_rounded, size: 18, color: s.accent),
+              if (group != null) SupersetTag(group, label: name) else Icon(LucideIcons.link, size: 18, color: s.accent),
               Text(
                 title,
                 style: TextStyle(
@@ -680,7 +681,7 @@ class _TopBar extends StatelessWidget {
             children: [
               KIconButton(
                 key: const ValueKey('workout-close'),
-                icon: Icons.keyboard_arrow_down_rounded,
+                icon: LucideIcons.chevronDown,
                 tooltip: 'Minimize',
                 onPressed: onClose,
               ),
@@ -713,7 +714,7 @@ class _TopBar extends StatelessWidget {
               ),
               KIconButton(
                 key: const ValueKey('workout-menu'),
-                icon: Icons.more_horiz_rounded,
+                icon: LucideIcons.ellipsis,
                 tooltip: 'Workout options',
                 onPressed: onMenu,
               ),
@@ -862,7 +863,7 @@ class _OverviewRow extends StatelessWidget {
                       ? BoxDecoration(color: s.accent, borderRadius: BorderRadius.circular(12))
                       : glassBox(context, tint: s.slab2, opacity: 0.7, radius: BorderRadius.circular(12)),
                   child: finished
-                      ? Icon(Icons.check_rounded, color: s.onAccent, size: 20)
+                      ? Icon(LucideIcons.check, color: s.onAccent, size: 20)
                       : Text(
                           number,
                           style: TextStyle(fontFamily: K.font, fontSize: 14, fontWeight: FontWeight.w600, color: s.ink),
@@ -883,7 +884,7 @@ class _OverviewRow extends StatelessWidget {
                 if (group != null)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: Icon(Icons.link_rounded, size: 16, color: supersetColors(group!).$2),
+                    child: Icon(LucideIcons.link, size: 16, color: supersetColors(group!).$2),
                   ),
                 Text(
                   '$done/$total',

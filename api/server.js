@@ -1009,7 +1009,8 @@ const THROTTLED = {
   'POST /api/account/password': 'password', 'DELETE /api/account/password': null,
   // Setting an e-mail only spends the budget and asks the address's e-mail pause; an address
   // already in use counts against it (see POST /api/account/email).
-  'POST /api/account/email': 'email', 'DELETE /api/account/email': null
+  'POST /api/account/email': 'email', 'DELETE /api/account/email': null,
+  'POST /api/me/profile': null
 };
 
 // Which address the throttle counts against. Unlike clientIp() above, which only labels a log
@@ -1156,7 +1157,24 @@ function loginTarget(body) {
 }
 const acctKey = u => 'acct:' + u.id;
 // `needsEmail`: the account has no e-mail yet, which sign-in by password needs; the app asks for one.
-const publicUser = u => ({ id: u.id, name: u.name, admin: isAdmin(u), ...(u.email ? {} : { needsEmail: true }) });
+const publicUser = u => ({ id: u.id, name: u.name, admin: isAdmin(u), ...(u.email ? {} : { needsEmail: true }),
+  ...(u.firstName ? { firstName: u.firstName, lastName: u.lastName } : {}), ...(u.dob ? { dob: u.dob } : {}), ...(u.phone ? { phone: u.phone } : {}) });
+// YYYY-MM-DD that is a real calendar day, from 1900 up to today (UTC).
+const isPastDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s
+  && s >= '1900-01-01' && s <= new Date().toISOString().slice(0, 10);
+// Digits with an optional leading +, spaces, dashes, dots and parens allowed: 7 to 20 digits.
+const isPhone = s => s.length <= 30 && /^\+?[\d\s().-]+$/.test(s) && /^(\D*\d){7,20}\D*$/.test(s);
+// The profile the app asks for (sign-up, "Finish your profile"): `{ error }`, a 400 body, or the
+// trimmed values and the `name` they make.
+function readProfile(body) {
+  const firstName = text(body.firstName).trim().slice(0, 30), lastName = text(body.lastName).trim().slice(0, 30);
+  if (!firstName || !lastName) return { error: { error: 'first and last name required', code: 'missing' } };
+  const dob = text(body.dob).trim();
+  if (!isPastDay(dob)) return { error: { error: 'date of birth is not a valid past date', code: 'dob-invalid' } };
+  const phone = text(body.phone).trim();
+  if (!isPhone(phone)) return { error: { error: 'enter a phone number', code: 'phone-invalid' } };
+  return { firstName, lastName, dob, phone, name: `${firstName} ${lastName}`.slice(0, 40) };
+}
 const POLICY_ERRORS = {
   'too-short': `the password needs at least ${MIN_LENGTH} characters`,
   'too-long': `the password can have at most ${MAX_LENGTH} characters`,
@@ -1314,7 +1332,11 @@ const passwordRoutes = {
   // staff rule (an invite past the first profile) does not apply to it; INVITE_ONLY still does.
   'POST /api/register/password': async (req, res) => {
     const body = await readBody(req);
-    const name = text(body.name).trim().slice(0, 40);
+    // The app sends first and last name, a date of birth and a phone; an older client only `name`.
+    const split = body.firstName !== undefined || body.lastName !== undefined;
+    const profile = split ? readProfile(body) : null;
+    if (profile?.error) return json(res, 400, profile.error);
+    const name = profile ? profile.name : text(body.name).trim().slice(0, 40);
     if (!name) return json(res, 400, { error: 'name required', code: 'missing' });
     const fromApp = body.token === true;
     const inviteNeeded = () => INVITE_ONLY || (!fromApp && STAFF_ONLY_WEB && db.users.length > 0);
@@ -1358,6 +1380,7 @@ const passwordRoutes = {
     if (emailTaken(email)) return emailRefused();
     const created = new Date().toISOString();
     const user = { id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created }, email };
+    if (profile) { const { firstName, lastName, dob, phone } = profile; Object.assign(user, { firstName, lastName, dob, phone }); }
     if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = created; }
     if (STAFF_ONLY_WEB && !fromApp) user.admin = true;   // a profile made on the web is staff (see STAFF_ONLY_WEB)
     if (!fromApp) claimFirstAdmin(req, user);
@@ -1870,6 +1893,21 @@ const routes = {
     json(res, 200, { user: publicUser(user), ...(renew ? { token: makeSession(user) } : {}) });
   },
 
+  // "Finish your profile" in the app: first and last name, date of birth and phone, checked as at
+  // sign-up. `name` follows, except on a profile that signs in with it (a password): that stays.
+  'POST /api/me/profile': async (req, res) => {
+    const s = sessionOf(req);
+    if (!s) return json(res, 401, { error: 'not signed in' });
+    const p = readProfile(await readBody(req));
+    if (p.error) return json(res, 400, p.error);
+    const { user } = s;
+    const { name, ...fields } = p;
+    Object.assign(user, fields);
+    if (!holdsName(user)) user.name = name;
+    saveDb();
+    json(res, 200, { user: publicUser(user) });
+  },
+
   // Reads the session purely so the sign-out can be recorded; the cookie is cleared either way.
   // A logout with no valid cookie is a no-op and isn't worth an entry.
   'POST /api/logout': async (req, res) => {
@@ -1943,14 +1981,16 @@ const routes = {
       user = {
         id: crypto.randomBytes(12).toString('base64url'),
         name: (g.name || email.split('@')[0]).slice(0, 40), created: at, google: g.sub,
+        ...(g.givenName && g.familyName ? { firstName: g.givenName.slice(0, 30), lastName: g.familyName.slice(0, 30) } : {}),
         ...(emailTaken(email) ? {} : { email })
       };
       if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = at; }
       db.users.push(user);
       created = true;
       audit(req, 'auth.register.ok', { user, msg: (inv ? inv.code + ' · ' : '') + 'google' });
-    } else if (!user.google) {
-      user.google = g.sub;   // the first Google sign-in of a profile that had the same e-mail
+    } else {
+      if (!user.google) user.google = g.sub;   // the first Google sign-in of a profile that had the same e-mail
+      if (!user.firstName && g.givenName && g.familyName) Object.assign(user, { firstName: g.givenName.slice(0, 30), lastName: g.familyName.slice(0, 30) });
     }
     saveDb();
     audit(req, 'auth.google.ok', { user });

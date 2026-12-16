@@ -2,6 +2,7 @@
 // many more) — unit, theme, default rest, keep-awake, the account, and about.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -43,7 +44,7 @@ class SettingsScreen extends StatelessWidget {
             KHeader(
               'Settings',
               padding: const EdgeInsets.fromLTRB(0, 12, 0, 6),
-              leading: KIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
+              leading: KIconButton(icon: LucideIcons.arrowLeft, tooltip: 'Back', onPressed: () => Navigator.of(context).maybePop()),
             ),
             const KSectionLabel('Units'),
             KCard(
@@ -64,9 +65,9 @@ class SettingsScreen extends StatelessWidget {
               padding: const EdgeInsets.all(14),
               child: KSegmented<String>(
                 options: const [
-                  ('light', 'Light', Icons.light_mode_rounded),
-                  ('dark', 'Dark', Icons.dark_mode_rounded),
-                  ('system', 'Auto', Icons.brightness_auto_rounded),
+                  ('light', 'Light', LucideIcons.sun),
+                  ('dark', 'Dark', LucideIcons.moon),
+                  ('system', 'Auto', LucideIcons.sunMoon),
                 ],
                 value: theme,
                 onChanged: (v) => store.update((st) => st['theme'] = v),
@@ -78,7 +79,7 @@ class SettingsScreen extends StatelessWidget {
               child: Column(
                 children: [
                   _Row(
-                    icon: Icons.timer_rounded,
+                    icon: LucideIcons.timer,
                     rack: 1,
                     title: 'Rest timer',
                     subtitle: 'Default rest between sets',
@@ -94,7 +95,7 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   Divider(height: 1, indent: 66, color: s.slab3),
                   _Row(
-                    icon: Icons.light_rounded,
+                    icon: LucideIcons.lampDesk,
                     rack: 3,
                     title: 'Keep screen awake',
                     subtitle: 'During a workout',
@@ -108,7 +109,7 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   Divider(height: 1, indent: 66, color: s.slab3),
                   _Row(
-                    icon: Icons.play_circle_outline_rounded,
+                    icon: LucideIcons.circlePlay,
                     rack: 2,
                     title: 'Exercise demos',
                     subtitle: 'The how-to clip on each exercise',
@@ -162,22 +163,22 @@ class SettingsScreen extends StatelessWidget {
                   Divider(height: 1, color: s.slab3),
                   _Row(
                     key: const ValueKey('settings-intake'),
-                    icon: Icons.assignment_rounded,
+                    icon: LucideIcons.clipboardList,
                     rack: 2,
                     title: 'Health & goals',
                     subtitle: 'Your consultation and health check',
-                    trailing: Icon(Icons.chevron_right_rounded, color: s.inkSoft),
+                    trailing: Icon(LucideIcons.chevronRight, color: s.inkSoft),
                     onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const HealthFormsScreen())),
                   ),
                   Divider(height: 1, color: s.slab3),
-                  _Row(icon: Icons.logout_rounded, rack: 0, title: 'Sign out', danger: true, onTap: () => _signOut(context, store)),
+                  _Row(icon: LucideIcons.logOut, rack: 0, title: 'Sign out', danger: true, onTap: () => _signOut(context, store)),
                 ],
               ),
             ),
             const KSectionLabel('About'),
             KCard(
               padding: EdgeInsets.zero,
-              child: _Row(icon: Icons.favorite_rounded, rack: 0, title: 'Klora Fitness · client app', subtitle: 'Version $appVersion'),
+              child: _Row(icon: LucideIcons.heart, rack: 0, title: 'Klora Fitness · client app', subtitle: 'Version $appVersion'),
             ),
           ],
         ),
@@ -320,7 +321,7 @@ class _Stepper extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        btn(Icons.remove_rounded, onMinus, 'Less rest'),
+        btn(LucideIcons.minus, onMinus, 'Less rest'),
         SizedBox(
           width: 56,
           child: Text(
@@ -335,7 +336,7 @@ class _Stepper extends StatelessWidget {
             ),
           ),
         ),
-        btn(Icons.add_rounded, onPlus, 'More rest'),
+        btn(LucideIcons.plus, onPlus, 'More rest'),
       ],
     );
   }
@@ -401,14 +402,14 @@ Future<bool?> showUnitChoice(BuildContext context, String to) => showModalBottom
             Text('Your logged weights, targets and body weight can move with it.', style: t.bodyMedium?.copyWith(color: s.inkSoft)),
             const SizedBox(height: 16),
             option(
-              Icons.calculate_rounded,
+              LucideIcons.calculator,
               2,
               'Convert the numbers',
               to == 'lb' ? '100 kg becomes 220.5 lb' : '220 lb becomes 99.75 kg',
               true,
             ),
             const SizedBox(height: 10),
-            option(Icons.edit_rounded, 1, 'Keep the numbers, change the label', 'For when they were already in $name', false),
+            option(LucideIcons.pencil, 1, 'Keep the numbers, change the label', 'For when they were already in $name', false),
           ],
         ),
       ),

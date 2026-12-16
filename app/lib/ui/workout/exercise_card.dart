@@ -4,6 +4,7 @@
 // (the first one not ticked, or one tapped) opens into two full-width steppers sized for a thumb.
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/store.dart';
@@ -146,8 +147,8 @@ class _ExerciseCardState extends State<ExerciseCard> {
     final chips = <Widget>[
       if (truthy(muscle)) KChip(capWords(MUSCLE_NAME[muscle] ?? jsString(muscle)), rackIndex: tierOf(jsString(muscle))),
       if (truthy(eq)) KChip(capWords(jsString(eq)), rackIndex: tierOf(jsString(eq)) + 2),
-      if (mode != 'cardio' && isPerSide(cfg)) const KChip('Per side', rackIndex: 1, icon: Icons.swap_horiz_rounded),
-      if (best > 0) KChip('Best ${fmtNum(best)} $unit', rackIndex: 3, icon: Icons.emoji_events_outlined),
+      if (mode != 'cardio' && isPerSide(cfg)) const KChip('Per side', rackIndex: 1, icon: LucideIcons.arrowLeftRight),
+      if (best > 0) KChip('Best ${fmtNum(best)} $unit', rackIndex: 3, icon: LucideIcons.trophy),
     ];
 
     // Why today's numbers are what they are (progression-copy), and what they are held against.
@@ -203,7 +204,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
             const SizedBox(width: 8),
             KIconButton(
               key: ValueKey('ex-more-${widget.idx}'),
-              icon: Icons.more_horiz_rounded,
+              icon: LucideIcons.ellipsis,
               tooltip: 'Exercise options',
               onPressed: widget.actions.more,
             ),
@@ -226,7 +227,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
         ],
         if (truthy(note) && !widget.compact) ...[
           const SizedBox(height: 10),
-          _InfoLine(icon: Icons.sticky_note_2_outlined, text: jsString(note), color: s.ink),
+          _InfoLine(icon: LucideIcons.stickyNote, text: jsString(note), color: s.ink),
         ],
         if (guidance != null) ...[
           const SizedBox(height: 10),
@@ -239,10 +240,10 @@ class _ExerciseCardState extends State<ExerciseCard> {
             ),
             child: _InfoLine(
               icon: kind == 'up'
-                  ? Icons.trending_up_rounded
+                  ? LucideIcons.trendingUp
                   : kind == 'deload'
-                  ? Icons.trending_down_rounded
-                  : Icons.lightbulb_outline_rounded,
+                  ? LucideIcons.trendingDown
+                  : LucideIcons.lightbulb,
               text: guidance,
               color: kind == 'deload' ? K.rackButterInk : s.ink,
               iconColor: kind == 'deload' ? K.rackButterInk : s.accent,
@@ -254,7 +255,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
           Semantics(
             label: '$lastLine, ${fmtDate(last!['d'], true, true)}',
             excludeSemantics: true,
-            child: _InfoLine(icon: Icons.history_rounded, text: lastLine, color: s.inkSoft),
+            child: _InfoLine(icon: LucideIcons.history, text: lastLine, color: s.inkSoft),
           ),
         ],
         const SizedBox(height: 14),
@@ -289,7 +290,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
                     child: KTintedButton(
                       key: ValueKey('add-set-${widget.idx}'),
                       label: 'Add set',
-                      icon: Icons.add_rounded,
+                      icon: LucideIcons.plus,
                       expand: true,
                       onPressed: () {
                         widget.actions.addSet();
@@ -319,7 +320,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
       items: [
         KMenuItem(
           'Copy set',
-          Icons.copy_rounded,
+          LucideIcons.copy,
           () {
             widget.actions.copySet(i);
             setState(() => _sel = null);
@@ -329,7 +330,7 @@ class _ExerciseCardState extends State<ExerciseCard> {
         ),
         KMenuItem(
           'Remove set',
-          Icons.remove_circle_outline_rounded,
+          LucideIcons.circleMinus,
           () {
             widget.actions.removeSet(i);
             setState(() => _sel = null);
@@ -622,7 +623,7 @@ class _PlateLine extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
       child: Row(
         children: [
-          Icon(Icons.album_outlined, size: 15, color: s.inkSoft),
+          Icon(LucideIcons.disc, size: 15, color: s.inkSoft),
           const SizedBox(width: 6),
           Flexible(child: Text(jsString(plate['text']), style: style)),
           if (plate['short'] != null) ...[
@@ -664,7 +665,7 @@ class _BigStepper extends StatelessWidget {
             children: [
               BigRoundButton(
                 key: ValueKey('minus-$keyBase'),
-                icon: Icons.remove_rounded,
+                icon: LucideIcons.minus,
                 tooltip: 'Decrease $label',
                 onTap: () => onStep(-1),
               ),
@@ -699,7 +700,7 @@ class _BigStepper extends StatelessWidget {
                   ),
                 ),
               ),
-              BigRoundButton(key: ValueKey('plus-$keyBase'), icon: Icons.add_rounded, tooltip: 'Increase $label', onTap: () => onStep(1)),
+              BigRoundButton(key: ValueKey('plus-$keyBase'), icon: LucideIcons.plus, tooltip: 'Increase $label', onTap: () => onStep(1)),
             ],
           ),
         ],
@@ -746,7 +747,7 @@ class _TickButton extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
-            child: Icon(Icons.check_rounded, size: size * 0.5, color: done ? s.onAccent : s.inkSoft),
+            child: Icon(LucideIcons.check, size: size * 0.5, color: done ? s.onAccent : s.inkSoft),
           ),
         ),
       ),
