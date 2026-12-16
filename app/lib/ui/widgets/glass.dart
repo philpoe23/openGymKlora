@@ -196,10 +196,12 @@ class _WashPainter extends CustomPainter {
             (const Offset(0.20, 0.98), 0.60, K.rackRose, 0.55),
           ];
     final t = phase?.value;
-    // Each wash walks the pastel ring a step behind the one before, so the hues never line up.
-    final ring = dark ? const [K.hotRose, K.rackLilac, K.rackPeach, K.rackSky] : const [K.rackRose, K.rackLilac, K.rackPeach, K.rackSky];
-    for (final (i, (c0, r, color0, a)) in washes.indexed) {
-      var c = c0, color = color0;
+    // The moving wash is the moody one: berry, violet, deep rose and dusk blue. Each wash walks
+    // the ring a step behind the one before, so the hues never line up.
+    const ring = [Color(0xFF8E1F55), Color(0xFF5B2A9E), K.hotRose, Color(0xFF2C3F8F)];
+    final gain = dark ? 1.9 : 0.62;
+    for (final (i, (c0, r, color0, a0)) in washes.indexed) {
+      var c = c0, color = color0, a = a0;
       if (t != null) {
         final turn = 2 * math.pi * t;
         c = c0 + Offset(math.cos(turn + i * 1.7) * 0.08, math.sin(turn * 2 + i * 2.3) * 0.05);
@@ -207,6 +209,7 @@ class _WashPainter extends CustomPainter {
         final k = pos.floor();
         final f = pos - k;
         color = Color.lerp(ring[k], ring[(k + 1) % ring.length], f * f * (3 - 2 * f))!;
+        a = (a * gain).clamp(0.0, 0.9);
       }
       final centre = Offset(c.dx * w, c.dy * h);
       final radius = r * unit;
