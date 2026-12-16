@@ -87,6 +87,7 @@ flutter:
     - assets/catalogue-v13-ids.json
     - assets/exercise-instructions.json
     - assets/klora-logo.png
+    - assets/google_logo.png
 
   fonts:
     - family: Rubik

@@ -410,7 +410,6 @@ class _LoginScreenState extends State<LoginScreen> {
     final t = Theme.of(context).textTheme;
     final expired = context.select<AppStore, bool>((st) => st.authExpired);
     final small = TextStyle(fontFamily: K.font, fontSize: 13.5, fontWeight: FontWeight.w600);
-    final hero = t.displayLarge?.copyWith(fontSize: 46, height: 1.0, letterSpacing: -1.6, color: s.ink);
     return KBackdrop(living: true, child: Scaffold(backgroundColor: Colors.transparent,
       body: SafeArea(
         child: Center(
@@ -420,36 +419,12 @@ class _LoginScreenState extends State<LoginScreen> {
               shrinkWrap: true,
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
               children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Image.asset('assets/klora-logo.png', height: 44, semanticLabel: 'Klora Fitness'),
-                ),
-                const SizedBox(height: 36),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 260),
-                  switchInCurve: Curves.easeOutCubic,
-                  layoutBuilder: (current, previous) => Stack(alignment: Alignment.topLeft, children: [...previous, ?current]),
-                  child: Column(
-                    key: ValueKey(_registering),
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text.rich(
-                        TextSpan(children: [
-                          TextSpan(text: _registering ? 'Let’s get\n' : 'Hello\n'),
-                          TextSpan(text: _registering ? 'started.' : 'again.', style: TextStyle(color: s.accent)),
-                        ]),
-                        key: const ValueKey('login-hero'),
-                        style: hero,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        _registering
-                            ? 'Make your account to train with your coach.'
-                            : 'Welcome back. Sign in to train with your coach.',
-                        style: t.bodyLarge?.copyWith(color: s.inkSoft, height: 1.35),
-                      ),
-                    ],
-                  ),
+                Center(child: Image.asset('assets/klora-logo.png', height: 96, semanticLabel: 'Klora Fitness')),
+                const SizedBox(height: 18),
+                Text(
+                  _registering ? 'Create your account to train with your coach' : 'Sign in to train with your coach',
+                  textAlign: TextAlign.center,
+                  style: t.bodyLarge?.copyWith(color: s.inkSoft, height: 1.35),
                 ),
                 const SizedBox(height: 28),
                 if (expired) ...[
@@ -490,11 +465,6 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ],
                 ),
-                Text(
-                  'Trainers and staff: sign in on the Klora website.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontFamily: K.font, fontSize: 12.5, height: 1.45, color: s.inkSoft),
-                ),
               ],
             ),
           ),
@@ -527,12 +497,7 @@ class _GoogleButton extends StatelessWidget {
             child: Center(
               child: loading
                   ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: s.accent))
-                  : const ExcludeSemantics(
-                      child: Text(
-                        'G',
-                        style: TextStyle(fontFamily: 'Roboto', fontSize: 26, fontWeight: FontWeight.w700, color: Color(0xFF4285F4)),
-                      ),
-                    ),
+                  : Image.asset('assets/google_logo.png', width: 26, height: 26, cacheWidth: 96, excludeFromSemantics: true),
             ),
           ),
         ),

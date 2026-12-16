@@ -143,7 +143,7 @@ void main() {
       addTearDown(store.dispose);
       await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: '')));
 
-      expect(find.textContaining('Hello', findRichText: true), findsOneWidget);
+      expect(find.text('Sign in to train with your coach'), findsOneWidget);
       await fill(tester, password: 'nope');
 
       expect(find.text('Wrong name or password. Check both and try again.'), findsOneWidget);
