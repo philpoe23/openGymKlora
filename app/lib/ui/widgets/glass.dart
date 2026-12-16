@@ -8,6 +8,7 @@
 // already sit on a pane (chips, avatars, the week rack) take the same look without their own blur
 // ([glassBox]) — a blur under a 24px chip costs a layer and shows nothing.
 
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -115,8 +116,15 @@ BoxDecoration glassBox(
 /// The screen's ground: a scaffold sits on this with a transparent background. It also opens a
 /// [BackdropGroup], so every pane on the screen shares one backdrop read.
 class KBackdrop extends StatelessWidget {
-  const KBackdrop({super.key, required this.child});
+  const KBackdrop({super.key, required this.child, this.living = false});
   final Widget child;
+
+  /// The washes drift and slowly shift hue (the sign-in screen). Still under Reduce Motion.
+  final bool living;
+
+  /// Off in widget tests (test/flutter_test_config.dart): an endless loop never lets
+  /// pumpAndSettle settle.
+  static bool motion = true;
 
   @override
   Widget build(BuildContext context) {
@@ -128,7 +136,11 @@ class KBackdrop extends StatelessWidget {
         children: [
           ColoredBox(color: s.ground),
           IgnorePointer(
-            child: RepaintBoundary(child: CustomPaint(painter: _WashPainter(dark: dark))),
+            child: RepaintBoundary(
+              child: living && motion && !MediaQuery.disableAnimationsOf(context)
+                  ? _LivingWash(dark: dark)
+                  : CustomPaint(painter: _WashPainter(dark: dark)),
+            ),
           ),
           child,
         ],
@@ -137,9 +149,34 @@ class KBackdrop extends StatelessWidget {
   }
 }
 
-class _WashPainter extends CustomPainter {
-  _WashPainter({required this.dark});
+/// [_WashPainter] on a 24 s loop.
+class _LivingWash extends StatefulWidget {
+  const _LivingWash({required this.dark});
   final bool dark;
+
+  @override
+  State<_LivingWash> createState() => _LivingWashState();
+}
+
+class _LivingWashState extends State<_LivingWash> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 24))..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(painter: _WashPainter(dark: widget.dark, phase: _c));
+}
+
+class _WashPainter extends CustomPainter {
+  _WashPainter({required this.dark, this.phase}) : super(repaint: phase);
+  final bool dark;
+
+  /// 0..1 round the loop, or null for the still wash.
+  final Animation<double>? phase;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -158,7 +195,19 @@ class _WashPainter extends CustomPainter {
             (const Offset(0.90, 0.88), 1.00, K.rackPeach, 0.85),
             (const Offset(0.20, 0.98), 0.60, K.rackRose, 0.55),
           ];
-    for (final (c, r, color, a) in washes) {
+    final t = phase?.value;
+    // Each wash walks the pastel ring a step behind the one before, so the hues never line up.
+    final ring = dark ? const [K.hotRose, K.rackLilac, K.rackPeach, K.rackSky] : const [K.rackRose, K.rackLilac, K.rackPeach, K.rackSky];
+    for (final (i, (c0, r, color0, a)) in washes.indexed) {
+      var c = c0, color = color0;
+      if (t != null) {
+        final turn = 2 * math.pi * t;
+        c = c0 + Offset(math.cos(turn + i * 1.7) * 0.08, math.sin(turn * 2 + i * 2.3) * 0.05);
+        final pos = (t * ring.length + i) % ring.length;
+        final k = pos.floor();
+        final f = pos - k;
+        color = Color.lerp(ring[k], ring[(k + 1) % ring.length], f * f * (3 - 2 * f))!;
+      }
       final centre = Offset(c.dx * w, c.dy * h);
       final radius = r * unit;
       final paint = Paint()
@@ -171,7 +220,7 @@ class _WashPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_WashPainter old) => old.dark != dark;
+  bool shouldRepaint(_WashPainter old) => old.dark != dark || old.phase != phase;
 }
 
 /// A frosted pane: blur, translucent fill (or a tier tinted through it), rim, sheen, resting

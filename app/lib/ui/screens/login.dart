@@ -125,9 +125,6 @@ class _LoginScreenState extends State<LoginScreen> {
   /// Google is offered: this build can, and the server did not say it can't (GET /api/config).
   bool _googleOn = false;
 
-  /// The password sign-in is showing (always, when Google is not offered).
-  bool _passwordOpen = false;
-
   /// An invite-only server asked for a code for this new Google account; the ID token is kept
   /// for the retry with it.
   bool _needInvite = false;
@@ -162,8 +159,6 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   bool get _registering => _mode == SignInMode.register;
-
-  bool get _passwordShown => !_googleOn || _passwordOpen || _registering;
 
   // https://gym.example.com → gym.example.com (https is what a bare address means).
   static String _display(String base) => base.startsWith('https://') ? base.substring(8) : base;
@@ -287,37 +282,39 @@ class _LoginScreenState extends State<LoginScreen> {
         : Padding(padding: const EdgeInsets.only(top: 14), child: _ErrorLine(error)),
   );
 
-  Widget _googleCard(KSurfaces s) => KCard(
-    radius: 24,
-    padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_custom) _serverField(),
-        _GoogleButton(key: const ValueKey('login-google'), loading: _googleBusy, onPressed: _continueWithGoogle),
-        if (_needInvite) ...[
-          const SizedBox(height: 16),
-          _Label('Invite code'),
-          TextField(
-            key: const ValueKey('login-invite'),
-            controller: _invite,
-            autocorrect: false,
-            enableSuggestions: false,
-            textCapitalization: TextCapitalization.characters,
-            textInputAction: TextInputAction.go,
-            onSubmitted: (_) => _continueWithGoogle(),
-            decoration: const InputDecoration(hintText: 'From your trainer', prefixIcon: Icon(LucideIcons.gift)),
+  /// "or continue with" and Google's round button; the invite code when a new account needs one.
+  Widget _googleBlock(KSurfaces s, TextStyle small) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const SizedBox(height: 26),
+      Row(
+        children: [
+          Expanded(child: Divider(color: s.slab3, thickness: 1)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Text('or continue with', style: small.copyWith(color: s.inkSoft, fontWeight: FontWeight.w500)),
           ),
+          Expanded(child: Divider(color: s.slab3, thickness: 1)),
         ],
-        _errorSlot(_googleError),
-        const SizedBox(height: 12),
-        Text(
-          'Use the Google account your trainer knows you by. New here? Your account is set up as you sign in.',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontFamily: K.font, fontSize: 13, height: 1.45, color: s.inkSoft),
+      ),
+      const SizedBox(height: 18),
+      Center(child: _GoogleButton(key: const ValueKey('login-google'), loading: _googleBusy, onPressed: _continueWithGoogle)),
+      if (_needInvite) ...[
+        const SizedBox(height: 18),
+        _Label('Invite code'),
+        TextField(
+          key: const ValueKey('login-invite'),
+          controller: _invite,
+          autocorrect: false,
+          enableSuggestions: false,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.go,
+          onSubmitted: (_) => _continueWithGoogle(),
+          decoration: const InputDecoration(hintText: 'From your trainer', prefixIcon: Icon(LucideIcons.gift)),
         ),
       ],
-    ),
+      _errorSlot(_googleError),
+    ],
   );
 
   Widget _passwordCard(KSurfaces s) {
@@ -329,7 +326,7 @@ class _LoginScreenState extends State<LoginScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (_custom && !_googleOn) _serverField(),  // with Google on, its card has the field
+            if (_custom) _serverField(),  // Google's sign-in reads it too
             if (reg) ...[
               ProfileFields(
                 keyPrefix: 'login',
@@ -394,31 +391,13 @@ class _LoginScreenState extends State<LoginScreen> {
             ],
             _errorSlot(_error),
             const SizedBox(height: 18),
-            if (reg)
-              KPrimaryButton(
-                key: const ValueKey('login-submit'),
-                label: 'Create account',
-                icon: LucideIcons.arrowRight,
-                loading: _busy,
-                onPressed: _submit,
-              )
-            else
-            // With Google as the first choice, this one is the quieter, secondary button.
-            _googleOn
-                ? KTintedButton(
-                    key: const ValueKey('login-submit'),
-                    label: _busy ? 'Signing in…' : 'Sign in',
-                    icon: LucideIcons.arrowRight,
-                    expand: true,
-                    onPressed: _busy ? null : _submit,
-                  )
-                : KPrimaryButton(
-                    key: const ValueKey('login-submit'),
-                    label: 'Sign in',
-                    icon: LucideIcons.arrowRight,
-                    loading: _busy,
-                    onPressed: _submit,
-                  ),
+            KPrimaryButton(
+              key: const ValueKey('login-submit'),
+              label: reg ? 'Create account' : 'Sign in',
+              icon: LucideIcons.arrowRight,
+              loading: _busy,
+              onPressed: _submit,
+            ),
           ],
         ),
       ),
@@ -431,27 +410,46 @@ class _LoginScreenState extends State<LoginScreen> {
     final t = Theme.of(context).textTheme;
     final expired = context.select<AppStore, bool>((st) => st.authExpired);
     final small = TextStyle(fontFamily: K.font, fontSize: 13.5, fontWeight: FontWeight.w600);
-    return KBackdrop(child: Scaffold(backgroundColor: Colors.transparent,
+    final hero = t.displayLarge?.copyWith(fontSize: 46, height: 1.0, letterSpacing: -1.6, color: s.ink);
+    return KBackdrop(living: true, child: Scaffold(backgroundColor: Colors.transparent,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 480),
             child: ListView(
               shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
               children: [
-                Center(child: Image.asset('assets/klora-logo.png', height: 72, semanticLabel: 'Klora')),
-                const SizedBox(height: 28),
-                Text(
-                  'Klora Fitness',
-                  textAlign: TextAlign.center,
-                  style: t.displayLarge?.copyWith(fontSize: 40, color: s.ink),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Image.asset('assets/klora-logo.png', height: 44, semanticLabel: 'Klora Fitness'),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  _registering ? 'Create your account to train with your coach' : 'Sign in to train with your coach',
-                  textAlign: TextAlign.center,
-                  style: t.bodyLarge?.copyWith(color: s.inkSoft),
+                const SizedBox(height: 36),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 260),
+                  switchInCurve: Curves.easeOutCubic,
+                  layoutBuilder: (current, previous) => Stack(alignment: Alignment.topLeft, children: [...previous, ?current]),
+                  child: Column(
+                    key: ValueKey(_registering),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text.rich(
+                        TextSpan(children: [
+                          TextSpan(text: _registering ? 'Let’s get\n' : 'Hello\n'),
+                          TextSpan(text: _registering ? 'started.' : 'again.', style: TextStyle(color: s.accent)),
+                        ]),
+                        key: const ValueKey('login-hero'),
+                        style: hero,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _registering
+                            ? 'Make your account to train with your coach.'
+                            : 'Welcome back. Sign in to train with your coach.',
+                        style: t.bodyLarge?.copyWith(color: s.inkSoft, height: 1.35),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 28),
                 if (expired) ...[
@@ -462,52 +460,40 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (_googleOn) _googleCard(s),
-                if (_googleOn && _registering)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: Text('or with your e-mail', textAlign: TextAlign.center, style: small),
-                  ),
-                if (_googleOn && !_registering)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: TextButton.icon(
-                        key: const ValueKey('login-password-toggle'),
-                        onPressed: () => setState(() {
-                          _passwordOpen = !_passwordOpen;
-                          _error = null;
-                        }),
-                        icon: Icon(_passwordOpen ? LucideIcons.chevronUp : LucideIcons.keyRound, size: 18),
-                        label: Text(_passwordOpen ? 'Hide password sign-in' : 'Sign in with a password', style: small),
-                      ),
-                    ),
-                  ),
                 AnimatedSize(
-                  duration: const Duration(milliseconds: 220),
+                  duration: const Duration(milliseconds: 240),
                   curve: Curves.easeOutCubic,
                   alignment: Alignment.topCenter,
-                  child: _passwordShown ? _passwordCard(s) : const SizedBox(width: double.infinity),
+                  child: _passwordCard(s),
                 ),
-                const SizedBox(height: 20),
+                if (_googleOn) _googleBlock(s, small),
+                const SizedBox(height: 26),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      _registering ? 'Already have an account?' : 'Don’t have an account?',
+                      style: small.copyWith(color: s.inkSoft, fontWeight: FontWeight.w500),
+                    ),
+                    TextButton(
+                      key: const ValueKey('login-register-toggle'),
+                      style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                              _mode = _registering ? SignInMode.password : SignInMode.register;
+                              _error = null;
+                              _googleError = null;
+                            }),
+                      child: Text(_registering ? 'Sign in' : 'Sign up', style: small),
+                    ),
+                  ],
+                ),
                 Text(
                   'Trainers and staff: sign in on the Klora website.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontFamily: K.font, fontSize: 13, height: 1.45, color: s.inkSoft),
-                ),
-                const SizedBox(height: 4),
-                Center(
-                  child: TextButton(
-                    key: const ValueKey('login-register-toggle'),
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() {
-                            _mode = _registering ? SignInMode.password : SignInMode.register;
-                            _error = null;
-                            _googleError = null;
-                          }),
-                    child: Text(_registering ? 'I already have an account' : 'Create an account', style: small),
-                  ),
+                  style: TextStyle(fontFamily: K.font, fontSize: 12.5, height: 1.45, color: s.inkSoft),
                 ),
               ],
             ),
@@ -518,7 +504,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-/// "Continue with Google": a white pill with Google's G, the first way in.
+/// Google's round button under "or continue with". White, as Google's own mark asks.
 class _GoogleButton extends StatelessWidget {
   const _GoogleButton({super.key, required this.onPressed, this.loading = false});
   final VoidCallback onPressed;
@@ -527,40 +513,25 @@ class _GoogleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = surfacesOf(context);
-    return Semantics(
-      button: true,
-      enabled: !loading,
-      child: SizedBox(
-        width: double.infinity,
-        child: Material(
-          color: Colors.white,
-          shape: StadiumBorder(side: BorderSide(color: s.slab3, width: 1.5)),
-          clipBehavior: Clip.antiAlias,
-          elevation: 0,
-          child: InkWell(
-            onTap: loading ? null : onPressed,
-            child: Container(
-              height: 56,
-              padding: const EdgeInsets.symmetric(horizontal: 22),
-              alignment: Alignment.center,
+    return Tooltip(
+      message: 'Continue with Google',
+      child: Material(
+        color: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: s.slab3, width: 1.5)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: loading ? null : onPressed,
+          child: SizedBox(
+            width: 84,
+            height: 58,
+            child: Center(
               child: loading
                   ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: s.accent))
-                  : const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'G',
-                          style: TextStyle(fontFamily: 'Roboto', fontSize: 22, fontWeight: FontWeight.w700, color: Color(0xFF4285F4)),
-                        ),
-                        SizedBox(width: 12),
-                        Flexible(
-                          child: Text(
-                            'Continue with Google',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontFamily: K.font, fontSize: 16.5, fontWeight: FontWeight.w600, color: Color(0xFF1F1F1F)),
-                          ),
-                        ),
-                      ],
+                  : const ExcludeSemantics(
+                      child: Text(
+                        'G',
+                        style: TextStyle(fontFamily: 'Roboto', fontSize: 26, fontWeight: FontWeight.w700, color: Color(0xFF4285F4)),
+                      ),
                     ),
             ),
           ),

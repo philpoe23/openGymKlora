@@ -56,7 +56,7 @@ void main() {
 
       expect(find.text('Use a different server'), findsNothing);
       expect(find.text('Pairing code'), findsNothing);
-      expect(find.text('Create an account'), findsOneWidget);
+      expect(find.text('Sign up'), findsOneWidget);
     });
 
     // The create-account card is taller than the phone: scroll to a button before tapping it.
@@ -95,7 +95,7 @@ void main() {
       expect(server.requests, isEmpty);
 
       await tapKey(tester, 'login-register-toggle');
-      expect(find.text('Create an account'), findsOneWidget);
+      expect(find.text('Sign up'), findsOneWidget);
       expect(find.byKey(const ValueKey('login-email')), findsNothing);
 
       await register(tester);
@@ -143,7 +143,7 @@ void main() {
       addTearDown(store.dispose);
       await tester.pumpWidget(wrap(store, const LoginScreen(defaultServer: '')));
 
-      expect(find.text('Klora Fitness'), findsOneWidget);
+      expect(find.textContaining('Hello', findRichText: true), findsOneWidget);
       await fill(tester, password: 'nope');
 
       expect(find.text('Wrong name or password. Check both and try again.'), findsOneWidget);
@@ -186,13 +186,18 @@ void main() {
       return (server, store);
     }
 
-    testWidgets('"Continue with Google" comes first; the password sign-in waits behind a link', (tester) async {
+    testWidgets('Google sits under the password sign-in, behind "or continue with"', (tester) async {
       final google = FakeGoogle();
       final (server, store) = await pump(tester, google);
-      expect(find.text('Continue with Google'), findsOneWidget);
-      expect(find.byKey(const ValueKey('login-name')), findsNothing);
-      expect(find.text('Sign in with a password'), findsOneWidget);
+      expect(find.byTooltip('Continue with Google'), findsOneWidget);
+      expect(find.text('or continue with'), findsOneWidget);
+      expect(find.byKey(const ValueKey('login-name')), findsOneWidget);
 
+      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('login-google')));
       await tester.pumpAndSettle();
       expect(google.picks, 1);
@@ -201,14 +206,15 @@ void main() {
       expect(login.body, contains('"idToken":"g-ok"'));
     });
 
-    testWidgets('"Create an account" offers Google too, above the e-mail sign-up', (tester) async {
+    testWidgets('"Sign up" offers Google too, under the e-mail sign-up', (tester) async {
       final google = FakeGoogle();
       final (server, store) = await pump(tester, google);
       await tester.ensureVisible(find.byKey(const ValueKey('login-register-toggle')));
       await tester.tap(find.byKey(const ValueKey('login-register-toggle')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('login-first-name')), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('login-google')), 120, scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('login-google')));
       await tester.pumpAndSettle();
       expect(google.picks, 1);
@@ -216,17 +222,16 @@ void main() {
       expect(server.requests.any((r) => r.url.path == '/api/login/google'), isTrue);
     });
 
-    testWidgets('"Sign in with a password" opens the password sign-in, which still works', (tester) async {
+    testWidgets('the password sign-in still works with Google on', (tester) async {
       final (_, store) = await pump(tester, FakeGoogle());
-      await tester.tap(find.text('Sign in with a password'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('login-name')), findsOneWidget);
       await fill(tester, password: 'pw', server: false);
       expect(store.signedIn, isTrue);
     });
 
     testWidgets('closing Google’s picker does nothing', (tester) async {
       final (server, store) = await pump(tester, FakeGoogle(token: null));
+      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('login-google')));
       await tester.pumpAndSettle();
       expect(store.signedIn, isFalse);
@@ -237,6 +242,8 @@ void main() {
     testWidgets('a staff account is sent to the website', (tester) async {
       final google = FakeGoogle();
       final (_, store) = await pump(tester, google, server: UiServer()..googleRefusal = 'staff-account');
+      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('login-google')));
       await tester.pumpAndSettle();
       expect(find.text(staffAccountMessage), findsOneWidget);
@@ -248,6 +255,8 @@ void main() {
       final server = UiServer()..googleRefusal = 'invite';
       final google = FakeGoogle();
       final (_, store) = await pump(tester, google, server: server);
+      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('login-google')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('login-invite')), findsOneWidget);
@@ -255,6 +264,8 @@ void main() {
 
       server.googleRefusal = null;
       await tester.enterText(find.byKey(const ValueKey('login-invite')), 'inv1');
+      await tester.ensureVisible(find.byKey(const ValueKey('login-google')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('login-google')));
       await tester.pumpAndSettle();
       expect(google.picks, 1, reason: 'the token Google gave is reused');
@@ -264,13 +275,13 @@ void main() {
 
     testWidgets('a server without Google sign-in shows the password sign-in instead', (tester) async {
       await pump(tester, FakeGoogle(), server: UiServer()..googleLogin = false);
-      expect(find.text('Continue with Google'), findsNothing);
+      expect(find.byTooltip('Continue with Google'), findsNothing);
       expect(find.byKey(const ValueKey('login-name')), findsOneWidget);
     });
 
     testWidgets('without a client id (or on desktop) there is no Google button', (tester) async {
       final (server, _) = await pump(tester, FakeGoogle(on: false));
-      expect(find.text('Continue with Google'), findsNothing);
+      expect(find.byTooltip('Continue with Google'), findsNothing);
       expect(find.byKey(const ValueKey('login-name')), findsOneWidget);
       expect(server.requests, isEmpty, reason: 'nothing to ask the server');
     });
